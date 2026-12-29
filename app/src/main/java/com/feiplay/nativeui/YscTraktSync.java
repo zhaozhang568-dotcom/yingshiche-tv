@@ -30,10 +30,77 @@ import java.util.Set;
 final class YscTraktSync {
     private YscTraktSync() {}
 
+    // 与手机端同一 Trakt 应用的公开 Client ID（PKCE，无密钥）；自定义编号优先。
+    private static final String DEFAULT_CLIENT_ID =
+            "3OWylGMIcUjtlc-Ho8m1T4wUH3ySLcgPT3aLHsIkXn0";
+    private static final String REDIRECT_URI =
+            "https://ingriddaleusag-dotcom.github.io/Koreplay-site/trakt/callback/";
+
+    private static String clientId() {
+        String custom = Prefs.str("trakt_client_id", "").trim();
+        return custom.isEmpty() ? DEFAULT_CLIENT_ID : custom;
+    }
+
+    /** 读令牌并迁移旧版整包 {tokens,user} 存储；无令牌返回 null。 */
+    private static JSONObject tokens() {
+        try {
+            JSONObject o = new JSONObject(Prefs.str("trakt_tokens", "{}"));
+            if (o.optString("access").trim().isEmpty()) {
+                JSONObject nested = o.optJSONObject("tokens");
+                if (nested == null || nested.optString("access").trim().isEmpty()
+                        || nested.optString("refresh").trim().isEmpty()) return null;
+                o = new JSONObject()
+                        .put("access", nested.optString("access").trim())
+                        .put("refresh", nested.optString("refresh").trim())
+                        .put("expiresAt", nested.optLong("expiresAt"));
+                Hawk.put("trakt_tokens", o.toString());
+            }
+            return o;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 令牌临期/过期先刷新（刷新令牌轮换，整组替换落盘）；刷新失败抛错不假报成功。 */
+    private static String accessToken(boolean force) throws Exception {
+        JSONObject tokens = tokens();
+        if (tokens == null) throw new Exception("还没连接 Trakt");
+        long expiresAt = tokens.optLong("expiresAt");
+        boolean fresh = expiresAt > System.currentTimeMillis() + 10 * 60_000L;
+        if (!force && fresh) return tokens.optString("access");
+        String refresh = tokens.optString("refresh").trim();
+        if (refresh.isEmpty()) {
+            if (fresh) return tokens.optString("access");
+            throw new Exception("Trakt 授权已失效，请重新连接");
+        }
+        Object[] res = http("POST", "/oauth/token", new JSONObject()
+                .put("refresh_token", refresh)
+                .put("client_id", clientId())
+                .put("redirect_uri", REDIRECT_URI)
+                .put("grant_type", "refresh_token"), null);
+        int code = (Integer) res[0];
+        if (code != 200) {
+            if (code >= 400 && code <= 403) {
+                throw new Exception("Trakt 授权已失效，请重新连接（" + code + "）");
+            }
+            if (fresh) return tokens.optString("access");
+            throw new Exception("Trakt 令牌刷新失败（" + code + "），稍后再试");
+        }
+        JSONObject grant = new JSONObject((String) res[1]);
+        String access = grant.optString("access_token").trim();
+        if (access.isEmpty()) throw new Exception("Trakt 未返回新令牌，请重新连接");
+        String nextRefresh = grant.optString("refresh_token").trim();
+        long created = grant.optLong("created_at", System.currentTimeMillis() / 1000L);
+        long expiresIn = grant.optLong("expires_in", 86_400L);
+        Hawk.put("trakt_tokens", new JSONObject()
+                .put("access", access)
+                .put("refresh", nextRefresh.isEmpty() ? refresh : nextRefresh)
+                .put("expiresAt", (created + expiresIn) * 1000L).toString());
+        return access;
+    }
+
     static String sync() throws Exception {
-        JSONObject tokens = new JSONObject(Prefs.str("trakt_tokens", "{}"));
-        String access = tokens.optString("access");
-        if (access.isEmpty()) throw new Exception("还没连接 Trakt");
+        String access = accessToken(false);
         int pulledWatch = pullList(access, "/sync/watchlist/shows", "trakt_watchlist_shows")
                 + pullList(access, "/sync/watchlist/movies", "trakt_watchlist_movies");
         int pulledHistory = pullList(access, "/sync/history/shows?limit=100", "trakt_history_shows")
@@ -50,16 +117,21 @@ final class YscTraktSync {
                 + "、历史 " + pushedHistory + "。";
     }
 
-    private static int pullList(String access, String path, String hawkKey) {
-        try {
-            Object[] res = http("GET", path, null, access);
-            if ((Integer) res[0] != 200) return 0;
-            JSONArray arr = new JSONArray((String) res[1]);
-            Hawk.put(hawkKey, arr.toString());
-            return arr.length();
-        } catch (Throwable t) {
-            return 0;
+    private static int pullList(String access, String path, String hawkKey) throws Exception {
+        Object[] res = http("GET", path, null, access);
+        int code = (Integer) res[0];
+        if (code == 401) { // 令牌被另一台刷新轮换掉：强制刷新一次再重试
+            res = http("GET", path, null, accessToken(true));
+            code = (Integer) res[0];
         }
+        if (code != 200) {
+            throw new Exception(code == 401
+                    ? "Trakt 授权已失效，请重新连接"
+                    : "Trakt 同步失败（" + code + "），检查网络或中转地址");
+        }
+        JSONArray arr = new JSONArray((String) res[1]);
+        Hawk.put(hawkKey, arr.toString());
+        return arr.length();
     }
 
     private static int mergeWatchlistToCollect() {
@@ -215,7 +287,7 @@ final class YscTraktSync {
             conn.setReadTimeout(15000);
             conn.setRequestMethod(method);
             conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("trakt-api-key", Prefs.str("trakt_client_id", ""));
+            conn.setRequestProperty("trakt-api-key", clientId());
             conn.setRequestProperty("trakt-api-version", "2");
             conn.setRequestProperty("User-Agent", "yingshiche-tv/1.7.4");
             if (access != null && !access.isEmpty())
