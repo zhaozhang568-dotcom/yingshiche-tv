@@ -6972,12 +6972,14 @@ public class DetailActivity extends TvActivity {
 
     private void startPlayback(String url, Map<String, String> headers,
                                Movie.Video.UrlBean.UrlInfo.InfoBean ep, String cacheKey) {
-        if ("ijk".equals(Prefs.str("ysc_player_kernel", "exo"))) {
+        String kernel = Prefs.str("ysc_player_kernel", "exo");
+        if ("ijk".equals(kernel) || "mpv".equals(kernel)) {
             try {
                 org.json.JSONObject hj = new org.json.JSONObject();
                 if (headers != null) for (Map.Entry<String, String> e : headers.entrySet())
                     if (e.getKey() != null && e.getValue() != null) hj.put(e.getKey(), e.getValue());
-                startActivity(new android.content.Intent(this, YscIjkActivity.class)
+                startActivity(new android.content.Intent(this,
+                        "mpv".equals(kernel) ? YscMpvActivity.class : YscIjkActivity.class)
                         .putExtra("url", url)
                         .putExtra("title", ep == null ? "" : ep.name)
                         .putExtra("headers", hj.toString()));
