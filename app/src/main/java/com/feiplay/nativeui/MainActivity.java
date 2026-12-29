@@ -1928,8 +1928,8 @@ public class MainActivity extends TvActivity {
         // 豆瓣荐片条目带 folder 标签：必须先于文件夹下钻判定，否则点片
         // 被当文件夹拉下一层、返回为空只剩「加载失败」，根本不进搜索。
         if (Ui.isDoubanRecommendItem(v, sk, catName)) {
-            startActivity(Ui.detailIntent(this, sk, v.id, v.name, v.pic,
-                    catName, true));
+            // 绑定豆瓣点片直接全站搜索，不先进详情
+            startActivity(Ui.doubanSearchIntent(this, v.name));
             return;
         }
         if (Ui.isFolder(v)) {
