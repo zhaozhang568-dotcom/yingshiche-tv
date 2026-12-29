@@ -8504,6 +8504,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：首页连按两次返回才退出软件，第一次提示再按一次退出",
                 "修复：盘搜开关点不动，点击后正确切换并刷新状态",
                 "更新：进入主页验证接口时提示正在验证，验证成功有提示",
+                "修复：顶栏天气还是不显示，天气接口改走备用线路、取到后立即显示在右上角时钟旁",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
