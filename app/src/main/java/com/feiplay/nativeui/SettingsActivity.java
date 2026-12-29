@@ -3007,16 +3007,21 @@ public class SettingsActivity extends TvActivity {
         }
     }
     /** 表单：输入框 + 按钮行，焦点封顶，返回回右栏列表。 */
-    /** Node 项目入口：部署本地弹幕等 Node 服务。填项目目录/入口文件与端口，启动后常驻。 */
-    private void showNodeProjectForm() {
-        String path = Prefs.str("ysc_node_project_path", "");
-        String port = Prefs.str("ysc_node_project_port", "9321");
-        showForm(new String[]{"Node 项目目录或入口文件 /storage/emulated/0/…",
-                        "端口（本地弹幕常用 9321）"},
+    /** Node 项目入口：开放四个项目，各自目录/入口文件与独立端口，互不影响地启停。 */
+    private void showNodeProjectForm(int slot) {
+        int defPort = YscNodeProject.defaultPort(slot);
+        // 项目 1 兼容旧单项目存的路径/端口，其余槽位各存各的。
+        String path = Prefs.str("ysc_node_project" + (slot + 1) + "_path",
+                slot == 0 ? Prefs.str("ysc_node_project_path", "") : "");
+        String port = Prefs.str("ysc_node_project" + (slot + 1) + "_port",
+                slot == 0 ? Prefs.str("ysc_node_project_port", String.valueOf(defPort))
+                        : String.valueOf(defPort));
+        showForm(new String[]{"Node 项目 " + (slot + 1) + " 目录或入口文件 /storage/emulated/0/…",
+                        "端口（四个项目各用各的，默认 " + defPort + "）"},
                 new String[]{path, port},
                 new String[]{"启动项目", "停止项目", "取消"}, r -> {
                     if ("1".equals(r[0])) {
-                        YscNodeProject.stop(msg -> { main.post(() -> {
+                        YscNodeProject.stop(slot, msg -> { main.post(() -> {
                             backToRightList(); setStatus(msg);
                         }); return kotlin.Unit.INSTANCE; });
                         return;
@@ -3024,14 +3029,18 @@ public class SettingsActivity extends TvActivity {
                     if (!"0".equals(r[0])) { backToRightList(); return; }
                     String p = r.length > 1 ? r[1].trim() : "";
                     int pt;
-                    try { pt = Integer.parseInt(r.length > 2 ? r[2].trim() : "9321"); }
-                    catch (Throwable e) { pt = 9321; }
-                    if (pt < 1 || pt > 65535) pt = 9321;
-                    Hawk.put("ysc_node_project_path", p);
-                    Hawk.put("ysc_node_project_port", String.valueOf(pt));
+                    try { pt = Integer.parseInt(r.length > 2 ? r[2].trim() : String.valueOf(defPort)); }
+                    catch (Throwable e) { pt = defPort; }
+                    if (pt < 1 || pt > 65535) pt = defPort;
+                    Hawk.put("ysc_node_project" + (slot + 1) + "_path", p);
+                    Hawk.put("ysc_node_project" + (slot + 1) + "_port", String.valueOf(pt));
+                    if (slot == 0) {
+                        Hawk.put("ysc_node_project_path", p);
+                        Hawk.put("ysc_node_project_port", String.valueOf(pt));
+                    }
                     backToRightList();
-                    setStatus("Node 项目启动中…");
-                    YscNodeProject.start(this, p, pt, msg -> { main.post(() -> setStatus(msg)); return kotlin.Unit.INSTANCE; });
+                    setStatus("Node 项目 " + (slot + 1) + " 启动中…");
+                    YscNodeProject.start(this, slot, p, pt, msg -> { main.post(() -> setStatus(msg)); return kotlin.Unit.INSTANCE; });
                 });
     }
 
@@ -3967,7 +3976,15 @@ public class SettingsActivity extends TvActivity {
             rows.add(apiRow);
         }
         rows.add(new Row("＋ 添加自定义站源", "T0/T1/T4", this::showAddCustomSource));
-        rows.add(new Row("Node 项目", YscNodeProject.statusText() + " ›", this::showNodeProjectForm));
+        for (int slot = 0; slot < YscNodeProject.SLOT_COUNT; slot++) {
+            final int nodeSlot = slot;
+            String nodePath = Prefs.str("ysc_node_project" + (slot + 1) + "_path",
+                    slot == 0 ? Prefs.str("ysc_node_project_path", "") : "");
+            String nodeSub = YscNodeProject.statusText(slot)
+                    + (nodePath.isEmpty() ? "" : " · " + nodePath) + " ›";
+            rows.add(new Row("Node 项目 " + (slot + 1), nodeSub,
+                    () -> showNodeProjectForm(nodeSlot)));
+        }
         rows.add(new Row("按路径导入 py/js", "输入路径 ›", () ->
                 showForm(new String[]{"本地 py/js 文件路径 /storage/emulated/0/…"},
                         new String[]{""}, new String[]{"导入", "取消"}, r -> {
@@ -8470,6 +8487,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：播放内核新增 MPV，EXO、IJK、MPV 手动切换",
                 "更新：启动视频压缩，安装包更小",
                 "更新：MPV 内核新增 LUT 调色，电影、鲜艳、暖色、冷色、黑白可选",
+                "更新：Node 项目开放四个，可同时部署四个本地服务，各用各的端口",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
