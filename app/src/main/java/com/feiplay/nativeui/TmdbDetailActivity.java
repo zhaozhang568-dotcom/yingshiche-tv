@@ -108,6 +108,7 @@ public class TmdbDetailActivity extends TvActivity {
     private String seedTitle = "", seedYear = "", seedPoster = "", seedBackdrop = "";
     private String seedLogo = "", seedGenre = "", seedDesc = "", seedSub = "";
     private String seedEpisodes = "", doubanId = "";
+    private boolean doubanRecommend = false; // 豆瓣荐片入口：搜索播放全站搜
     private double seedRating = 0, seedDoubanRating = 0;
 
     // ---- 详情数据 ----
@@ -222,6 +223,7 @@ public class TmdbDetailActivity extends TvActivity {
         seedSub = str(in, "sub");
         seedEpisodes = str(in, "episodes");
         doubanId = str(in, "doubanId");
+        doubanRecommend = in.getBooleanExtra("doubanRecommend", false);
         vodSourceKey = str(in, "sourceKey");
         vodId = str(in, "vodId");
         vodName = str(in, "vodName");
@@ -3877,6 +3879,20 @@ public class TmdbDetailActivity extends TvActivity {
     // ---------------------------------------------------------------- 搜索播放
     /** 搜索播放走全站搜索：全部可搜索站源搜片名，不限定绑定源。 */
     private void openSearch(int season, int episodeNumber) {
+        // 豆瓣荐片入口（推荐页/首页豆瓣荐片分类）：条目不是可播站源，
+        // 带引用直达详情只会加载失败为空，必须全站搜索片名。
+        if (doubanRecommend || !doubanId.isEmpty()
+                || Ui.isDoubanRecommend(vodSourceKey, "")) {
+            String word = title;
+            if (word == null || word.trim().isEmpty()) word = seedTitle;
+            if (word == null || word.trim().isEmpty()) word = vodName;
+            if (word == null || word.trim().isEmpty()) word = keywordTitle;
+            Intent search = new Intent(this, SearchActivity.class);
+            search.putExtra("keyword", word == null ? "" : word.trim());
+            search.putExtra("allSources", true);
+            startActivity(search);
+            return;
+        }
         // 带站源进页（样式二/内联入口）：播放直达该站源详情播，不绕搜索。
         // 分集卡点击必须带季+集号（旧版假选集：点哪集都从续播/第一集播）；
         // DetailActivity 按季/集号在源集名里定位真集，定位不到才退顺序号。
@@ -3902,7 +3918,11 @@ public class TmdbDetailActivity extends TvActivity {
             return;
         }
         Intent search = new Intent(this, SearchActivity.class);
-        search.putExtra("keyword", title.isEmpty() ? seedTitle : title);
+        String word = title;
+        if (word == null || word.trim().isEmpty()) word = seedTitle;
+        if (word == null || word.trim().isEmpty()) word = vodName;
+        if (word == null || word.trim().isEmpty()) word = keywordTitle;
+        search.putExtra("keyword", word == null ? "" : word.trim());
         // 全站搜索：不传限定源，搜索页搜全部可搜索站源
         search.putExtra("allSources", true);
         startActivity(search);
