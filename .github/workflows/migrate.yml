@@ -11,10 +11,9 @@ jobs:
         run: |
           git clone --filter=blob:none https://github.com/zhaozhang568-dotcom/Koreplay.git /tmp/src
           cd /tmp/src && git checkout 92c8efe9c9865a55a8e8f20c78fdf0bc092de4cb
-          rsync -a --exclude .git --exclude 'app-mobile/src/main/jniLibs/x86_64' /tmp/src/ "$GITHUB_WORKSPACE"/
+          rsync -a --exclude .git --exclude 'app-mobile/src/main/jniLibs/x86_64' --exclude '.github/workflows/build*.yml' --exclude '.github/workflows/deploy-site.yml' --exclude '.github/workflows/release.yml' --exclude '.github/workflows/sync-public-market.yml' --exclude '.github/workflows/toolchain.yml' /tmp/src/ "$GITHUB_WORKSPACE"/
           cd "$GITHUB_WORKSPACE"
-          rm -f .github/workflows/migrate.yml
-          git config user.name "yingshiche-tv"
+                    git config user.name "yingshiche-tv"
           git config user.email "actions@github.com"
           git add -A
           git commit -m "迁移TV端代码 head92c8efe 瘦身去x86_64"
