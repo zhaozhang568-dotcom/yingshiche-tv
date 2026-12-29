@@ -373,9 +373,7 @@ fun SettingsScreen(
                 }
                 SettingsRow(icon = Icons.Rounded.Dns, iconColor = SettingsTint.Cyan, title = "DoH 切换",
                     value = remember(dohVersion) {
-                        com.github.tvbox.osc.util.OkGoHelper.DOH_PROVIDER_NAMES[
-                            com.github.tvbox.osc.util.OkGoHelper.dohChoice()
-                        ]
+                        com.github.tvbox.osc.util.OkGoHelper.DOH_PROVIDER_NAMES.getOrElse(com.github.tvbox.osc.util.OkGoHelper.dohChoice()) { "默认" }
                     },
                     onClick = guard { showDoh = true })
                 if (!tvMode) SettingsRow(icon = Icons.Rounded.Backup, iconColor = SettingsTint.Blue, title = "备份与同步",
