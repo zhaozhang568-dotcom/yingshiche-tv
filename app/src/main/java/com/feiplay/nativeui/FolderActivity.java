@@ -262,8 +262,7 @@ public class FolderActivity extends TvActivity {
         // 豆瓣荐片 folder 伪条目先于下钻：进详情搜索播放全站搜
         if (!Ui.isActionItem(v, sk0)
                 && Ui.isDoubanRecommendItem(v, sk0, cur.title)) {
-            startActivity(Ui.detailIntent(this, sk0, v.id, v.name, v.pic,
-                    cur.title, true));
+            startActivity(Ui.doubanSearchIntent(this, v.name));
             return;
         }
         if (Ui.isFolder(v)) {
