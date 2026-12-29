@@ -8500,6 +8500,7 @@ public class SettingsActivity extends TvActivity {
                 "修复：播放内核切到 IJK、MPV 后仍显示 EXO，选完正确回显",
                 "修复：顶栏天气不显示，定位多源兜底、失败自动重试",
                 "更新：播放控件新增切换播放器，EXO、IJK、MPV 播放中直接切换",
+                "更新：豆瓣荐片详情搜索播放改全站搜索，全部站源一起搜",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
