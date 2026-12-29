@@ -12,6 +12,8 @@ import android.widget.TextView;
 
 import org.json.JSONObject;
 
+import com.orhanobut.hawk.Hawk;
+
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -33,6 +35,10 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
     private final Map<String, String> headers = new HashMap<>();
     private boolean prepared = false;
     private long startPosition = 0;
+    private boolean wasPlayingBeforePause = false;
+    private final android.os.Handler main =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable startWatchdog;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -78,6 +84,10 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
             player = new MpvPlayer(this);
             player.setPlayerEventListener(new AbstractPlayer.PlayerEventListener() {
                 @Override public void onError() {
+                    // 记出错时刻：返回详情时据此自动切回 EXO 重播
+                    try { Hawk.put("ysc_native_kernel_error",
+                            System.currentTimeMillis()); }
+                    catch (Throwable ignored) {}
                     runOnUiThread(() -> {
                         prepared = false;
                         status.setVisibility(View.VISIBLE);
@@ -95,6 +105,12 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
                 @Override public void onPrepared() {
                     runOnUiThread(() -> {
                         prepared = true;
+                        try { Hawk.put("ysc_native_kernel_error", 0L); }
+                        catch (Throwable ignored) {}
+                        if (startWatchdog != null) {
+                            main.removeCallbacks(startWatchdog);
+                            startWatchdog = null;
+                        }
                         status.setVisibility(View.GONE);
                         // 播放中切内核进来：续到切换前进度
                         if (startPosition > 0) {
@@ -115,6 +131,20 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
             player.setDisplay(holder);
             player.setDataSource(url, headers);
             player.prepareAsync();
+            // 起播看门狗：地址半死不活（网速只剩 1KB/s）时 MPV 可能
+            // 长时间不出画也不报错，30 秒没 prepared 就明说，不黑屏干等
+            if (startWatchdog != null) main.removeCallbacks(startWatchdog);
+            startWatchdog = () -> {
+                if (!prepared && player != null) {
+                    try { Hawk.put("ysc_native_kernel_error",
+                            System.currentTimeMillis()); }
+                    catch (Throwable ignored) {}
+                    status.setVisibility(View.VISIBLE);
+                    status.setText("MPV 起播太久还没出画，地址可能太慢"
+                            + "\n返回换线路，或切回 EXO 内核");
+                }
+            };
+            main.postDelayed(startWatchdog, 30_000);
         } catch (Throwable t) {
             status.setText("MPV 内核启动失败，返回切回 EXO 内核");
         }
@@ -124,6 +154,10 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
     @Override public void surfaceDestroyed(SurfaceHolder holder) { release(); }
 
     private void release() {
+        if (startWatchdog != null) {
+            main.removeCallbacks(startWatchdog);
+            startWatchdog = null;
+        }
         try {
             if (player != null) {
                 player.stop();
@@ -162,8 +196,21 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
     protected void onPause() {
         super.onPause();
         try {
-            if (player != null && player.isPlaying()) player.pause();
+            wasPlayingBeforePause = player != null && prepared
+                    && player.isPlaying();
+            if (player != null) player.pause();
         } catch (Throwable ignored) {}
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // 退后台暂停后回前台续播（旧版只暂停不续，回来黑屏停住）
+        try {
+            if (wasPlayingBeforePause && player != null && prepared)
+                player.start();
+        } catch (Throwable ignored) {}
+        wasPlayingBeforePause = false;
     }
 
     @Override
