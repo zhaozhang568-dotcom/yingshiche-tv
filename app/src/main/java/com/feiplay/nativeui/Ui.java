@@ -177,8 +177,48 @@ final class Ui {
         }
     }
 
+    /** 豆瓣荐片条目判定：分类名或站源名/键带豆瓣荐片字样。
+     *  这类条目本身不是可播站源，带站源引用进详情只会加载失败为空，
+     *  详情页「搜索播放」须走全站搜索。 */
+    static boolean isDoubanRecommend(String sourceKey, String categoryName) {
+        String cat = categoryName == null ? "" : categoryName;
+        if (cat.contains("豆瓣") || cat.contains("荐片")) return true;
+        String key = sourceKey == null ? "" : sourceKey;
+        String lower = key.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("douban") || key.contains("豆瓣")
+                || key.contains("荐片")) return true;
+        try {
+            com.github.tvbox.osc.bean.SourceBean bean =
+                    com.github.tvbox.osc.api.ApiConfig.get().getSource(sourceKey);
+            String beanName = bean == null || bean.getName() == null
+                    ? "" : bean.getName();
+            return beanName.contains("豆瓣") || beanName.contains("荐片");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     static Intent detailIntent(Activity act, String sourceKey, String vodId,
                                String name, String pic) {
+        return detailIntent(act, sourceKey, vodId, name, pic, "");
+    }
+
+    static Intent detailIntent(Activity act, String sourceKey, String vodId,
+                               String name, String pic, String categoryName) {
+        // 豆瓣荐片点片：不带站源引用进详情（带了详情按该源拉取为空、
+        // 搜索播放被直达分支绕过不搜索），只带片名/海报进详情页，
+        // 「搜索播放」走全站搜索全部站源。
+        if (isDoubanRecommend(sourceKey, categoryName)
+                && name != null && !name.trim().isEmpty()) {
+            Intent it = new Intent(act, TmdbDetailActivity.class);
+            it.putExtra("title", name.trim());
+            it.putExtra("poster", pic == null ? "" : pic);
+            it.putExtra("doubanRecommend", true);
+            String vid = vodId == null ? "" : vodId.trim();
+            String digits = vid.replaceAll("^douban[_-]?", "");
+            if (digits.matches("\\d+")) it.putExtra("doubanId", digits);
+            return it;
+        }
         boolean integration = Prefs.bool("tmdbIntegrationEnabled", true);
         boolean style2 = integration && Prefs.bool("tmdbInlinePlaybackStyle2Enabled", false);
         boolean inline = integration && Prefs.bool("tmdbDisableDetailJump", false)
