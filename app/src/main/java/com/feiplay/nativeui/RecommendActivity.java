@@ -471,6 +471,7 @@ public class RecommendActivity extends TvActivity {
         detail.putExtra("sub", it.sub);
         detail.putExtra("episodes", it.episodes);
         detail.putExtra("doubanId", it.doubanId);
+        detail.putExtra("doubanRecommend", true);
         detail.putExtra("rating", it.rating);
         detail.putExtra("doubanRating", it.doubanRating);
         startActivity(detail);
