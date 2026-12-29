@@ -886,7 +886,7 @@ public class SettingsActivity extends TvActivity {
         switch (name) {
             case "接口配置": detailDesc.setText("点播接口、线路与站点配置。点行切换接口，右侧钮编辑/删除。"); rows = apiRows(); break;
             case "直播配置": detailDesc.setText("点直播源切换使用，右侧钮展开子配置/编辑。支持 TVBox 直播 JSON（含 lives 子配置）、m3u / txt 订阅和本地文件。"); rows = liveRows(); break;
-            case "短剧源归类": detailDesc.setText("名称、key、category 或 genre 含「短剧」时自动归类，其它源可手动加入；短剧页换源只显示已归类的源，只对当前接口生效。"); rows = new ArrayList<>(); break;
+            case "短剧源归类": detailDesc.setText("名称、key、category 或 genre 含「短剧」时自动归类，其它源可手动加入；短剧页换源只显示自动归类好的源，只对当前接口生效。"); rows = new ArrayList<>(); break;
             case "TMDB 配置": detailDesc.setText("海报、评分与演职员信息。填 API Read Access Token 后详情页显示 TMDB 评分。"); rows = new ArrayList<>(); break;
             case "播放设置": detailDesc.setText("渲染与解码、缓冲与播放行为。开关确认就地切，单选左右选，改完下次起播生效。"); rows = playbackRows(); break;
             case "弹幕外观": detailDesc.setText("配色、字体和描边；正在播放的弹幕下次重绘时生效，播放器弹幕面板里也能改。"); rows = danmakuRows(); break;
@@ -8414,7 +8414,7 @@ public class SettingsActivity extends TvActivity {
                 "修复：Trakt 连接不上，扫码同步后正确显示已连接并双向同步",
                 "更新：账号登录新增退出登录，退出后回首页自动检测并重新登录",
                 "修复：弹幕提示未配置无法开启，壳子、接口自带、LogVar 任一有地址即可开启",
-                "修复：短剧换源只显示已归类的短剧源，不再列出全部站源",
+                "修复：短剧换源只显示自动归类好的短剧源，没归类的不显示",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
@@ -9898,7 +9898,7 @@ public class SettingsActivity extends TvActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         renderShortSections(true);
         groupFootnote("名称、key、category 或 genre 含「短剧」时自动归类，"
-                + "其它源可手动加入；短剧页换源只显示已归类的源，只对当前接口生效。");
+                + "其它源可手动加入；短剧页换源只显示自动归类好的源，只对当前接口生效。");
     }
 
     private void renderShortSections(boolean firstBuild) {
