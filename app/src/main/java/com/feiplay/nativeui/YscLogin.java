@@ -1,0 +1,156 @@
+package com.feiplay.nativeui;
+
+import com.github.tvbox.osc.util.ApiLinkCrypto;
+import com.github.tvbox.osc.util.HawkConfig;
+import com.github.tvbox.osc.util.HistoryHelper;
+import com.orhanobut.hawk.Hawk;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+
+/**
+ * 影视车内部登录（与手机端 InternalAuth 同键同口径）：填账号即进，
+ * 保存后生成「影视车」接口并设为当前使用，不做服务器校验。
+ * 密码与登录链接落盘加密（ApiLinkCrypto，与旧版同 Keystore 别名，
+ * 覆盖升级可直接解密）；扫码同步的旧明文键读时迁移并删除。
+ */
+final class YscLogin {
+    private static final String KEY_USER = "internalLoginUser";
+    private static final String KEY_PASS = "internalLoginPass";
+    private static final String KEY_IMEI = "internalLoginImei";
+    private static final String KEY_OK = "internalLoginOk";
+    private static final String KEY_URL = "internalLoginUrl";
+    private static final String API_NAME = "影视车";
+
+    private YscLogin() {}
+
+    static String savedUser() {
+        String user = Hawk.get(KEY_USER, "");
+        if (user == null || user.trim().isEmpty())
+            user = Hawk.get("ysc_login_user", "");
+        return user == null ? "" : user.trim();
+    }
+
+    static String savedPass() {
+        String pass = ApiLinkCrypto.decryptSecret(Hawk.get(KEY_PASS, ""));
+        if (pass == null || pass.isEmpty())
+            pass = Hawk.get("ysc_login_pass", "");
+        return pass == null ? "" : pass;
+    }
+
+    static String savedImei() {
+        String imei = Hawk.get(KEY_IMEI, "");
+        return imei == null ? "" : imei.trim();
+    }
+
+    /** 旧版当前接口链接加密落盘，TV 原生 ApiConfig 直读明文，启动时迁移。 */
+    static void migrateApiUrl() {
+        String raw = Hawk.get(HawkConfig.API_URL, "");
+        if (raw != null && ApiLinkCrypto.isEncrypted(raw)) {
+            String plain = ApiLinkCrypto.decryptFromStorage(raw);
+            if (!plain.isEmpty()) Hawk.put(HawkConfig.API_URL, plain);
+        }
+    }
+
+    static boolean isLoggedIn() {
+        return Hawk.get(KEY_OK, false)
+                && !savedUser().isEmpty()
+                && !savedPass().isEmpty()
+                && savedImei().length() == 5;
+    }
+
+    /** 扫码同步账号：先存为预填（加密），imei 已填过则直接完成登录。 */
+    static boolean saveFromQr(String user, String pass) {
+        if (user == null || user.trim().isEmpty()
+                || pass == null || pass.isEmpty()) return false;
+        Hawk.put(KEY_USER, user.trim());
+        Hawk.put(KEY_PASS, ApiLinkCrypto.encryptSecret(pass));
+        Hawk.delete("ysc_login_pass");
+        String imei = savedImei();
+        if (imei.length() == 5) {
+            save(user.trim(), pass, imei);
+            return true;
+        }
+        return false;
+    }
+
+    static void save(String user, String pass, String imei) {
+        Hawk.put(KEY_USER, user);
+        Hawk.put(KEY_PASS, ApiLinkCrypto.encryptSecret(pass));
+        Hawk.put(KEY_IMEI, imei);
+        Hawk.put(KEY_OK, true);
+        Hawk.delete("ysc_login_pass");
+        String url = buildLoginUrl(user, pass, imei);
+        Hawk.put(KEY_URL, ApiLinkCrypto.encryptSecret(url));
+        ensureApiLine(url);
+    }
+
+    private static String buildLoginUrl(String user, String pass, String imei) {
+        try {
+            return "https://vip.115yun.cc/login.php?username="
+                    + URLEncoder.encode(user, "UTF-8")
+                    + "&password=" + URLEncoder.encode(pass, "UTF-8")
+                    + "&imei=" + URLEncoder.encode(imei, "UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 生成「影视车」接口设为当前使用，其他接口原样保留，不产生重复条目。 */
+    private static void ensureApiLine(String url) {
+        ArrayList<String> saved = Hawk.get(HawkConfig.API_LINE_LIST,
+                new ArrayList<String>());
+        ArrayList<String> lines = new ArrayList<>();
+        for (String line : saved) {
+            if (line == null || line.trim().isEmpty()) continue;
+            lines.add(HistoryHelper.buildApiLine(
+                    HistoryHelper.getApiLineName(line),
+                    HistoryHelper.getApiLineUrl(line)));
+        }
+        String line = HistoryHelper.buildApiLine(API_NAME, url);
+        int index = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            if (API_NAME.equals(HistoryHelper.getApiLineName(lines.get(i)))) {
+                index = i;
+                break;
+            }
+        }
+        if (index >= 0) {
+            lines.set(index, line);
+            for (int i = lines.size() - 1; i >= 0; i--) {
+                if (i != index && API_NAME.equals(
+                        HistoryHelper.getApiLineName(lines.get(i))))
+                    lines.remove(i);
+            }
+        } else {
+            lines.removeIf(l -> url.equals(HistoryHelper.getApiLineUrl(l)));
+            lines.add(line);
+        }
+        Hawk.put(HawkConfig.API_LINE_LIST, lines);
+        String previous = Hawk.get(HawkConfig.API_URL, "");
+        if (previous == null) previous = "";
+        previous = ApiLinkCrypto.decryptFromStorage(previous.trim());
+        if (!previous.equals(url)) {
+            if (!previous.isEmpty())
+                Hawk.put("api_home_" + md5(previous),
+                        Hawk.get(HawkConfig.HOME_API, ""));
+            Hawk.put(HawkConfig.HOME_API, Hawk.get("api_home_" + md5(url), ""));
+            Hawk.put(HawkConfig.API_URL, url);
+            HistoryHelper.setApiHistory(url);
+        }
+    }
+
+    private static String md5(String text) {
+        try {
+            byte[] bytes = MessageDigest.getInstance("MD5")
+                    .digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : bytes) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(text.hashCode());
+        }
+    }
+}
