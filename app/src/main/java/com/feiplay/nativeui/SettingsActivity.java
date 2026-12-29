@@ -8413,6 +8413,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：去掉 TMDB 页重复的扫码推送，扫码统一走扫码同步页",
                 "修复：Trakt 连接不上，扫码同步后正确显示已连接并双向同步",
                 "更新：账号登录新增退出登录，退出后回首页自动检测并重新登录",
+                "修复：弹幕提示未配置无法开启，壳子、接口自带、LogVar 任一有地址即可开启",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
