@@ -93,6 +93,12 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
                     runOnUiThread(() -> {
                         prepared = true;
                         status.setVisibility(View.GONE);
+                        // LUT 调色挂 lut3d 滤镜；起播后补挂一次防 vf 链被重置
+                        YscLut.apply(YscMpvActivity.this, player);
+                        status.postDelayed(() -> {
+                            if (player != null && prepared)
+                                YscLut.apply(YscMpvActivity.this, player);
+                        }, 800);
                     });
                 }
                 @Override public void onVideoSizeChanged(int width, int height) {}
