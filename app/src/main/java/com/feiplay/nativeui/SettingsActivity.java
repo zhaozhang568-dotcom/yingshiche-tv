@@ -62,7 +62,7 @@ import org.json.JSONObject;
 public class SettingsActivity extends TvActivity {
     // 定版预览分组（内部名不变，显示名见 displayName）
     private static final String[][] GROUPS = {
-            {"源与内容", "接口配置", "直播配置", "短剧源归类", "听书", "TMDB 配置"},
+            {"源与内容", "接口配置", "直播配置", "短剧源归类", "TMDB 配置"},
             {"播放与外观", "播放设置", "弹幕外观", "主题与外观"},
             {"推荐与同步", "追剧推荐", "追更与剧评", "备份与同步", "扫码同步/推送"},
             {"系统", "存储与缓存", "日志与诊断", "更新日志", "赞助荣誉墙", "关于 FeiPlay"},
@@ -398,7 +398,9 @@ public class SettingsActivity extends TvActivity {
         all.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         leftHead.addView(all, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        leftHead.addView(Ui.text(this, "14 项", 14, P_MUTED));
+        int itemCount = 0;
+        for (String[] g : GROUPS) itemCount += g.length - 1;
+        leftHead.addView(Ui.text(this, itemCount + " 项", 14, P_MUTED));
         leftPanel.addView(leftHead);
         View headLine = new View(this);
         headLine.setBackgroundColor(P_LINE);
@@ -897,7 +899,6 @@ public class SettingsActivity extends TvActivity {
             case "更新日志": detailDesc.setText("当前版本更新内容。"); rows = changelogRows(); break;
             case "扫码同步/推送": detailDesc.setText("手机扫码同步密钥、推送接口/直播/视频、弹幕地址与登录账号。"); rows = yscQrRows(); break;
             case "赞助荣誉墙": detailDesc.setText("感谢赞助的朋友，名单与官网同步。"); rows = yscSponsorRows(); break;
-            case "听书": detailDesc.setText("当前接口的听书源，选中进首页收听。"); rows = yscAudioRows(); break;
             default: detailDesc.setText("版本与欢迎信。"); rows = aboutRows(); break;
         }
         decorateRows(name, rows);
@@ -8349,13 +8350,6 @@ public class SettingsActivity extends TvActivity {
         return rows;
     }
 
-    private List<Row> yscAudioRows() {
-        List<Row> rows = new ArrayList<>();
-        rows.add(new Row("听书源", "选源收听 ›",
-                () -> startActivity(new android.content.Intent(this, YscAudioActivity.class))));
-        return rows;
-    }
-
     private List<Row> changelogRows() {
         List<Row> rows = new ArrayList<>();
         rows.add(new Row("v" + appVersionName() + " 电视版", "2026-12-30", null));
@@ -8367,6 +8361,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：更新日志只记录更新、修复和版本提升",
                 "更新：赞助荣誉墙换回原来的样式",
                 "更新：弹幕设置新增壳子弹幕地址，扫码输入",
+                "更新：去掉听书",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
@@ -8378,7 +8373,7 @@ public class SettingsActivity extends TvActivity {
         rows.add(new Row("收到一封影视车来信。第一次打开影视车，送你一封小信——这封信只会出现一次，别急着关，花一分钟把它看完。", "", null));
         String[][] clauses = {
                 {"自己人", "欢迎第一次打开影视车。能在这里遇见你，说明咱们都是自己人。"},
-                {"电视版", "影视车是基于 Koreplay 二次开发的原生媒体播放器，电视版把观影做得简单板正：影视、短剧、直播、听书都在顶栏，搜索有键盘、热搜和语音，详情左播右简介、底下选集，遥控方向键一路走得通。"},
+                {"电视版", "影视车是基于 Koreplay 二次开发的原生媒体播放器，电视版把观影做得简单板正：影视、短剧、直播都在顶栏，搜索有键盘、热搜和语音，详情左播右简介、底下选集，遥控方向键一路走得通。"},
                 {"先登录", "第一次用先登录：填账号、密码和 imei（5 位数字），影视车接口会自动生成并设为当前使用；也可以扫码登录，用手机影视车扫一扫同步账号密码，再在电视上填 imei。"},
                 {"上手提示", "接口、站源、弹幕地址都填你自己的，填好之后播放页会自动匹配。播放卡顿先换线路、换站源或换播放内核，多数问题这样就能解决；设置里每一项都写了说明，慢慢逛，不着急。"},
                 {"提醒一句", "本应用不提供影视内容或影视源，只是一个播放器壳子。请合法使用内容，谨慎添加第三方接口与扩展，不要把自己的账号、密码、Key 随便发给别人，保护好账号和隐私。"},
