@@ -12,9 +12,8 @@ import xyz.doikki.videoplayer.mpv.MpvPlayer;
 
 /**
  * LUT 调色（与手机端 LutGrading 同口径）：内置风格 电影/鲜艳/暖色/冷色/黑白，
- * 强度可调。TV 是 SurfaceView，RenderEffect 染不到视频，统一走 MPV lut3d
- * 完整滤镜：内置风格按色彩矩阵生成 .cube 挂载；自定义 cube（ysc_lut_path
- * 指向已导入文件）直接挂载。滤镜挂不上不假报，播放照常。
+ * 强度可调。TV 是 SurfaceView，RenderEffect 染不到视频，内置风格走 vo 均衡器轻量调色（lut3d CPU 滤镜在电视上冻帧，
+ * 已弃用）；自定义 cube 仅 720p 及以下挂 lut3d。挂不上不假报，播放照常。
  */
 final class YscLut {
     private YscLut() {}
@@ -128,43 +127,64 @@ final class YscLut {
     }
 
     /**
-     * 应用到 MPV 会话：先摘旧 @lut，再按当前设置挂 lut3d。
-     * 命令发出不等于挂上，读 vf 链核对，没有 lut3d 就摘掉如实返回 false。
+     * 应用到 MPV 会话。内置风格改走 vo 均衡器（brightness/contrast/
+     * saturation/gamma/hue，GPU 基本合成零额外开销）：原 lut3d 是 CPU
+     * 逐帧滤镜且逼硬解回读，电视上必冻帧只剩声音（run17/18 实测）。
+     * 自定义 .cube 无均衡器等价物，仅 720p 及以下挂 lut3d，冻住时上层
+     * 看门狗降级会摘掉并本会话不再挂。
      */
     static boolean apply(Context ctx, MpvPlayer player) {
         if (player == null) return false;
         try {
             player.mpvCommand("vf", "remove", "@lut");
             String style = style();
-            float intensity = intensity();
-            if ("off".equals(style) || intensity <= 0f) return true;
-            // lut3d是CPU逐帧滤镜且逼硬解回读拷贝，电视上4K/2K必冻帧只剩声音；
-            // 超1080p不挂LUT保流畅，1080p及以下照常调色
-            try {
-                String w = player.mpvGetPropertyString("video-params/w");
-                String h = player.mpvGetPropertyString("video-params/h");
-                int vw = w == null ? 0 : Integer.parseInt(w.trim());
-                int vh = h == null ? 0 : Integer.parseInt(h.trim());
-                if (vw > 1920 || vh > 1080) return false;
-            } catch (Throwable ignored) {}
-            File cube;
-            if ("custom".equals(style)) {
-                String path = Prefs.str("ysc_lut_path", "");
-                cube = path.isEmpty() ? null : new File(path);
-                if (cube == null || !cube.exists()) return false;
-            } else {
-                cube = cubeFor(ctx, style, intensity);
-                if (cube == null) return false;
+            float t = intensity();
+            long brightness = 0, contrast = 0, saturation = 0, gamma = 0, hue = 0;
+            switch (style) {
+                case "film": brightness = 2; contrast = 8; saturation = -18; gamma = 4; break;
+                case "vivid": contrast = 6; saturation = 35; break;
+                case "warm": brightness = 2; contrast = 2; saturation = 8; hue = -4; break;
+                case "cool": contrast = 2; saturation = 5; hue = 6; break;
+                case "bw": saturation = -100; break;
+                case "custom": {
+                    try {
+                        String w = player.mpvGetPropertyString("video-params/w");
+                        String h = player.mpvGetPropertyString("video-params/h");
+                        int vw = w == null ? 0 : Integer.parseInt(w.trim());
+                        int vh = h == null ? 0 : Integer.parseInt(h.trim());
+                        if (vw > 1280 || vh > 720) return false;
+                    } catch (Throwable ignored) {}
+                    String path0 = Prefs.str("ysc_lut_path", "");
+                    File cube = path0.isEmpty() ? null : new File(path0);
+                    if (cube == null || !cube.exists()) return false;
+                    String path = cube.getAbsolutePath().replace("'", "\\'");
+                    if (!player.mpvCommand("vf", "add",
+                            "@lut:lavfi=[lut3d=file='" + path + "']")) return false;
+                    String vf = player.mpvGetPropertyString("vf");
+                    if (vf == null || vf.contains("lut3d")) return true;
+                    player.mpvCommand("vf", "remove", "@lut");
+                    return false;
+                }
+                default: break;
             }
-            String path = cube.getAbsolutePath().replace("'", "\\'");
-            if (!player.mpvCommand("vf", "add", "@lut:lavfi=[lut3d=file='" + path + "']"))
-                return false;
-            String vf = player.mpvGetPropertyString("vf");
-            if (vf == null || vf.contains("lut3d")) return true;
-            player.mpvCommand("vf", "remove", "@lut");
-            return false;
+            if ("off".equals(style) || t <= 0f) {
+                brightness = contrast = saturation = gamma = hue = 0;
+            } else {
+                brightness = Math.round(brightness * t);
+                contrast = Math.round(contrast * t);
+                saturation = Math.round(saturation * t);
+                gamma = Math.round(gamma * t);
+                hue = Math.round(hue * t);
+            }
+            player.mpvSetPropertyLong("brightness", brightness);
+            player.mpvSetPropertyLong("contrast", contrast);
+            player.mpvSetPropertyLong("saturation", saturation);
+            player.mpvSetPropertyLong("gamma", gamma);
+            player.mpvSetPropertyLong("hue", hue);
+            return true;
         } catch (Throwable e) {
             return false;
         }
     }
+
 }
