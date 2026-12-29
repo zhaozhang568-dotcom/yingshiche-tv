@@ -44,6 +44,8 @@ import java.util.List;
 public class MainActivity extends TvActivity {
     private static final int COLUMNS = 6;
     private final Handler main = new Handler(Looper.getMainLooper());
+    // 首页根状态连按两次返回才退出：记第一次返回时刻，2 秒内第二次才 finish。
+    private long lastHomeBackAt = 0L;
     private Button homeBtn;
     private final java.util.List<Button> navBtns = new ArrayList<>();
     private Button sourceBtn;
@@ -3965,6 +3967,8 @@ public class MainActivity extends TvActivity {
         noteUserKey(event);
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int code = event.getKeyCode();
+            // 按了别的键就取消待退出状态，避免隔着操作误凑成两次返回。
+            if (code != KeyEvent.KEYCODE_BACK) lastHomeBackAt = 0L;
             View cur = getCurrentFocus();
             // 欢迎信焦点陷阱：只能在同意/不同意之间移动或确认，
             // 方向键不许逃到下层导航/海报，返回键不生效（照原版 A）。
@@ -4230,31 +4234,52 @@ public class MainActivity extends TvActivity {
                 hideApiPicker();
                 return true;
             }
-            if (!folderStack.isEmpty()) { closeFolder(); return true; }
+            if (!folderStack.isEmpty()) {
+                lastHomeBackAt = 0L;
+                closeFolder();
+                return true;
+            }
             View f = getCurrentFocus();
             // 导航其余项（直播/短剧/搜索/收藏/历史/设置）按返回回「首页」，不直接退应用。
             if (f != null && f != homeBtn && navBtns.contains(f)) {
+                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
             if (f == sourceBtn || f == apiLogoBtn || f == filterToggleBtn
                     || f == bannerView || sideIndexOf(f) >= 0) {
+                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
             if (f == posterGrid
                     || (f != null && f != homeBtn && isDescendant(posterGrid, f))) {
+                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
             if (f != null && isDescendant(categoryList, f)) {
+                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
             if (f != null && filterList != null && isDescendant(filterList, f)) {
+                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
+            // 已在首页根状态（焦点在「首页」或无其它可返回层级）：
+            // 第一次返回只提示，2 秒内再按一次才退出软件；长按连发不计数。
+            if (event.getRepeatCount() > 0) return true;
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (lastHomeBackAt != 0L && now - lastHomeBackAt <= 2000L) {
+                lastHomeBackAt = 0L;
+                finish();
+            } else {
+                lastHomeBackAt = now;
+                Toast.makeText(this, "再按一次退出", Toast.LENGTH_SHORT).show();
+            }
+            return true;
         }
         return super.dispatchKeyEvent(event);
     }
