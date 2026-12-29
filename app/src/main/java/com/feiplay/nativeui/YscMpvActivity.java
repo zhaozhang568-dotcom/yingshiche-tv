@@ -39,6 +39,8 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
     private final android.os.Handler main =
             new android.os.Handler(android.os.Looper.getMainLooper());
     private Runnable startWatchdog;
+    private int surfaceW = 0;
+    private int surfaceH = 0;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -150,7 +152,19 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
         }
     }
 
-    @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {}
+    @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+        // surfaceCreated时尺寸常还没定，vo按小尺寸出画会冻在左上角小窗；
+        // 尺寸变化后重绑Surface让vo按全屏尺寸重建重绘
+        if (w <= 0 || h <= 0 || (w == surfaceW && h == surfaceH)) return;
+        surfaceW = w;
+        surfaceH = h;
+        if (player != null) {
+            try {
+                player.setDisplay(null);
+                player.setDisplay(holder);
+            } catch (Throwable ignored) {}
+        }
+    }
     @Override public void surfaceDestroyed(SurfaceHolder holder) { release(); }
 
     private void release() {
