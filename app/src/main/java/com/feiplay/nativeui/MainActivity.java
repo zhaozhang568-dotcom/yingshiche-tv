@@ -1921,14 +1921,21 @@ public class MainActivity extends TvActivity {
             Ui.handleAction(this, v, sk, this::loadCurrentCategory, focusView);
             return;
         }
+        String catName = categoryIndex >= 0 && categoryIndex < categories.size()
+                ? categories.get(categoryIndex).name : "";
+        if (folderTitle != null && !folderTitle.isEmpty()
+                && Ui.isDoubanRecommend(sk, folderTitle)) catName = folderTitle;
+        // 豆瓣荐片条目带 folder 标签：必须先于文件夹下钻判定，否则点片
+        // 被当文件夹拉下一层、返回为空只剩「加载失败」，根本不进搜索。
+        if (Ui.isDoubanRecommendItem(v, sk, catName)) {
+            startActivity(Ui.detailIntent(this, sk, v.id, v.name, v.pic,
+                    catName, true));
+            return;
+        }
         if (Ui.isFolder(v)) {
             openFolder(v, pos);
             return;
         }
-        String catName = folderTitle != null && !folderTitle.isEmpty()
-                ? folderTitle
-                : categoryIndex >= 0 && categoryIndex < categories.size()
-                ? categories.get(categoryIndex).name : "";
         startActivity(Ui.detailIntent(this, sk, v.id, v.name, v.pic, catName));
     }
 
@@ -3049,6 +3056,22 @@ public class MainActivity extends TvActivity {
                         && pendingListCategoryId.equals(postersCategoryId)
                         && posterAdapter.getItemCount() > 0
                         && keepShownHomeContent()) return;
+                if (replace && folderId != null && title != null
+                        && title.trim().length() >= 2
+                        && !title.contains("分类") && !title.contains("开关")
+                        && !title.contains("设置") && !title.contains("筛选")
+                        && !title.contains("全部")) {
+                    // 文件夹下钻为空兜底：荐片类伪条目识别再漏也不停在
+                    // 「加载失败」，直接全站搜索片名；先退回上一层，
+                    // 搜索返回还停在原列表。真分类空结果同理搜分类名。
+                    String kw = title.trim();
+                    closeFolder();
+                    Intent search = new Intent(this, SearchActivity.class);
+                    search.putExtra("keyword", kw);
+                    search.putExtra("allSources", true);
+                    startActivity(search);
+                    return;
+                }
                 if (replace) setStatus("「" + title + "」加载失败或为空，返回换一个试试");
                 return;
             }
