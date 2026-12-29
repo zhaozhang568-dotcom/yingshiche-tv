@@ -3875,7 +3875,7 @@ public class TmdbDetailActivity extends TvActivity {
     }
 
     // ---------------------------------------------------------------- 搜索播放
-    /** 照推荐页原点击链：绑定站源在该源搜片名，未绑定多站源搜。 */
+    /** 搜索播放走全站搜索：全部可搜索站源搜片名，不限定绑定源。 */
     private void openSearch(int season, int episodeNumber) {
         // 带站源进页（样式二/内联入口）：播放直达该站源详情播，不绕搜索。
         // 分集卡点击必须带季+集号（旧版假选集：点哪集都从续播/第一集播）；
@@ -3903,12 +3903,8 @@ public class TmdbDetailActivity extends TvActivity {
         }
         Intent search = new Intent(this, SearchActivity.class);
         search.putExtra("keyword", title.isEmpty() ? seedTitle : title);
-        String boundKey = Prefs.str("recommendBoundSourceKey", "");
-        String boundName = Prefs.str("recommendBoundSourceName", "");
-        if (!TextUtils.isEmpty(boundKey)) {
-            search.putExtra("sourceKey", boundKey);
-            search.putExtra("sourceName", boundName);
-        }
+        // 全站搜索：不传限定源，搜索页搜全部可搜索站源
+        search.putExtra("allSources", true);
         startActivity(search);
     }
 
