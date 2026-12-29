@@ -2722,12 +2722,14 @@ public class LiveActivity extends TvActivity {
 
     /** 返回 true=已 prepare 起播，false=地址打不开（回看换线靠它判失败，审计 17）。 */
     private boolean startMedia(String url, Map<String, String> headers, String format) {
-        if ("ijk".equals(Prefs.str("ysc_player_kernel", "exo"))) {
+        String kernel = Prefs.str("ysc_player_kernel", "exo");
+        if ("ijk".equals(kernel) || "mpv".equals(kernel)) {
             try {
                 org.json.JSONObject hj = new org.json.JSONObject();
                 if (headers != null) for (Map.Entry<String, String> e : headers.entrySet())
                     if (e.getKey() != null && e.getValue() != null) hj.put(e.getKey(), e.getValue());
-                startActivity(new android.content.Intent(this, YscIjkActivity.class)
+                startActivity(new android.content.Intent(this,
+                        "mpv".equals(kernel) ? YscMpvActivity.class : YscIjkActivity.class)
                         .putExtra("url", url)
                         .putExtra("title", "直播")
                         .putExtra("headers", hj.toString()));
