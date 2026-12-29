@@ -2913,14 +2913,16 @@ public class DetailActivity extends TvActivity {
 
         // —— 音视频 ——
         int a0 = labels.size();
-        add.accept("播放与解码", () -> showDecodeMenu(backRow.apply(a0)));
+        add.accept("切换播放器  " + kernelName(),
+                () -> showKernelSwitch(backRow.apply(a0)));
+        add.accept("播放与解码", () -> showDecodeMenu(backRow.apply(a0 + 1)));
         add.accept("音轨  " + audioTrackCount + " 条",
-                () -> showAudioTracks(dock[11], backRow.apply(a0 + 1)));
+                () -> showAudioTracks(dock[11], backRow.apply(a0 + 2)));
         add.accept("字幕  " + (subtitleOn ? "已开启" : "关闭")
                         + (externalSubs.isEmpty() ? "" : " · 外挂" + externalSubs.size() + "条"),
-                () -> showSubtitles(dock[11], backRow.apply(a0 + 2)));
+                () -> showSubtitles(dock[11], backRow.apply(a0 + 3)));
         add.accept("字幕设置  字号、时间轴",
-                () -> showSubtitleSettings(backRow.apply(a0 + 3)));
+                () -> showSubtitleSettings(backRow.apply(a0 + 4)));
 
         // —— 信息 ——
         int i0 = labels.size();
@@ -2997,6 +2999,44 @@ public class DetailActivity extends TvActivity {
             applyControlStyle();
             Toast.makeText(this, "控件样式：" + labels.get(idx) + "，即时生效",
                     Toast.LENGTH_SHORT).show();
+        }, backTo);
+    }
+
+    private int kernelIdx() {
+        String kernel = Prefs.str("ysc_player_kernel", "exo");
+        return "ijk".equals(kernel) ? 1 : ("mpv".equals(kernel) ? 2 : 0);
+    }
+
+    private String kernelName() {
+        return new String[]{"EXO", "IJK", "MPV"}[kernelIdx()];
+    }
+
+    /** 播放控件里切内核：保存偏好（与设置页同一键），IJK/MPV 带当前
+     *  地址和进度直接进对应播放页，EXO 留在当前页；自动换源不走原生内核。 */
+    private void showKernelSwitch(Runnable backTo) {
+        List<String> labels = new ArrayList<>();
+        labels.add("EXO");
+        labels.add("IJK");
+        labels.add("MPV");
+        showPanel(dock[11], labels, kernelIdx(), idx -> {
+            Hawk.put("ysc_player_kernel",
+                    idx == 1 ? "ijk" : (idx == 2 ? "mpv" : "exo"));
+            if (idx == 0) {
+                Toast.makeText(this, "播放器：EXO", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (currentPlayUrl == null || currentPlayUrl.isEmpty()) {
+                Toast.makeText(this, "播放器：" + labels.get(idx) + "，下次起播生效",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            resumePos = player == null ? 0 : player.getCurrentPosition();
+            resumeForEpisode = episodeIndex;
+            Movie.Video.UrlBean.UrlInfo.InfoBean ep =
+                    episodeIndex >= 0 && episodeIndex < episodes().size()
+                            ? episodes().get(episodeIndex) : null;
+            Toast.makeText(this, "播放器：" + labels.get(idx), Toast.LENGTH_SHORT).show();
+            startPlayback(currentPlayUrl, currentPlayHeaders, ep);
         }, backTo);
     }
 
@@ -6982,6 +7022,8 @@ public class DetailActivity extends TvActivity {
                         "mpv".equals(kernel) ? YscMpvActivity.class : YscIjkActivity.class)
                         .putExtra("url", url)
                         .putExtra("title", ep == null ? "" : ep.name)
+                        .putExtra("position",
+                                resumeForEpisode == episodeIndex ? resumePos : 0)
                         .putExtra("headers", hj.toString()));
                 saveHistory();
                 return;
