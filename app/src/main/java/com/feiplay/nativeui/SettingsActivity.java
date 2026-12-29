@@ -31,6 +31,7 @@ import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.cache.RoomDataManger;
 import com.github.tvbox.osc.data.AppDataManager;
+import com.github.tvbox.osc.util.ApiLinkCrypto;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.player.danmu.DanmuStyle;
 import com.github.tvbox.osc.util.DanmuHelper;
@@ -2606,7 +2607,9 @@ public class SettingsActivity extends TvActivity {
                 txLp.leftMargin = Ui.dp(this, 28);
                 texts.addView(heroText("当前接口", 16, P_MUTED, true));
                 TextView big = heroText(cur.isEmpty() ? "未连接"
-                        : (!curName.isEmpty() ? curName : "已连接"), 29, Color.WHITE, true);
+                        : (!curName.isEmpty()
+                                ? ApiLinkCrypto.maskForDisplay(curName) : "已连接"),
+                        29, Color.WHITE, true);
                 big.setSingleLine(true); big.setEllipsize(TextUtils.TruncateAt.END);
                 texts.addView(big);
                 // 状态跟测速结果连：没测过不许写正常，测速不通写不通（Koh 真机照片）
@@ -3792,7 +3795,9 @@ public class SettingsActivity extends TvActivity {
             return;
         }
         String name = currentApiName(apiLines(), cur);
-        confirm("删除当前接口「" + (TextUtils.isEmpty(name) ? cur : name)
+        confirm("删除当前接口「" + (TextUtils.isEmpty(name)
+                        ? ApiLinkCrypto.maskForDisplay(cur)
+                        : ApiLinkCrypto.maskForDisplay(name))
                         + "」？删完自动切到下一个。",
                 "确认删除", () -> {
                     List<String> ls = apiLines();
@@ -3808,7 +3813,9 @@ public class SettingsActivity extends TvActivity {
                     } else {
                         String nextName = HistoryHelper.getApiLineName(ls.get(0));
                         setStatus("接口已删除，已切到「"
-                                + (TextUtils.isEmpty(nextName) ? next : nextName)
+                                + (TextUtils.isEmpty(nextName)
+                                        ? ApiLinkCrypto.maskForDisplay(next)
+                                        : ApiLinkCrypto.maskForDisplay(nextName))
                                 + "」，返回首页重新加载。");
                     }
                 });
@@ -3843,9 +3850,10 @@ public class SettingsActivity extends TvActivity {
                             if (r[2].isEmpty()) { setStatus("地址是空的"); return; }
                             List<String> ls = apiLines();
                             String name = r[1];
-                            if (name.isEmpty()) {
+                            if (name.isEmpty() || ApiLinkCrypto.isSensitive(name)) {
                                 String host = android.net.Uri.parse(r[2]).getHost();
-                                name = TextUtils.isEmpty(host) ? r[2] : host;
+                                name = ApiLinkCrypto.isSensitive(r[2]) ? "影视车"
+                                        : TextUtils.isEmpty(host) ? r[2] : host;
                             }
                             ls.add(HistoryHelper.buildApiLine(name, r[2]));
                             Hawk.put(HawkConfig.API_LINE_LIST, new ArrayList<>(ls));
@@ -3865,7 +3873,8 @@ public class SettingsActivity extends TvActivity {
             rows.add(new Row("暂无接口，点上方「添加接口」", "", null));
         }
         if (lines.isEmpty() && !cur.isEmpty()) {
-            Row onlyRow = new Row("当前接口", "", null).kind(ROW_API).sub(cur, true);
+            Row onlyRow = new Row("当前接口", "", null).kind(ROW_API)
+                    .sub(ApiLinkCrypto.maskForDisplay(cur), true);
             onlyRow.icon("链", 0xFF3B82F6);
             onlyRow.meta = "普通接口";
             rows.add(onlyRow);
@@ -3876,7 +3885,8 @@ public class SettingsActivity extends TvActivity {
             String name = HistoryHelper.getApiLineName(line);
             String url = HistoryHelper.getApiLineUrl(line);
             boolean current = url != null && url.equals(cur);
-            Row apiRow = new Row(TextUtils.isEmpty(name) ? "未命名接口" : name, "",
+            Row apiRow = new Row(TextUtils.isEmpty(name) ? "未命名接口"
+                    : ApiLinkCrypto.maskForDisplay(name), "",
                     () -> {
                         Hawk.put(HawkConfig.API_URL, url);
                         markChanged();
@@ -3884,16 +3894,22 @@ public class SettingsActivity extends TvActivity {
                         setStatus("已切换接口，返回首页重新加载。");
                     },
                     () -> showForm(new String[]{"接口名称", "接口地址 https://…"},
-                            new String[]{name, url},
+                            new String[]{ApiLinkCrypto.maskForDisplay(name),
+                                    ApiLinkCrypto.maskForDisplay(url)},
                             new String[]{"保存", "上移", "下移", "删除", "取消"}, r -> {
                                 List<String> ls = apiLines();
                                 if ("0".equals(r[0])) {
                                     if (r[2].isEmpty()) { setStatus("地址是空的"); return; }
+                                    // 含凭证地址编辑框里是打码占位，没改就保留原地址
+                                    String newUrl = ApiLinkCrypto.MASK.equals(r[2])
+                                            ? url : r[2];
+                                    String newName = ApiLinkCrypto.MASK.equals(r[1])
+                                            ? name : r[1];
                                     ls.set(idx, HistoryHelper.buildApiLine(
-                                            r[1].isEmpty() ? r[2] : r[1], r[2]));
+                                            newName.isEmpty() ? newUrl : newName, newUrl));
                                     Hawk.put(HawkConfig.API_LINE_LIST, new ArrayList<>(ls));
                                     if (url != null && url.equals(Prefs.str(HawkConfig.API_URL, ""))) {
-                                        Hawk.put(HawkConfig.API_URL, r[2]);
+                                        Hawk.put(HawkConfig.API_URL, newUrl);
                                         markChanged();
                                     }
                                     backToRightList();
@@ -3921,7 +3937,8 @@ public class SettingsActivity extends TvActivity {
                                     backToRightList();
                                     setStatus("接口已删除。");
                                 } else backToRightList();
-                            })).kind(ROW_API).sub(url, current);
+                            })).kind(ROW_API)
+                    .sub(ApiLinkCrypto.maskForDisplay(url), current);
             boolean nodeApi = url != null && url.contains("index.js");
             boolean aggApi = url != null && (url.endsWith(".js")
                     || url.contains(".js?") || url.contains("catpaw"));
@@ -3930,7 +3947,9 @@ public class SettingsActivity extends TvActivity {
             apiRow.meta = nodeApi ? "Node 接口" : aggApi ? "聚合接口" : "普通接口";
             apiRow.editAction = apiRow.longClick;
             apiRow.deleteAction = () -> confirm(
-                    "删除接口「" + (TextUtils.isEmpty(name) ? url : name) + "」？",
+                    "删除接口「" + (TextUtils.isEmpty(name)
+                            ? ApiLinkCrypto.maskForDisplay(url)
+                            : ApiLinkCrypto.maskForDisplay(name)) + "」？",
                     "确认删除", () -> {
                         List<String> ls = apiLines();
                         if (idx < ls.size()) ls.remove(idx);
@@ -3988,7 +4007,10 @@ public class SettingsActivity extends TvActivity {
         }
         Row currentCard = new Row("当前接口", "", null).kind(ROW_CURRENT);
         currentCard.sub = cur.isEmpty() ? "还没选择接口"
-                : (TextUtils.isEmpty(curName) ? cur : curName + " · " + cur);
+                : (TextUtils.isEmpty(curName)
+                        ? ApiLinkCrypto.maskForDisplay(cur)
+                        : ApiLinkCrypto.maskForDisplay(curName) + " · "
+                                + ApiLinkCrypto.maskForDisplay(cur));
         currentCard.meta = "确认切换接口，切换后首页按新接口重新加载；"
                 + "右侧钮编辑可改名称与地址，删除当前接口会自动切到下一个。";
         rows.add(currentCard);
@@ -8415,6 +8437,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：账号登录新增退出登录，退出后回首页自动检测并重新登录",
                 "修复：弹幕提示未配置无法开启，壳子、接口自带、LogVar 任一有地址即可开启",
                 "修复：短剧换源只显示自动归类好的短剧源，没归类的不显示",
+                "修复：接口地址含账号密码时加密保存、界面打码显示",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
