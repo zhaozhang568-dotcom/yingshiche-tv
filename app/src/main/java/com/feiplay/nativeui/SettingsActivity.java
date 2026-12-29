@@ -898,7 +898,7 @@ public class SettingsActivity extends TvActivity {
             case "扫码同步/推送": detailDesc.setText("手机扫码同步密钥、推送接口/直播/视频、弹幕地址与登录账号。"); rows = yscQrRows(); break;
             case "赞助荣誉墙": detailDesc.setText("感谢赞助的朋友，名单与官网同步。"); rows = yscSponsorRows(); break;
             case "听书": detailDesc.setText("当前接口的听书源，选中进首页收听。"); rows = yscAudioRows(); break;
-            default: detailDesc.setText("版本与免责声明。"); rows = aboutRows(); break;
+            default: detailDesc.setText("版本与欢迎信。"); rows = aboutRows(); break;
         }
         decorateRows(name, rows);
         // TMDB 照 A 是右栏内整页表单（开关+输入框+预设同页），不走行+弹窗表单
@@ -912,7 +912,7 @@ public class SettingsActivity extends TvActivity {
         else if ("更新日志".equals(name)) buildChangelogPane(rows);
         else if ("关于 FeiPlay".equals(name)) {
             buildAboutPane(rows);
-            paneSectionTitle("免责声明");
+            paneSectionTitle("欢迎信");
             buildDisclaimerPane(disclaimerRows());
         }
         else {
@@ -8312,7 +8312,7 @@ public class SettingsActivity extends TvActivity {
         super.onDestroy();
     }
 
-    // ------------------------------------------------------------ 更新日志 / 免责声明 / 关于
+    // ------------------------------------------------------------ 更新日志 / 欢迎信 / 关于
 
     private List<Row> yscQrRows() {
         List<Row> rows = new ArrayList<>();
@@ -8328,6 +8328,9 @@ public class SettingsActivity extends TvActivity {
         rows.add(new Row("LogVar地址", "扫码输入 ›",
                 () -> startActivity(new android.content.Intent(this, YscQrActivity.class)
                         .putExtra("mode", "danmaku_logvar"))));
+        rows.add(new Row("账号登录", YscLogin.isLoggedIn()
+                ? "已登录：" + YscLogin.savedUser() + " ›" : "未登录，填账号密码 imei ›",
+                () -> startActivity(new android.content.Intent(this, YscLoginActivity.class))));
         rows.add(new Row("登录同步", "账号密码扫码同步，imei 自己填 ›",
                 () -> startActivity(new android.content.Intent(this, YscQrActivity.class)
                         .putExtra("mode", "login"))));
@@ -8356,6 +8359,7 @@ public class SettingsActivity extends TvActivity {
                 "搜索左键盘右热搜，新增语音搜索",
                 "详情左播右简介底选集，设置左菜单右详情",
                 "扫码同步/推送、弹幕扫码、登录同步保留",
+                "首次打开换影视车欢迎信，未登录先弹登录框（可扫码登录）",
                 "听书、赞助荣誉墙保留，顶栏日期星期天气",
                 "启动视频与首次部署页，32+64 合一包",
         };
@@ -8364,19 +8368,19 @@ public class SettingsActivity extends TvActivity {
     }
 
     private List<Row> disclaimerRows() {
+        // 欢迎信（与首次打开的欢迎信门文案一致）
         List<Row> rows = new ArrayList<>();
-        rows.add(new Row("FeiPlay 仅为本地播放客户端，不提供任何音视频内容。", "", null));
+        rows.add(new Row("收到一封影视车来信。第一次打开影视车，送你一封小信——这封信只会出现一次，别急着关，花一分钟把它看完。", "", null));
         String[][] clauses = {
-                {"不提供内容", "本应用是播放器与数据解析工具，不制作、不托管、不索引、不推荐、不分发任何音视频内容；安装包内不包含影视资源、内容源地址或破解组件。"},
-                {"内容来源", "播放内容全部来自用户自行添加的第三方接口。接口由第三方独立运营，本应用作者与其不存在隶属、合作或代理关系，不对其内容与合法性作任何保证。"},
-                {"使用责任", "用户应确保所配置的接口与所观看的内容符合所在地法律法规，并自行承担由此产生的全部责任。请勿用于观看、下载或传播未经授权的作品。"},
-                {"不规避技术措施", "本应用不包含破解、去除 DRM、绕过付费墙或规避版权保护措施的功能。"},
-                {"担保与责任限制", "软件按现状提供，不作任何明示或默示担保。因使用或无法使用本软件造成的任何直接或间接损失，作者与贡献者不承担责任。"},
-                {"开源协议", "FeiPlay 基于 Koreplay 二次开发，采用 GNU Affero General Public License v3.0（AGPL-3.0）开源。分发修改版须保留版权与署名、提供完整对应源码并以相同协议授权；协议全文见项目仓库 LICENSE，版权与第三方来源见 NOTICE。"},
-                {"权利人通知", "如权利人认为本应用侵犯其合法权益，请通过项目仓库的 Issue 说明具体内容与权利依据，核实后我们会及时处理。"},
+                {"自己人", "欢迎第一次打开影视车。能在这里遇见你，说明咱们都是自己人。"},
+                {"电视版", "影视车是基于 Koreplay 二次开发的原生媒体播放器，电视版把观影做得简单板正：影视、短剧、直播、听书都在顶栏，搜索有键盘、热搜和语音，详情左播右简介、底下选集，遥控方向键一路走得通。"},
+                {"先登录", "第一次用先登录：填账号、密码和 imei（5 位数字），影视车接口会自动生成并设为当前使用；也可以扫码登录，用手机影视车扫一扫同步账号密码，再在电视上填 imei。"},
+                {"上手提示", "接口、站源、弹幕地址都填你自己的，填好之后播放页会自动匹配。播放卡顿先换线路、换站源或换播放内核，多数问题这样就能解决；设置里每一项都写了说明，慢慢逛，不着急。"},
+                {"提醒一句", "本应用不提供影视内容或影视源，只是一个播放器壳子。请合法使用内容，谨慎添加第三方接口与扩展，不要把自己的账号、密码、Key 随便发给别人，保护好账号和隐私。"},
+                {"郑重提示", "本软件仅供内部使用，禁止外传，不要泛滥传播；发现有人外传，直接踢群，没得商量。内置免费 Key 且用且珍惜，大家共用、很稳定，正常用足够了，别频繁刷、别折腾坏了，折腾坏了大家都没得用。"},
         };
         for (String[] c : clauses) rows.add(new Row(c[0], c[1], null));
-        rows.add(new Row("继续使用即表示你已阅读、理解并接受上述条款。", "", null));
+        rows.add(new Row("同意并继续，祝观影愉快 ✨ —— 尘醉流年 · 影视车", "", null));
         return rows;
     }
 
@@ -8404,7 +8408,7 @@ public class SettingsActivity extends TvActivity {
                         + "请勿抹去作者署名、违规闭源分发或冒充官方。", null));
         rows.add(new Row("使用提醒",
                 "本应用不提供影视内容或影视源。请合法使用内容，谨慎添加第三方接口与扩展，"
-                        + "保护账号和隐私。软件按现状提供，详细说明见本页下方免责声明及协议全文。",
+                        + "保护账号和隐私。软件按现状提供，欢迎信见本页下方，协议全文见仓库 LICENSE。",
                 null));
         rows.add(new Row("第三方服务",
                 "追更同步使用 Trakt 的账号与观看记录接口。"
@@ -10644,7 +10648,7 @@ public class SettingsActivity extends TvActivity {
         return (diff / 86400_000) + " 天前";
     }
 
-    /** 分节标题（关于页内免责声明分节）。 */
+    /** 分节标题（关于页内欢迎信分节）。 */
     private void paneSectionTitle(String title) {
         TextView t = Ui.text(this, title, 22, Color.WHITE);
         t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
@@ -10764,12 +10768,12 @@ public class SettingsActivity extends TvActivity {
                 "有新版提醒我", () -> checkUpdateFromHere(), "updBtn");
     }
 
-    // ------------------------------------------------------------ 免责声明（条款卡）
+    // ------------------------------------------------------------ 欢迎信（信件卡）
     // 照 A DisclaimerViews：卡圆角16、图标盒32色14%底、编号11+标题14、正文12.5/19、
     // 页脚注卡 accent8%底。文案与 disclaimerRows 一致。
     private void buildDisclaimerPane(List<Row> rows) {
         // 定版：使用前看清三件事，工具/接口/数据三横排卡，条文在下全保留
-        TextView dTitle = Ui.text(this, "使用前看清三件事", 24, Color.WHITE);
+        TextView dTitle = Ui.text(this, "欢迎来到影视车 🎉", 24, Color.WHITE);
         dTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams dtLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -10781,9 +10785,9 @@ public class SettingsActivity extends TvActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         String[][] cards = {
-                {"工具", "只播放浏览\n不存内容"},
-                {"接口", "自己填写\n来源自负"},
-                {"数据", "只存本机\n不上传"},
+                {"影视", "短剧直播\n顶栏直达"},
+                {"搜索", "键盘热搜\n语音搜索"},
+                {"扫码", "手机同步\n不用打字"},
         };
         for (int i = 0; i < cards.length; i++) {
             LinearLayout tile = new LinearLayout(this);
@@ -10792,7 +10796,7 @@ public class SettingsActivity extends TvActivity {
             tile.setBackground(solidBg(P_CARD, 19, i == 1 ? ACC : P_LINE));
             tile.setPadding(Ui.dp(this, 20), Ui.dp(this, 20),
                     Ui.dp(this, 20), Ui.dp(this, 20));
-            TextView cdIcon = heroText(new String[]{"盾","链","锁"}[i], 22, ACC, true);
+            TextView cdIcon = heroText(new String[]{"影","搜","码"}[i], 22, ACC, true);
             cdIcon.setGravity(Gravity.CENTER);
             GradientDrawable cdBg = new GradientDrawable();
             cdBg.setColor(P_CHIP); cdBg.setCornerRadius(Ui.dp(this, Ui.cornerDp(999)));
@@ -10823,7 +10827,7 @@ public class SettingsActivity extends TvActivity {
         int clauseNo = 0;
         for (Row r : rows) {
             if (r.value == null || r.value.isEmpty()) {
-                if (r.title.startsWith("继续使用")) {
+                if (r.title.startsWith("同意并继续")) {
                     LinearLayout foot = new LinearLayout(this);
                     foot.setOrientation(LinearLayout.HORIZONTAL);
                     foot.setGravity(Gravity.CENTER_VERTICAL);
