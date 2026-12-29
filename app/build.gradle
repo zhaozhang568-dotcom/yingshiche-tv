@@ -1,5 +1,5 @@
 apply plugin: 'com.android.application'
-apply plugin: 'org.jetbrains.kotlin.android'
+// AGP 9 built-in Kotlin: org.jetbrains.kotlin.android plugin removed (build failure run2)
 
 // 签名钥匙与密码不入库：路径走 -PfeiplayKeystore，密码走环境变量。
 def keystorePath = providers.gradleProperty('feiplayKeystore').getOrElse(System.getenv('RELEASE_KEYSTORE_PATH') ?: '')
