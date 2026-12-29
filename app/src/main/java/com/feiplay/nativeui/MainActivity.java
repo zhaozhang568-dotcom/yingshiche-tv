@@ -621,6 +621,16 @@ public class MainActivity extends TvActivity {
             if (name.equals("首页")) homeBtn = b;
             if (name.equals("推荐")) recommendBtn = b;
             b.setOnClickListener(v -> onNav(name));
+            if (name.equals("首页")) {
+                // 长按首页强制刷新接口：绕配置/jar 缓存真联网拉（此前首页无长按，哥哥长按没反应）
+                b.setLongClickable(true);
+                b.setContentDescription("首页，长按强制刷新接口");
+                b.setOnLongClickListener(v -> {
+                    Toast.makeText(this, "正在强制刷新接口…", Toast.LENGTH_SHORT).show();
+                    reloadConfig(true);
+                    return true;
+                });
+            }
         }
         LinearLayout.LayoutParams navLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 36));
@@ -935,8 +945,10 @@ public class MainActivity extends TvActivity {
             lastPosterKey = "";
             lastNavBtn = null;
             String currentApi = Hawk.get(HawkConfig.API_URL, "");
+            boolean force = Prefs.bool("ysc_force_refresh_pending", false);
+            if (force) Hawk.put("ysc_force_refresh_pending", false);
             if (!currentApi.equals(shownApiUrl)) switchApiUi(shownApiUrl, currentApi);
-            else reloadConfig();
+            else reloadConfig(force);
             homeBtn.requestFocus();
         }
     }
