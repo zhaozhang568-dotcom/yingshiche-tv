@@ -69,13 +69,14 @@ public class DanmakuApi {
         void onError(String message);
     }
 
+    /** 壳子地址、接口自带、LogVar 任一有即可开启；总开关由调用方
+     *  （手动开/自动路径）判定，这里不再叠加，免得误报未配置。 */
     public static boolean canSearch() {
-        return DanmuHelper.isOpen() && !TextUtils.isEmpty(getApiUrl());
+        return !candidateApiUrls().isEmpty();
     }
 
     public static boolean hasCustomApi() {
-        String custom = Hawk.get(HawkConfig.DANMU_API, "");
-        return !TextUtils.isEmpty(custom) && !TextUtils.isEmpty(custom.trim());
+        return canSearch();
     }
 
     public static String getDisplayApiUrl() {
@@ -492,34 +493,41 @@ public class DanmakuApi {
         return OkHttp.newCall(apiUrl, OkHttp.toBody(params), TAG);
     }
 
-    /** 弹幕降级链候选：壳子地址 > 接口自带 > LogVar 列表第一个，去重保序。 */
+    /** 弹幕降级链候选：壳子地址 > 接口自带 > LogVar 全部地址，去重保序。
+     *  任一来源有地址即可开启；只填域名没写协议的按本机 http / 外网 https 补齐。 */
     private static java.util.List<String> candidateApiUrls() {
         java.util.List<String> out = new ArrayList<>();
-        String shell = Hawk.get("danmaku_shell_base", "");
-        if (shell != null && !shell.trim().isEmpty()) out.add(shell.trim());
+        addCandidate(out, Hawk.get("danmaku_shell_base", ""));
         try {
-            String config = ApiConfig.get().getDanmaku().trim();
-            if (!config.isEmpty() && !out.contains(config)) out.add(config);
+            addCandidate(out, ApiConfig.get().getDanmaku());
         } catch (Throwable ignored) {}
         // DANMU_API 是 LogVar 列表第一个的同步键，排在接口自带之后
-        String custom = Hawk.get(HawkConfig.DANMU_API, "");
-        if (custom != null && !custom.trim().isEmpty() && !out.contains(custom.trim()))
-            out.add(custom.trim());
+        addCandidate(out, Hawk.get(HawkConfig.DANMU_API, ""));
         try {
             String raw = Hawk.get("mobile_logvar_sources", "");
             if (!TextUtils.isEmpty(raw)) {
                 JSONArray sources = new JSONArray(raw);
                 for (int i = 0; i < sources.length(); i++) {
                     JSONObject item = sources.optJSONObject(i);
-                    String url = item == null ? "" : item.optString("url", "").trim();
-                    if (!url.isEmpty()) {
-                        if (!out.contains(url)) out.add(url);
-                        break;
-                    }
+                    if (item != null) addCandidate(out, item.optString("url", ""));
                 }
             }
         } catch (Throwable ignored) {}
         return out;
+    }
+
+    private static void addCandidate(java.util.List<String> out, String raw) {
+        if (raw == null) return;
+        String url = raw.trim();
+        while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
+        if (url.isEmpty()) return;
+        if (!url.contains("://")) {
+            boolean local = url.startsWith("127.") || url.startsWith("localhost")
+                    || url.startsWith("192.168.") || url.startsWith("10.")
+                    || url.matches("172\\.(1[6-9]|2\\d|3[01])\\..*");
+            url = (local ? "http://" : "https://") + url;
+        }
+        if (!out.contains(url)) out.add(url);
     }
 
     private static String getApiUrl() {
