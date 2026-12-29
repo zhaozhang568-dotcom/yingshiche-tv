@@ -76,6 +76,50 @@ final class YscLogin {
         return false;
     }
 
+    /** 退出登录（与手机端 InternalAuth.clear 同口径并清接口）：
+     * 删账号/密码/imei/登录链接与旧明文键，移除「影视车」接口行；
+     * 当前接口正是登录接口时切到剩余第一条（没有则清空），
+     * 置强制刷新标记，回首页由登录检测重新弹登录框。 */
+    static void logout() {
+        String loginUrl = ApiLinkCrypto.decryptSecret(Hawk.get(KEY_URL, ""));
+        if (loginUrl == null || loginUrl.isEmpty()) {
+            String user = savedUser(), pass = savedPass(), imei = savedImei();
+            if (!user.isEmpty() && !pass.isEmpty() && imei.length() == 5)
+                loginUrl = buildLoginUrl(user, pass, imei);
+            else loginUrl = "";
+        }
+        Hawk.delete(KEY_USER);
+        Hawk.delete(KEY_PASS);
+        Hawk.delete(KEY_IMEI);
+        Hawk.delete(KEY_OK);
+        Hawk.delete(KEY_URL);
+        Hawk.delete("ysc_login_user");
+        Hawk.delete("ysc_login_pass");
+        ArrayList<String> saved = Hawk.get(HawkConfig.API_LINE_LIST,
+                new ArrayList<String>());
+        ArrayList<String> lines = new ArrayList<>();
+        for (String line : saved) {
+            if (line == null || line.trim().isEmpty()) continue;
+            if (API_NAME.equals(HistoryHelper.getApiLineName(line))) continue;
+            lines.add(HistoryHelper.buildApiLine(
+                    HistoryHelper.getApiLineName(line),
+                    HistoryHelper.getApiLineUrl(line)));
+        }
+        Hawk.put(HawkConfig.API_LINE_LIST, lines);
+        String current = Hawk.get(HawkConfig.API_URL, "");
+        if (current == null) current = "";
+        current = ApiLinkCrypto.decryptFromStorage(current.trim());
+        if (!loginUrl.isEmpty() && loginUrl.equals(current)) {
+            String next = lines.isEmpty() ? ""
+                    : HistoryHelper.getApiLineUrl(lines.get(0));
+            Hawk.put(HawkConfig.API_URL, next);
+            Hawk.put(HawkConfig.HOME_API,
+                    next.isEmpty() ? "" : Hawk.get("api_home_" + md5(next), ""));
+            if (!next.isEmpty()) HistoryHelper.setApiHistory(next);
+        }
+        Hawk.put("ysc_force_refresh_pending", true);
+    }
+
     static void save(String user, String pass, String imei) {
         Hawk.put(KEY_USER, user);
         Hawk.put(KEY_PASS, ApiLinkCrypto.encryptSecret(pass));
