@@ -8353,15 +8353,15 @@ public class SettingsActivity extends TvActivity {
 
     private List<Row> changelogRows() {
         List<Row> rows = new ArrayList<>();
-        rows.add(new Row("v" + appVersionName() + " 原生版", "2026-12-28", null));
+        rows.add(new Row("v" + appVersionName() + " 电视版", "2026-12-30", null));
         String[] items = {
-                "TV 界面换原生大屏，顶栏首页/直播/短剧/搜索/收藏/历史/听书/设置",
-                "搜索左键盘右热搜，新增语音搜索",
-                "详情左播右简介底选集，设置左菜单右详情",
-                "扫码同步/推送、弹幕扫码、登录同步保留",
-                "首次打开换影视车欢迎信，未登录先弹登录框（可扫码登录）",
-                "听书、赞助荣誉墙保留，顶栏日期星期天气",
-                "启动视频与首次部署页，32+64 合一包",
+                "更新：电视大屏界面，顶栏直达直播、短剧、搜索、收藏、历史、听书",
+                "更新：搜索支持键盘、热搜和语音搜索",
+                "更新：详情左播右简介、选集在底部，设置左菜单右详情",
+                "更新：手机扫码同步，推送接口、直播、视频和弹幕地址",
+                "修复：首次打开显示影视车欢迎信，未登录先显示登录框",
+                "更新：顶栏显示日期、星期和天气，听书和赞助荣誉墙可用",
+                "更新：启动视频和首次部署提示，32 位与 64 位合一包",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
@@ -10666,11 +10666,11 @@ public class SettingsActivity extends TvActivity {
     private void buildChangelogPane(List<Row> rows) {
         // 定版票据：内容只按原有 changelogRows 数据渲染，不加新版本条目
         String date = "";
-        String verTitle = "v" + appVersionName() + " 原生版";
+        String verTitle = "v" + appVersionName() + " 电视版";
         List<String> items = new ArrayList<>();
         for (Row r : rows) {
             String t = r.title.trim();
-            if (t.startsWith("v") && t.contains("原生版")) {
+            if (t.startsWith("v") && t.contains("电视版")) {
                 verTitle = t; date = r.value;
             } else if (t.startsWith("· ")) {
                 items.add(t.substring(2).trim());
@@ -10690,18 +10690,28 @@ public class SettingsActivity extends TvActivity {
         LinearLayout stub = new LinearLayout(this);
         stub.setOrientation(LinearLayout.VERTICAL);
         stub.setGravity(Gravity.CENTER_VERTICAL);
-        TextView stubName = heroText("FeiPlay", 29, 0xFF1C1D22, true);
-        stubName.setTypeface(android.graphics.Typeface.create(
-                android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD_ITALIC));
-        stub.addView(stubName);
-        // 定版左票根：v1.6.3 大字一行，下边「当前版本」小字；
-        // 原生版+日期并到小字行，不挤大字行
-        String verShort = verTitle.replace(" 原生版", "").trim();
+        // 左票根放影视车艺术字：字标是深底配色，垫深色圆角底保证
+        // 在浅色票面上看得清，与顶栏/关于页同一字标。
+        LinearLayout stubLogo = new LinearLayout(this);
+        stubLogo.setGravity(Gravity.CENTER);
+        GradientDrawable logoBg = new GradientDrawable();
+        logoBg.setColor(0xFF0B1E33);
+        logoBg.setCornerRadius(Ui.dp(this, Ui.cornerDp(14)));
+        stubLogo.setBackground(logoBg);
+        stubLogo.setPadding(Ui.dp(this, 10), Ui.dp(this, 6),
+                Ui.dp(this, 10), Ui.dp(this, 6));
+        stubLogo.addView(Ui.wordmark(this, 1.25f));
+        stub.addView(stubLogo, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        // 左票根：版本号大字一行，下边「当前版本」小字；
+        // 电视版+日期并到小字行，不挤大字行
+        String verShort = verTitle.replace(" 电视版", "").trim();
         TextView stubVer = heroText(verShort, 36, 0xFF1C1D22, true);
         LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         svLp.topMargin = Ui.dp(this, 8); stub.addView(stubVer, svLp);
-        stub.addView(heroText("当前版本 · 原生版"
+        stub.addView(heroText("当前版本 · 电视版"
                 + (date.isEmpty() ? "" : " · " + date), 12, 0xFF8A8171, false));
         TextView stubCur = heroText("已是最新版", 16, Color.WHITE, true);
         stubCur.setPadding(Ui.dp(this, 10), Ui.dp(this, 3),
