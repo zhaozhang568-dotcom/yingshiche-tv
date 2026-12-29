@@ -294,7 +294,7 @@ public class MainActivity extends TvActivity {
         return Math.max(280, Math.min(520, screenDp - 64));
     }
 
-    /** 横幅真在屏上：可见、没被滚走、没被面板/免责门盖住。 */
+    /** 横幅真在屏上：可见、没被滚走、没被面板/欢迎信门盖住。 */
     private boolean bannerOnScreen() {
         if (!bannerVisible() || bannerOverlay == null) return false;
         if (disclaimerPanel != null
@@ -312,7 +312,7 @@ public class MainActivity extends TvActivity {
     private Button managePinBtn, manageUpBtn, manageDownBtn, manageDeleteBtn, manageCancelBtn;
     private SourceBean manageBean;
     private boolean manageDeleteArmed = false;
-    // 免责门（首次启动，键照原版 A disclaimerAcceptedVersion，条款版本 2）
+    // 欢迎信门（首次启动，键照原版 A disclaimerAcceptedVersion，版本 2）
     private FrameLayout disclaimerPanel;
     private Button disclaimerAcceptBtn;
     private Button disclaimerDeclineBtn;
@@ -325,9 +325,11 @@ public class MainActivity extends TvActivity {
         buildUi();
         homeBtn.requestFocus();
         firstFocusDone = true;
+        YscLogin.migrateApiUrl();
         shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
         showHomeCache();
         if (!disclaimerAccepted()) showDisclaimerGate();
+        else if (!YscLogin.isLoggedIn()) showLoginGate();
         else { maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this); }
         // 首帧先画骨架，接口加载延后到首帧后，不挡画面出现。
         rootFrame.post(this::reloadConfig);
@@ -394,7 +396,7 @@ public class MainActivity extends TvActivity {
             rootFrame.post(this::reloadConfig);
         } else if (categories.isEmpty() && posterAdapter != null
                 && posterAdapter.getItemCount() == 0 && !configLoading) {
-            // 回首页时分类海报还是空的就补加载（首启被免责门/启动时序挡住时不空屏）。
+            // 回首页时分类海报还是空的就补加载（首启被欢迎信门/启动时序挡住时不空屏）。
             rootFrame.post(this::reloadConfig);
         }
         applyHomeLayout(false);
@@ -408,9 +410,16 @@ public class MainActivity extends TvActivity {
         startLogoAnimation(apiLogoImg == null ? null : apiLogoImg.getDrawable());
         // 从详情/接口页回来：按站源+编号找原海报（列表在后台被分类加载
         // 换掉时下标会指到别的片），找不到才回导航。
+        if (loginGateLaunched && YscLogin.isLoggedIn()) {
+            // 登录框/扫码登录完成回来：切到影视车接口强制刷新首页
+            loginGateLaunched = false;
+            shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
+            reloadConfig(true);
+            maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
+        }
         if (disclaimerPanel != null
                 && disclaimerPanel.getVisibility() == View.VISIBLE) {
-            // 免责门焦点陷阱：回前台也只落同意钮，不落下层海报/导航
+            // 欢迎信焦点陷阱：回前台也只落同意钮，不落下层海报/导航
             disclaimerAcceptBtn.post(disclaimerAcceptBtn::requestFocus);
             return;
         }
@@ -504,6 +513,14 @@ public class MainActivity extends TvActivity {
         return v != null && v >= 2;
     }
 
+    private boolean loginGateLaunched = false;
+
+    /** 登录门：未登录先弹登录框（账号/密码/imei，可扫码登录）。 */
+    private void showLoginGate() {
+        loginGateLaunched = true;
+        startActivity(new Intent(this, YscLoginActivity.class));
+    }
+
     /** 启动时显示推荐页（recommendCalendarEnabled + recommendStartupTab，照原版 A）。 */
     private void maybeStartupRecommend() {
         if (startupRecommendDone) return;
@@ -526,7 +543,7 @@ public class MainActivity extends TvActivity {
         updateCheckScheduled = true;
         rootFrame.postDelayed(() -> {
             if (isFinishing() || isDestroyed()) return;
-            // 31：面板/免责门开着或不在前台不叠弹窗，延后重试至多 3 次
+            // 31：面板/欢迎信门开着或不在前台不叠弹窗，延后重试至多 3 次
             if (!resumed || anyPanelVisible()) {
                 if (updateCheckRetries++ < 3)
                     rootFrame.postDelayed(this::scheduleUpdateCheckRetry,
@@ -821,7 +838,7 @@ public class MainActivity extends TvActivity {
         rootLp.gravity = Gravity.TOP | Gravity.START;
         rootFrame.addView(root, rootLp);
         // 首次启动优化（32/64 同）：站源/接口/管理三个隐藏面板延后
-        // 到第一次打开才建，免责面板已同意过就不建（首次没同意照常
+        // 到第一次打开才建，欢迎信面板已同意过就不建（首次没同意照常
         // 建）；冷启动少建四棵隐藏视图树。
         if (!disclaimerAccepted()) buildDisclaimerPanel();
         setContentView(rootFrame);
@@ -1961,7 +1978,7 @@ public class MainActivity extends TvActivity {
         updateFolderBackBtn();
     }
 
-    // ------------------------------------------------------------ 免责门（首次启动）
+    // ------------------------------------------------------------ 欢迎信门（首次启动）
     private void buildDisclaimerPanel() {
         disclaimerPanel = new FrameLayout(this);
         disclaimerPanel.setBackgroundColor(Ui.BG);
@@ -1973,22 +1990,21 @@ public class MainActivity extends TvActivity {
         panel.setOrientation(LinearLayout.VERTICAL);
         int pad = Ui.dp(this, Ui.EDGE_DP);
         panel.setPadding(pad, Ui.dp(this, 24), pad, Ui.dp(this, 20));
-        TextView title = Ui.text(this, "免责声明", 28, Ui.TEXT);
+        TextView title = Ui.text(this, "欢迎来到影视车 🎉", 28, Ui.TEXT);
         title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         panel.addView(title);
-        TextView lead = Ui.text(this, "FeiPlay 仅为本地播放客户端，不提供任何音视频内容。", 16, Ui.MUTED);
+        TextView lead = Ui.text(this, "收到一封影视车来信。第一次打开影视车，送你一封小信——这封信只会出现一次，别急着关，花一分钟把它看完。", 16, Ui.MUTED);
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         llp.topMargin = Ui.dp(this, 8);
         panel.addView(lead, llp);
         String[][] clauses = {
-                {"不提供内容", "本应用是播放器与数据解析工具，不制作、不托管、不索引、不推荐、不分发任何音视频内容；安装包内不包含影视资源、内容源地址或破解组件。"},
-                {"内容来源", "播放内容全部来自用户自行添加的第三方接口。接口由第三方独立运营，本应用作者与其不存在隶属、合作或代理关系，不对其内容与合法性作任何保证。"},
-                {"使用责任", "用户应确保所配置的接口与所观看的内容符合所在地法律法规，并自行承担由此产生的全部责任。请勿用于观看、下载或传播未经授权的作品。"},
-                {"不规避技术措施", "本应用不包含破解、去除 DRM、绕过付费墙或规避版权保护措施的功能。"},
-                {"担保与责任限制", "软件按现状提供，不作任何明示或默示担保。因使用或无法使用本软件造成的任何直接或间接损失，作者与贡献者不承担责任。"},
-                {"开源协议", "FeiPlay 基于 Koreplay 二次开发，采用 GNU Affero General Public License v3.0（AGPL-3.0）开源。分发修改版须保留版权与署名、提供完整对应源码并以相同协议授权；协议全文见项目仓库 LICENSE，版权与第三方来源见 NOTICE。"},
-                {"权利人通知", "如权利人认为本应用侵犯其合法权益，请通过项目仓库的 Issue 说明具体内容与权利依据，核实后我们会及时处理。"},
+                {"自己人", "欢迎第一次打开影视车。能在这里遇见你，说明咱们都是自己人。看完点「同意并继续」，就不会再弹出来打扰你了。"},
+                {"电视版", "影视车是基于 Koreplay 二次开发的原生媒体播放器，电视版把观影做得简单板正：影视、短剧、直播、听书都在顶栏，搜索有键盘、热搜和语音，详情左播右简介、底下选集，遥控方向键一路走得通。"},
+                {"先登录", "第一次用先登录：填账号、密码和 imei（5 位数字），影视车接口会自动生成并设为当前使用；也可以点「扫码登录」，用手机影视车扫一扫同步账号密码，再在电视上填 imei。"},
+                {"上手提示", "接口、站源、弹幕地址都填你自己的，填好之后播放页会自动匹配。播放卡顿先换线路、换站源或换播放内核，多数问题这样就能解决；设置里每一项都写了说明，慢慢逛，不着急。"},
+                {"提醒一句", "本应用不提供影视内容或影视源，只是一个播放器壳子。请合法使用内容，谨慎添加第三方接口与扩展，不要把自己的账号、密码、Key 随便发给别人，保护好账号和隐私。"},
+                {"郑重提示", "本软件仅供内部使用，禁止外传，不要泛滥传播；发现有人外传，直接踢群，没得商量。内置免费 Key 且用且珍惜，大家共用、很稳定，正常用足够了，别频繁刷、别折腾坏了，折腾坏了大家都没得用。"},
         };
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -2003,7 +2019,7 @@ public class MainActivity extends TvActivity {
             text.setLineSpacing(0, 1.25f);
             body.addView(text);
         }
-        TextView footer = Ui.text(this, "继续使用即表示你已阅读、理解并接受上述条款。", 14, Ui.TEXT);
+        TextView footer = Ui.text(this, "最后，愿你在这里看得顺心：好剧不卡顿，追剧不剧透。祝观影愉快 ✨ —— 尘醉流年 · 影视车", 14, Ui.TEXT);
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         flp.topMargin = Ui.dp(this, 16);
@@ -2028,6 +2044,10 @@ public class MainActivity extends TvActivity {
         disclaimerAcceptBtn.setOnClickListener(v -> {
             Hawk.put("disclaimerAcceptedVersion", 2);
             disclaimerPanel.setVisibility(View.GONE);
+            if (!YscLogin.isLoggedIn()) {
+                showLoginGate();
+                return;
+            }
             homeBtn.requestFocus();
             if (categories.isEmpty()) reloadConfig();
             maybeStartupRecommend();
@@ -3927,7 +3947,7 @@ public class MainActivity extends TvActivity {
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int code = event.getKeyCode();
             View cur = getCurrentFocus();
-            // 免责门焦点陷阱：只能在同意/不同意之间移动或确认，
+            // 欢迎信焦点陷阱：只能在同意/不同意之间移动或确认，
             // 方向键不许逃到下层导航/海报，返回键不生效（照原版 A）。
             // 旧版除返回外全放行，焦点能走进下层首页操作。
             if (disclaimerPanel != null && disclaimerPanel.getVisibility() == View.VISIBLE) {
@@ -3953,7 +3973,7 @@ public class MainActivity extends TvActivity {
                     disclaimerAcceptBtn.requestFocus();
                     return true;
                 }
-                // 上/下滚条款（焦点仍在两钮上），返回/其余键全吞
+                // 上/下滚欢迎信（焦点仍在两钮上），返回/其余键全吞
                 if ((code == KeyEvent.KEYCODE_DPAD_DOWN
                         || code == KeyEvent.KEYCODE_DPAD_UP)
                         && disclaimerScroll != null) {
