@@ -50,7 +50,7 @@ dependencies {
     media3Api project(':mobile-media3-decoder-ffmpeg')
     // MPV 手动内核：与手机端同一 libmpv 版本，32+64 双架构随 abiFilters 打包，
     // x86/x86_64 由 abiFilters 排除。自动换源不切 MPV，只手动选。
-    implementation 'io.github.midasvo:libmpv:1.5.1'
+    api 'io.github.midasvo:libmpv:1.5.1' // api：app 层 MPV 页要看得见 MPVLib 类
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'
 }
 
