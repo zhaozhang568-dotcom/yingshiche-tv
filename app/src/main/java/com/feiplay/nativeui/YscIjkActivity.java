@@ -30,12 +30,15 @@ public class YscIjkActivity extends TvActivity implements SurfaceHolder.Callback
     private final Map<String, String> headers = new HashMap<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean prepared = false;
+    private long startPosition = 0;
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         url = getIntent() == null ? "" : getIntent().getStringExtra("url");
         if (url == null) url = "";
+        startPosition = getIntent() == null ? 0
+                : getIntent().getLongExtra("position", 0);
         String title = getIntent() == null ? "" : getIntent().getStringExtra("title");
         try {
             String raw = getIntent() == null ? null : getIntent().getStringExtra("headers");
@@ -82,6 +85,11 @@ public class YscIjkActivity extends TvActivity implements SurfaceHolder.Callback
             player.setOnPreparedListener(mp -> {
                 prepared = true;
                 status.setVisibility(android.view.View.GONE);
+                // 播放中切内核进来：续到切换前进度
+                if (startPosition > 0) {
+                    try { mp.seekTo(startPosition); } catch (Throwable ignored) {}
+                    startPosition = 0;
+                }
                 mp.start();
             });
             player.setOnErrorListener((mp, what, extra) -> {
