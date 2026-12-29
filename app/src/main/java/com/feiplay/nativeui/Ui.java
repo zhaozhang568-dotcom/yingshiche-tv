@@ -228,6 +228,15 @@ final class Ui {
         return false;
     }
 
+    /** 豆瓣荐片点片直接全站搜索（照推荐页搜索播放逻辑：keyword+allSources，
+     *  全部可搜索站源搜片名），不先进详情再点搜索播放。 */
+    static Intent doubanSearchIntent(Activity act, String name) {
+        Intent it = new Intent(act, SearchActivity.class);
+        it.putExtra("keyword", name == null ? "" : name.trim());
+        it.putExtra("allSources", true);
+        return it;
+    }
+
     static Intent detailIntent(Activity act, String sourceKey, String vodId,
                                String name, String pic) {
         return detailIntent(act, sourceKey, vodId, name, pic, "");
