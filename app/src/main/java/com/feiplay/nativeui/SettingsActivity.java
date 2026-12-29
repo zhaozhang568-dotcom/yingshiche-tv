@@ -4944,30 +4944,6 @@ public class SettingsActivity extends TvActivity {
                     rebuildKeepFocus("TMDB 配置");
                 });
 
-        addRow(new Row("扫码推送", "手机填令牌和代理 ›", () -> {
-            int qrRow = rightRows.indexOf(getCurrentFocus());
-            showQrPush("填写 TMDB 配置",
-                    new String[]{"访问令牌（Access Token）", "MDBList 接口密钥（API Key）",
-                            "接口代理", "图片代理"},
-                    new String[]{dTmdbToken, dTmdbMdbKey, dTmdbApiProxy, dTmdbImgProxy},
-                    pushed -> {
-                        dTmdbToken = pushed[0];
-                        dTmdbMdbKey = pushed[1];
-                        dTmdbApiProxy = pushed[2];
-                        dTmdbImgProxy = pushed[3];
-                        mode = MODE_RIGHT;
-                        buildRight("TMDB 配置");
-                        saveTmdbConfig(); // 走原保存
-                    },
-                    () -> {
-                        mode = MODE_RIGHT;
-                        buildRight("TMDB 配置");
-                        if (qrRow >= 0 && qrRow < rightRows.size()) {
-                            rightRows.get(qrRow).requestFocus();
-                            scrollRightTo(rightRows.get(qrRow));
-                        }
-                    });
-        }));
         addRow(new Row("测试连接", "用当前填写测试 ›", this::testTmdb));
 
         if (tmdbConfirmClear) {
@@ -8395,6 +8371,7 @@ public class SettingsActivity extends TvActivity {
                 "修复：长按首页强制刷新接口，设置里强制刷新接口真生效",
                 "更新：新增 Node 项目入口，可部署本地弹幕服务",
                 "更新：本地脚本目录改到 Yingshiche 文件夹",
+                "更新：去掉 TMDB 页重复的扫码推送，扫码统一走扫码同步页",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
