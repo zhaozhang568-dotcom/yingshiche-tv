@@ -17,8 +17,8 @@ final class YscWeather {
 
     static String text() {
         long now = System.currentTimeMillis();
-        // 成功缓存 30 分钟；失败（cached 空）2 分钟就重试，不再半小时没天气。
-        long ttl = cached.isEmpty() ? 2 * 60_000L : 30 * 60_000L;
+        // 成功缓存 30 分钟；失败（cached 空）30 秒就重试，不再半小时没天气。
+        long ttl = cached.isEmpty() ? 30_000L : 30 * 60_000L;
         if (now - fetchedAt > ttl && !fetching) {
             fetching = true;
             new Thread(() -> {
@@ -40,7 +40,7 @@ final class YscWeather {
         String[][] locApis = {
                 // url, latKey, lonKey, cityKey
                 {"http://ip-api.com/json/?lang=zh-CN&fields=status,city,lat,lon", "lat", "lon", "city"},
-                {"https://ipwho.is/", "latitude", "longitude", "city"},
+                {"http://ipwho.is/", "latitude", "longitude", "city"},
                 {"https://ipapi.co/json/", "latitude", "longitude", "city"},
         };
         for (String[] api : locApis) {
@@ -53,8 +53,18 @@ final class YscWeather {
                 double lon = loc.optDouble(api[2], Double.NaN);
                 String city = loc.optString(api[3], "");
                 if (Double.isNaN(lat) || Double.isNaN(lon)) continue;
-                JSONObject w = getJson("https://api.open-meteo.com/v1/forecast?latitude="
-                        + lat + "&longitude=" + lon + "&current=temperature_2m,weather_code");
+                // 电视盒子老系统 https 证书/TLS 常握手失败，天气先走 http
+                // （实测 open-meteo http 直回 200 不跳转），不行再试 https。
+                JSONObject w = null;
+                for (String scheme : new String[]{"http", "https"}) {
+                    try {
+                        w = getJson(scheme + "://api.open-meteo.com/v1/forecast?latitude="
+                                + lat + "&longitude=" + lon + "&current=temperature_2m,weather_code");
+                        break;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (w == null) continue;
                 JSONObject cur = w.optJSONObject("current");
                 if (cur == null) continue;
                 int code = cur.optInt("weather_code", -1);
@@ -70,7 +80,12 @@ final class YscWeather {
         }
         // 定位全挂时 wttr.in 按 IP 直接给天气。
         try {
-            JSONObject w = getJson("https://wttr.in/?format=j1");
+            JSONObject w = null;
+            for (String scheme : new String[]{"http", "https"}) {
+                try { w = getJson(scheme + "://wttr.in/?format=j1"); break; }
+                catch (Throwable ignored) { }
+            }
+            if (w == null) return null;
             JSONArray curArr = w.optJSONArray("current_condition");
             JSONArray areaArr = w.optJSONArray("nearest_area");
             if (curArr != null && curArr.length() > 0) {
@@ -95,8 +110,8 @@ final class YscWeather {
 
     private static JSONObject getJson(String url) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setConnectTimeout(4000);
-        c.setReadTimeout(4000);
+        c.setConnectTimeout(3000);
+        c.setReadTimeout(3000);
         c.setRequestProperty("User-Agent", "Mozilla/5.0 yingshiche-tv");
         try {
             int code = c.getResponseCode();
