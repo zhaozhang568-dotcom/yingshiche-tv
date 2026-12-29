@@ -71,14 +71,14 @@ public final class FirstDeploy {
             File plugins = new File(context.getNoBackupFilesDir(), "plugins");
             File[] stamps = plugins.listFiles((dir, name) -> name.startsWith(".builtin-") && name.endsWith(".stamp"));
             if (stamps == null || stamps.length == 0) return false;
-            boolean stampMatches = false;
+            // 戳里记的是旧包的路径/大小/修改时间，升级后必然对不上；
+            // 只认戳和部署缓存都在，就说明老用户已部署过，不算首次，
+            // 走同步路径正常启动，不再后台部署加杀进程重启。
+            boolean stampPresent = false;
             for (File stamp : stamps) {
-                if (identity(context).equals(new String(Files.readAllBytes(stamp.toPath()), StandardCharsets.UTF_8).trim())) {
-                    stampMatches = true;
-                    break;
-                }
+                if (stamp.isFile() && stamp.length() > 0) { stampPresent = true; break; }
             }
-            if (!stampMatches) return false;
+            if (!stampPresent) return false;
             File cache = new File(context.getNoBackupFilesDir(), "capabilities/plugin-v2/cache");
             File[] caches = cache.listFiles(File::isDirectory);
             if (caches == null || caches.length == 0) return false;
@@ -109,12 +109,9 @@ public final class FirstDeploy {
                 markAttempted(app);
                 state = DONE;
                 Log.i("FirstDeploy", "first deploy finished");
-            } catch (Exception error) {
+            } catch (Throwable error) {
                 // 标记已尝试：重启后走同步路径重试，仍失败就正常出启动失败页，不循环。
-                markAttempted(app);
-                state = FAILED;
-                Log.e("FirstDeploy", "first deploy failed", error);
-            } catch (LinkageError error) {
+                // Error 也要接住，否则状态永远停在 PENDING，部署页一直等。
                 markAttempted(app);
                 state = FAILED;
                 Log.e("FirstDeploy", "first deploy failed", error);
