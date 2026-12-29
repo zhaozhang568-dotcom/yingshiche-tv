@@ -1866,10 +1866,16 @@ public class ApiConfig {
     static String danmakuFromConfig(JsonObject infoJson) {
         if (infoJson == null) return "";
         for (String key : new String[]{"danmaku", "danmu", "danmakuSearchUrl",
-                "danmuSearchUrl", "danmakuApi", "danmuApi"}) {
+                "danmuSearchUrl", "danmakuApi", "danmuApi", "danmaku_url",
+                "danmu_url", "danmakuSearch", "danmuSearch", "commentApi",
+                "comment_api"}) {
             if (!infoJson.has(key)) continue;
             String url = danmakuUrlFrom(infoJson.get(key));
             if (!TextUtils.isEmpty(url)) return url;
+        }
+        // 有的接口把弹幕源嵌在 config 对象里
+        if (infoJson.has("config") && infoJson.get("config").isJsonObject()) {
+            return danmakuFromConfig(infoJson.getAsJsonObject("config"));
         }
         return "";
     }
@@ -1959,8 +1965,11 @@ public class ApiConfig {
         com.google.gson.JsonObject normalized = new com.google.gson.JsonObject();
         normalized.add("sites", sites);
         for (String key : new String[]{"parses", "flags", "logo", "spider",
-                "wallpaper", "danmaku", "rules", "ads"}) {
+                "wallpaper", "danmaku", "danmu", "danmakuApi", "rules", "ads"}) {
+            // Node 配置弹幕等字段可能在 video 分组里，根上没有就取分组的，
+            // 别合并时丢掉导致误报接口未配置弹幕
             if (root.has(key)) normalized.add(key, root.get(key));
+            else if (video != root && video.has(key)) normalized.add(key, video.get(key));
         }
         synchronized (this) {
             com.github.tvbox.osc.viewmodel.SourceViewModel.clearRuntimeCache();
