@@ -1,0 +1,82 @@
+plugins {
+    id 'com.android.library'
+}
+
+// 手机包只 arm64，TV 单独包（-PtvPackage=true）才带 32 位库。
+def tvPackage = providers.gradleProperty('tvPackage').map { it == 'true' }.orElse(false).get()
+
+android {
+    compileSdk 37
+    namespace 'com.github.tvbox.osc.player'
+    defaultConfig {
+        minSdk 19
+        targetSdk 28
+    }
+
+    flavorDimensions "playbackEngine"
+    productFlavors {
+        media3 {
+            dimension "playbackEngine"
+            minSdk 23
+        }
+    }
+
+    buildTypes {
+        debug {
+            ndk {
+                if (tvPackage) { abiFilters 'arm64-v8a', 'armeabi-v7a' } else { abiFilters 'arm64-v8a' }
+            }
+        }
+        release {
+            minifyEnabled false
+            ndk {
+                //noinspection ChromeOsAbiSupport
+                if (tvPackage) { abiFilters 'arm64-v8a', 'armeabi-v7a' } else { abiFilters 'arm64-v8a' }
+            }
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+}
+
+dependencies {
+    implementation "androidx.annotation:annotation:1.3.0"
+    implementation "com.squareup.okhttp3:okhttp:3.12.11"
+    ['media3-exoplayer', 'media3-ui', 'media3-exoplayer-dash', 'media3-exoplayer-hls',
+     'media3-exoplayer-rtsp', 'media3-datasource', 'media3-datasource-rtmp'].each { module ->
+        media3Api project(':mobile-' + module)
+    }
+    media3Api project(':mobile-media3-decoder-ffmpeg')
+    api 'xyz.doikki.android.dkplayer:dkplayer-ui:3.3.5'
+    implementation 'io.github.midasvo:libmpv:1.5.1'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'
+}
+
+// libmpv's wrapper is also named libplayer.so; rename the prebuilt IJK one at build time.
+def renamedJniLibsDir = layout.buildDirectory.dir('generated/renamedJniLibs')
+def prepareRenamedJniLibs = tasks.register('prepareRenamedJniLibs', Copy) {
+    from('src/main/jniLibs')
+    into(renamedJniLibsDir)
+    rename { String name -> name == 'libplayer.so' ? 'libijkplayer.so' : name }
+}
+android {
+    sourceSets {
+        main {
+            jniLibs.srcDirs = [files(renamedJniLibsDir).builtBy(prepareRenamedJniLibs)]
+        }
+    }
+}
+
+// The renamed-jniLibs dir must exist before native-lib merging, otherwise the
+// IJK .so files silently drop out of the APK (live playback then crashes with
+// UnsatisfiedLinkError on IjkMediaPlayer.native_init).
+tasks.matching { it.name.startsWith('merge') && (it.name.endsWith('NativeLibs') || it.name.endsWith('JniLibFolders')) }.configureEach {
+    dependsOn prepareRenamedJniLibs
+}
+tasks.matching { it.name == 'preBuild' }.configureEach {
+    dependsOn prepareRenamedJniLibs
+}

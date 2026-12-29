@@ -1,0 +1,160 @@
+package com.github.tvbox.osc.mobile.ui.tv
+
+import android.app.Activity
+import android.content.Context
+import android.content.pm.ActivityInfo
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * TV 模式判定：手机包与 TV 包直接分版，不再提供模式切换。
+ *
+ * 只有 TV 单独包（包名 .tv 后缀，debug 为 .tv.debug）才是 TV 界面；
+ * 手机包装到电视/盒子上也保持手机界面，不按系统特征或屏幕尺寸自动切换。
+ */
+enum class TvSetting(val label: String) {
+    AUTO("自动"),
+    ON("开启"),
+    OFF("关闭"),
+}
+
+object TvMode {
+    private const val PREFS = "tv_mode"
+    private const val KEY_SETTING = "setting"
+
+    /** 设置变化计数：改完立刻重组，不用重启应用。 */
+    val revision = MutableStateFlow(0)
+
+    fun setting(context: Context): TvSetting =
+        if (isTv(context)) TvSetting.ON else TvSetting.OFF
+
+    fun setSetting(context: Context, setting: TvSetting) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SETTING, setting.name)
+            .apply()
+        revision.value += 1
+    }
+
+    /** 已分版：不再切换，保留接口兼容旧调用。 */
+    fun cycle(context: Context): TvSetting = if (isTv(context)) TvSetting.ON else TvSetting.OFF
+
+    fun isTv(context: Context): Boolean =
+        context.packageName == "com.yingshiche.mobile.tv" ||
+            context.packageName.startsWith("com.yingshiche.mobile.tv.")
+
+    /** 分版判定：只认 TV 单独包。 */
+    fun detect(context: Context): Boolean = isTv(context)
+
+    /** 设置页副标题：当前选择 + 自动识别结果。 */
+    fun describe(context: Context): String =
+        if (isTv(context)) "开启（TV 单独包）" else "关闭（手机包）"
+
+    /** TV 下锁横屏（允许传感器翻转 180 度）；非 TV 不动原有方向逻辑。 */
+    fun applyOrientation(activity: Activity) {
+        if (isTv(activity)) {
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+}
+
+/** 当前是否 TV 模式，由根部 KoreplayApp 提供，页面直接读。 */
+val LocalTvMode = compositionLocalOf { false }
+
+@Composable
+fun rememberIsTv(): Boolean {
+    val context = LocalContext.current
+    val revision by TvMode.revision.collectAsState()
+    return remember(revision, context) { TvMode.isTv(context) }
+}
+
+/** TV 安全边距：内容不贴屏幕边，老电视过扫描也不切内容。 */
+object TvSafe {
+    val horizontal: Dp = 48.dp
+    val contentHorizontal: Dp = 32.dp
+    val top: Dp = 20.dp
+    val bottom: Dp = 24.dp
+}
+
+/**
+ * 遥控焦点指示器：TV 下替换默认 indication，凡是走默认 clickable 的控件
+ * （设置行、按钮、卡片等）聚焦时都有描边 + 轻微放大，遥控器看得清焦点在哪。
+ * 显式写了 indication = null 的控件不受影响（顶部导航自带焦点样式）。
+ */
+class TvFocusIndication(private val color: Color) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        TvFocusIndicationNode(interactionSource, color)
+
+    override fun equals(other: Any?): Boolean =
+        other is TvFocusIndication && other.color == color
+
+    override fun hashCode(): Int = color.hashCode()
+}
+
+private class TvFocusIndicationNode(
+    private val interactionSource: InteractionSource,
+    private val color: Color,
+) : Modifier.Node(), DrawModifierNode {
+    private var focused by mutableStateOf(false)
+    private var pressed by mutableStateOf(false)
+
+    override fun onAttach() {
+        coroutineScope.launch {
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is FocusInteraction.Focus -> focused = true
+                    is FocusInteraction.Unfocus -> focused = false
+                    is PressInteraction.Press -> pressed = true
+                    is PressInteraction.Release -> pressed = false
+                    is PressInteraction.Cancel -> pressed = false
+                }
+            }
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        if (focused) {
+            // 只描边不放大：放大绘制在选集网格里会让整块看起来抖动。
+            drawContent()
+            val inset = 1.5.dp.toPx()
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - inset * 2, size.height - inset * 2),
+                cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                style = Stroke(width = 2.5.dp.toPx()),
+            )
+        } else {
+            drawContent()
+        }
+        if (pressed) {
+            drawRoundRect(
+                color = color.copy(alpha = 0.16f),
+                cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+            )
+        }
+    }
+}
