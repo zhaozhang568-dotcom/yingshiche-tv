@@ -198,9 +198,55 @@ final class Ui {
         }
     }
 
+    /** 豆瓣荐片条目级判定（分类名识别不到时兜底）：荐片源在聚合接口里
+     *  站源名/键不带豆瓣字样、子分类叫「热门电影」这类，分类名判定会漏；
+     *  但条目本身带 folder 标签、备注是「评分: 8.9」、封面走豆瓣图床，
+     *  三者任一命中即荐片伪条目。普通可播条目备注也有评分，所以评分
+     *  信号只在 folder 标签条目上认，不误伤直达详情的真片。 */
+    static boolean isDoubanRecommendItem(
+            com.github.tvbox.osc.bean.Movie.Video v,
+            String sourceKey, String categoryName) {
+        if (v == null) return false;
+        // 子分类/开关卡不是影片：照常下钻/执行，不当荐片搜
+        String nm = v.name == null ? "" : v.name.trim();
+        if (nm.contains("开关") || nm.contains("筛选")
+                || nm.equals("热门电影") || nm.equals("热播剧集")
+                || nm.equals("热门动漫") || nm.equals("热播综艺")
+                || nm.equals("豆瓣荐片") || nm.contains("荐片|")
+                || nm.contains("|荐片")) return false;
+        String nt = v.note == null ? "" : stripTags(v.note).trim();
+        if (nt.matches("^(共)?\\d+个(子)?分类.*")) return false;
+        if (isDoubanRecommend(sourceKey, categoryName)) return true;
+        String pic = v.pic == null ? "" : v.pic.toLowerCase(java.util.Locale.ROOT);
+        if (pic.contains("doubanio.com") || pic.contains("douban.com")) return true;
+        String tag = v.tag == null ? "" : v.tag.toLowerCase(java.util.Locale.ROOT);
+        if (tag.contains("douban")) return true;
+        if (isFolder(v)) {
+            String note = v.note == null ? "" : stripTags(v.note);
+            if (note.contains("评分") || note.contains("豆瓣")) return true;
+        }
+        return false;
+    }
+
     static Intent detailIntent(Activity act, String sourceKey, String vodId,
                                String name, String pic) {
         return detailIntent(act, sourceKey, vodId, name, pic, "");
+    }
+
+    static Intent detailIntent(Activity act, String sourceKey, String vodId,
+                               String name, String pic, String categoryName,
+                               boolean forceDoubanRecommend) {
+        if (forceDoubanRecommend && name != null && !name.trim().isEmpty()) {
+            Intent it = new Intent(act, TmdbDetailActivity.class);
+            it.putExtra("title", name.trim());
+            it.putExtra("poster", pic == null ? "" : pic);
+            it.putExtra("doubanRecommend", true);
+            String vid = vodId == null ? "" : vodId.trim();
+            String digits = vid.replaceAll("^douban[_-]?", "");
+            if (digits.matches("\\d+")) it.putExtra("doubanId", digits);
+            return it;
+        }
+        return detailIntent(act, sourceKey, vodId, name, pic, categoryName);
     }
 
     static Intent detailIntent(Activity act, String sourceKey, String vodId,
