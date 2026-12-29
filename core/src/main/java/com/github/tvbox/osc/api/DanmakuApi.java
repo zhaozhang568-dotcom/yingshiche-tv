@@ -497,13 +497,14 @@ public class DanmakuApi {
         java.util.List<String> out = new ArrayList<>();
         String shell = Hawk.get("danmaku_shell_base", "");
         if (shell != null && !shell.trim().isEmpty()) out.add(shell.trim());
-        String custom = Hawk.get(HawkConfig.DANMU_API, "");
-        if (custom != null && !custom.trim().isEmpty() && !out.contains(custom.trim()))
-            out.add(custom.trim());
         try {
             String config = ApiConfig.get().getDanmaku().trim();
             if (!config.isEmpty() && !out.contains(config)) out.add(config);
         } catch (Throwable ignored) {}
+        // DANMU_API 是 LogVar 列表第一个的同步键，排在接口自带之后
+        String custom = Hawk.get(HawkConfig.DANMU_API, "");
+        if (custom != null && !custom.trim().isEmpty() && !out.contains(custom.trim()))
+            out.add(custom.trim());
         try {
             String raw = Hawk.get("mobile_logvar_sources", "");
             if (!TextUtils.isEmpty(raw)) {
