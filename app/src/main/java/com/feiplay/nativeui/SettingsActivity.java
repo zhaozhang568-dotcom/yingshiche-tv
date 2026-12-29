@@ -8506,6 +8506,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：进入主页验证接口时提示正在验证，验证成功有提示",
                 "修复：顶栏天气还是不显示，天气接口改走备用线路、取到后立即显示在右上角时钟旁",
                 "修复：更新日志页影视车标志和版本号不显示，左票根改顶对齐",
+                "修复：更新日志左侧影视车标志和版本号固定不动，右侧日志单独滚动",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
@@ -10879,10 +10880,11 @@ public class SettingsActivity extends TvActivity {
         holesLp.leftMargin = Ui.dp(this, 14);
         holesLp.rightMargin = Ui.dp(this, 14);
         ticket.addView(holes, holesLp);
-        // 右条目
+        // 右条目：独立滚动区。整卡定高（右栏高减底部按钮行），
+        // 左票根 logo/版本号固定不动，只有右侧日志滚动（真机定案）。
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setGravity(Gravity.CENTER_VERTICAL);
+        list.setGravity(Gravity.TOP);
         // 条目为清零后的本版记录，字号行距收
         // 到整卡一屏装下（旧版 19 号+24 间距，卡高过右栏下边
         // 被剪、按钮贴底）。黑圆白勾+条间分隔线照定版。
@@ -10916,10 +10918,23 @@ public class SettingsActivity extends TvActivity {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
         }
-        ticket.addView(list, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ScrollView listScroll = new ScrollView(this);
+        listScroll.setFocusable(true);
+        listScroll.setVerticalScrollBarEnabled(false);
+        listScroll.setSmoothScrollingEnabled(false);
+        listScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        listScroll.setClipChildren(true);
+        listScroll.addView(list, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        ticket.addView(listScroll, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        int availH = rightScroll.getHeight();
+        int ticketH = availH > 0
+                ? Math.max(Ui.dp(this, 240), availH - Ui.dp(this, BIG_BTN_DP + 29))
+                : Ui.dp(this, 420);
         paneArea.addView(ticket, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, ticketH));
         pvBtnPair("检查更新", () -> checkUpdateFromHere(),
                 "有新版提醒我", () -> checkUpdateFromHere(), "updBtn");
     }
