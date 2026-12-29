@@ -8499,6 +8499,7 @@ public class SettingsActivity extends TvActivity {
                 "修复：LUT 调色选了风格仍显示关闭，选完正确回显并显示强度",
                 "修复：播放内核切到 IJK、MPV 后仍显示 EXO，选完正确回显",
                 "修复：顶栏天气不显示，定位多源兜底、失败自动重试",
+                "更新：播放控件新增切换播放器，EXO、IJK、MPV 播放中直接切换",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
