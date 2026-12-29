@@ -93,6 +93,7 @@ dependencies {
     }
     api 'org.greenrobot:eventbus:3.2.0'
     api 'com.orhanobut:hawk:2.0.1'
+    api 'com.github.ctiao:DanmakuFlameMaster:0.9.25' // 我们的弹幕降级链 core 代码依赖
     api 'com.lzy.net:okgo:3.0.4'
     api 'org.jsoup:jsoup:1.14.1'
     api 'commons-io:commons-io:2.11.0'
