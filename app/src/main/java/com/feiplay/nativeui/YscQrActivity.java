@@ -184,10 +184,11 @@ public class YscQrActivity extends TvActivity {
                 String user = json.optString("loginUser").trim();
                 String pass = json.optString("loginPass");
                 if (!user.isEmpty() && !pass.isEmpty()) {
-                    Hawk.put("ysc_login_user", user);
-                    Hawk.put("ysc_login_pass", pass);
+                    // 同步到登录框预填（加密存）；imei 已填过直接完成登录
+                    boolean done = YscLogin.saveFromQr(user, pass);
                     out.add("用户名");
                     out.add("密码");
+                    out.add(done ? "已登录" : "回登录框填 imei");
                 }
             } else {
                 String type = json.optString("pushType").trim();
