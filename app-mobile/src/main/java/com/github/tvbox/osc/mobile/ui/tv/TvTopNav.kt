@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -120,6 +121,7 @@ fun TvTopNav(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             entries.forEach { entry ->
+              key(entry.key) {
                 val selected = entry.key == selectedKey
                 val focused = entry.key == focusedKey
                 val scale by animateFloatAsState(
@@ -180,6 +182,7 @@ fun TvTopNav(
                         color = tint,
                     )
                 }
+              }
             }
         }
 
