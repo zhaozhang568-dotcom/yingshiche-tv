@@ -2627,13 +2627,14 @@ public class SettingsActivity extends TvActivity {
                 final TextView[] speedSub = new TextView[1];
                 int gridStart = rightRows.size();
                 pvActionGrid("apiAct",
-                        new String[]{"添加接口", "刷新接口", "接口测速", "删除接口"},
-                        new String[]{"输入地址添加新的接口", "重新加载站源与分类",
+                        new String[]{"添加接口", "强制刷新接口", "接口测速", "删除接口"},
+                        new String[]{"输入地址添加新的接口", "绕缓存重新加载站源与分类",
                                 "测当前接口通不通", "删掉当前接口"},
                         new String[]{"＋", "↻", "速", "删"},
                         new Runnable[]{add == null ? null : add.click,
-                                () -> { markChanged(); buildRight("接口配置");
-                                        setStatus("接口已重新加载，返回首页生效。"); },
+                                () -> { Hawk.put("ysc_force_refresh_pending", true);
+                                        markChanged(); buildRight("接口配置");
+                                        setStatus("已标记强制刷新，返回首页立即绕缓存重新加载接口。"); },
                                 () -> speedTestCurrentApi(speedSub[0]),
                                 this::deleteCurrentApi});
                 if (rightRows.size() > gridStart + 2) {
@@ -3003,6 +3004,34 @@ public class SettingsActivity extends TvActivity {
         }
     }
     /** 表单：输入框 + 按钮行，焦点封顶，返回回右栏列表。 */
+    /** Node 项目入口：部署本地弹幕等 Node 服务。填项目目录/入口文件与端口，启动后常驻。 */
+    private void showNodeProjectForm() {
+        String path = Prefs.str("ysc_node_project_path", "");
+        String port = Prefs.str("ysc_node_project_port", "9321");
+        showForm(new String[]{"Node 项目目录或入口文件 /storage/emulated/0/…",
+                        "端口（本地弹幕常用 9321）"},
+                new String[]{path, port},
+                new String[]{"启动项目", "停止项目", "取消"}, r -> {
+                    if ("1".equals(r[0])) {
+                        YscNodeProject.stop(msg -> main.post(() -> {
+                            backToRightList(); setStatus(msg);
+                        }));
+                        return;
+                    }
+                    if (!"0".equals(r[0])) { backToRightList(); return; }
+                    String p = r.length > 1 ? r[1].trim() : "";
+                    int pt;
+                    try { pt = Integer.parseInt(r.length > 2 ? r[2].trim() : "9321"); }
+                    catch (Throwable e) { pt = 9321; }
+                    if (pt < 1 || pt > 65535) pt = 9321;
+                    Hawk.put("ysc_node_project_path", p);
+                    Hawk.put("ysc_node_project_port", String.valueOf(pt));
+                    backToRightList();
+                    setStatus("Node 项目启动中…");
+                    YscNodeProject.start(this, p, pt, msg -> main.post(() -> setStatus(msg)));
+                });
+    }
+
     private void showForm(String[] hints, String[] values, String[] buttons,
                           java.util.function.Consumer<String[]> onButton) {
         int fromRow = rightRows.indexOf(getCurrentFocus());
@@ -3919,6 +3948,7 @@ public class SettingsActivity extends TvActivity {
             rows.add(apiRow);
         }
         rows.add(new Row("＋ 添加自定义站源", "T0/T1/T4", this::showAddCustomSource));
+        rows.add(new Row("Node 项目", YscNodeProject.statusText() + " ›", this::showNodeProjectForm));
         rows.add(new Row("按路径导入 py/js", "输入路径 ›", () ->
                 showForm(new String[]{"本地 py/js 文件路径 /storage/emulated/0/…"},
                         new String[]{""}, new String[]{"导入", "取消"}, r -> {
@@ -8362,6 +8392,9 @@ public class SettingsActivity extends TvActivity {
                 "更新：赞助荣誉墙换回原来的样式",
                 "更新：弹幕设置新增壳子弹幕地址，扫码输入",
                 "更新：去掉听书",
+                "修复：长按首页强制刷新接口，设置里强制刷新接口真生效",
+                "更新：新增 Node 项目入口，可部署本地弹幕服务",
+                "更新：本地脚本目录改到 Yingshiche 文件夹",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
