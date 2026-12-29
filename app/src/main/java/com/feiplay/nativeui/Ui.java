@@ -2022,7 +2022,18 @@ final class Ui {
 
     static boolean isActionItem(com.github.tvbox.osc.bean.Movie.Video v, String sourceKey) {
         if (v == null) return false;
-        if (!TextUtils.isEmpty(v.action) || "action".equals(v.tag)) return true;
+        if (!TextUtils.isEmpty(v.action)) return true;
+        // tag 写法不一（action / folder,action / Action）：分词认，别只认整串相等，
+        // 否则开关类条目被当普通影片进详情、详情又空，看着就是点不动。
+        if (v.tag != null) {
+            for (String t : v.tag.toLowerCase(java.util.Locale.ROOT).split("[^a-z]+")) {
+                if ("action".equals(t)) return true;
+            }
+        }
+        // 无 tag/action 的开关伪条目（如「盘搜开关: 已关闭 / 点击开启盘搜」）：
+        // 名字带开关、备注写点击的，按 action 执行源内切换，不进详情。
+        if (v.name != null && v.name.contains("\u5f00\u5173")
+                && v.note != null && stripTags(v.note).contains("\u70b9\u51fb")) return true;
         try {
             com.github.tvbox.osc.bean.SourceBean bean =
                     com.github.tvbox.osc.api.ApiConfig.get().getSource(sourceKey);
@@ -2082,6 +2093,14 @@ final class Ui {
                     if (bean != null) com.github.tvbox.osc.api.ApiConfig.get().getCSP(bean)
                             .detailContent(java.util.Collections.singletonList(fallbackDetailId));
                 } catch (Throwable e) { logIgnored("actionDetailFallback", e); }
+                // detailContent 触发的开关切换同样要清缓存刷新，不然状态不变
+                act.runOnUiThread(() -> refreshAfterAction(sourceKey, onRefresh));
+                return;
+            }
+            if (empty) {
+                // 空回包也可能已在源内切换状态（如盘搜开关）：清缓存刷新列表，
+                // 旧版直接吞掉，点完毫无反应看着像点不动。
+                act.runOnUiThread(() -> refreshAfterAction(sourceKey, onRefresh));
                 return;
             }
             act.runOnUiThread(() -> handleActionResult(act, result, sourceKey, onRefresh, returnFocus));
@@ -2116,11 +2135,27 @@ final class Ui {
         return r == null ? "" : r;
     }
 
+    /** action 执行后刷新：先清该源分类/列表缓存再回调，不然刷新吃 5 分钟
+     *  列表缓存、开关状态还是旧的，点完跟没点一样。 */
+    private static void refreshAfterAction(String sourceKey, Runnable onRefresh) {
+        try {
+            com.github.tvbox.osc.viewmodel.SourceViewModel.clearSortCache(sourceKey);
+        } catch (Throwable e) { logIgnored("actionClearCache", e); }
+        if (onRefresh != null) onRefresh.run();
+    }
+
     private static void handleActionResult(Activity act, String result, String sourceKey,
                                            Runnable onRefresh, View returnFocus) {
-        if (result == null || result.trim().isEmpty()) return;
+        if (result == null || result.trim().isEmpty()) {
+            refreshAfterAction(sourceKey, onRefresh);
+            return;
+        }
         JSONObject json = parseJsonObject(result);
-        if (json == null) { toast(act, result); return; }
+        if (json == null) {
+            toast(act, result);
+            refreshAfterAction(sourceKey, onRefresh);
+            return;
+        }
         String toastText = json.optString("toast", "");
         if (!toastText.isEmpty()) toast(act, toastText);
         JSONObject actionMap = null;
@@ -2128,7 +2163,11 @@ final class Ui {
         if (data instanceof JSONObject) actionMap = (JSONObject) data;
         else if (data instanceof String) actionMap = parseJsonObject((String) data);
         else if (json.has("type") || json.has("actionId")) actionMap = json;
-        if (actionMap == null) return;
+        if (actionMap == null) {
+            // 只有 toast（如「已开启」）也刷新列表，开关状态跟着变
+            if (!toastText.isEmpty()) refreshAfterAction(sourceKey, onRefresh);
+            return;
+        }
         String actionId = actionMap.optString("actionId", "");
         switch (actionId) {
             case "__keep__": {
@@ -2167,7 +2206,7 @@ final class Ui {
                 break;
             }
             case "__refresh__":
-                if (onRefresh != null) onRefresh.run();
+                refreshAfterAction(sourceKey, onRefresh);
                 break;
             case "__copy__":
                 // 电视版不走剪贴板，直接显示内容
