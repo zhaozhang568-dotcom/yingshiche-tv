@@ -2739,11 +2739,7 @@ public class SettingsActivity extends TvActivity {
                 pvAdd(stage, 0); // 预览卡最上边，LogVar 紧跟卡下边（Koh 10:05 定）
                 if (pendingLogvarRows != null) {
                     for (Row r : pendingLogvarRows) {
-                        String t = r.title.trim();
-                        r.sec("弹幕服务").icon(
-                                t.startsWith("壳子") ? "壳"
-                                        : t.startsWith("扫码") ? "扫" : "L",
-                                0xFF3B82F6);
+                        r.sec("弹幕服务").icon("L", 0xFF3B82F6);
                         addRow(r);
                     }
                     endGroup();
@@ -5452,16 +5448,6 @@ public class SettingsActivity extends TvActivity {
             DanmuHelper.setBold(!bold);
             rebuildKeepFocus("弹幕外观");
         }));
-        String shellBase = Prefs.str("danmaku_shell_base", "").trim();
-        rows.add(new Row("壳子弹幕地址",
-                shellBase.isEmpty() ? "尚未添加，点这里填写 ›" : shellBase + " ›",
-                () -> showShellDanmakuEdit()));
-        rows.add(new Row("扫码输入弹幕地址", "壳子 / LogVar ›", () ->
-                showChoice("扫码输入弹幕地址",
-                        new String[]{"壳子弹幕地址", "LogVar地址"}, 0, pick ->
-                                startActivity(new android.content.Intent(this, YscQrActivity.class)
-                                        .putExtra("mode", pick == 0
-                                                ? "danmaku_shell" : "danmaku_logvar")))));
         JSONArray logvar = logvarSources();
         rows.add(new Row("LogVar 弹幕地址", "添加地址 ›", () -> showLogvarEdit(-1)));
         if (logvar.length() == 0) {
@@ -5637,34 +5623,6 @@ public class SettingsActivity extends TvActivity {
         String detail = e.getMessage();
         if (TextUtils.isEmpty(detail)) detail = e.getClass().getSimpleName();
         return "弹幕地址不通：" + detail + tail;
-    }
-
-    /** 壳子弹幕地址：键 danmaku_shell_base，降级链第一位（壳子 > 接口自带 > LogVar）。
-     *  空着不预置；清空后走接口自带/LogVar。保存后同 LogVar 一样真测试。 */
-    private void showShellDanmakuEdit() {
-        String cur = Prefs.str("danmaku_shell_base", "").trim();
-        showForm(new String[]{"壳子弹幕服务根地址 example.com（只填域名也行，保留密钥等路径，不要填完整请求链接）"},
-                new String[]{cur},
-                cur.isEmpty() ? new String[]{"保存", "取消"}
-                        : new String[]{"保存", "清空", "取消"}, r -> {
-                    if (!cur.isEmpty() && "1".equals(r[0])) {
-                        Hawk.put("danmaku_shell_base", "");
-                        logvarTestSeq++;
-                        logvarTestingUrl = null;
-                        backToRightList();
-                        setStatus("壳子弹幕地址已清空，弹幕改走接口自带/LogVar。");
-                        return;
-                    }
-                    if (!"0".equals(r[0])) { backToRightList(); return; }
-                    String url = normalizeLogvarUrl(r[1]);
-                    if (url == null) {
-                        setStatus("请填写有效的服务根地址，如 https://example.com");
-                        return;
-                    }
-                    Hawk.put("danmaku_shell_base", url);
-                    backToRightList();
-                    testLogvarAfterSave(url);
-                });
     }
 
     private void showLogvarEdit(int idx) {
@@ -8403,7 +8361,6 @@ public class SettingsActivity extends TvActivity {
                 "修复：未登录时显示登录框，扫码登录自动填写账号密码",
                 "更新：更新日志只记录更新、修复和版本提升",
                 "更新：赞助荣誉墙换回原来的样式",
-                "修复：弹幕设置补回壳子弹幕地址，扫码输入可选壳子或 LogVar",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
@@ -10034,13 +9991,11 @@ public class SettingsActivity extends TvActivity {
     private List<Row> extractLogvarRows(List<Row> rows) {
         List<Row> logvar = new ArrayList<>();
         for (int i = 0; i < rows.size(); i++) {
-            if ("壳子弹幕地址".equals(rows.get(i).title.trim())) {
+            if ("LogVar 弹幕地址".equals(rows.get(i).title.trim())) {
                 logvar.add(rows.remove(i));
-                // 紧跟其后：扫码输入、LogVar 添加行、尚未添加提示或已添加地址行
+                // 紧跟其后的就是尚未添加提示或已添加地址行（标题带全角空格前缀）
                 while (i < rows.size()
                         && (rows.get(i).title.startsWith("　")
-                        || "扫码输入弹幕地址".equals(rows.get(i).title.trim())
-                        || "LogVar 弹幕地址".equals(rows.get(i).title.trim())
                         || "尚未添加 LogVar 地址".equals(rows.get(i).title.trim()))) {
                     logvar.add(rows.remove(i));
                 }
