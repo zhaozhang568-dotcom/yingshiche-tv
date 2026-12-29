@@ -132,13 +132,11 @@ public class FrameDanmuController implements DanmuController {
         final Parser.CancelChecker cancel = () -> seq != loadSeq.get();
         executor.execute(() -> {
             FrameComments data;
-            int sourceCount = 0;
             try {
                 String content = Parser.loadSource(danmu, cancel);
                 if (cancel.isCancelled()) return;
                 Danmu parsed = Danmu.fromXml(content, 0, cancel::isCancelled);
                 if (cancel.isCancelled()) return;
-                sourceCount = parsed.getData().size();
                 data = FrameComments.build(parsed.getData(), cancel);
             } catch (Throwable th) {
                 LOG.e("echo-danmu(frame) parse error: " + th.getMessage());
@@ -146,12 +144,11 @@ public class FrameDanmuController implements DanmuController {
             }
             if (cancel.isCancelled()) return;
             final FrameComments result = data;
-            final int resultSourceCount = sourceCount;
-            main.post(() -> onLoaded(seq, result, resultSourceCount));
+            main.post(() -> onLoaded(seq, result));
         });
     }
 
-    private void onLoaded(int seq, FrameComments data, int sourceCount) {
+    private void onLoaded(int seq, FrameComments data) {
         if (seq != loadSeq.get()) return;
         lastDanmakuCount = data.size;
         LOG.i("echo-danmu(frame) parsed count: " + data.size);
@@ -159,10 +156,7 @@ public class FrameDanmuController implements DanmuController {
         loadCallback = null;
         if (data.size <= 0) {
             view.setVisibility(View.GONE);
-            if (callback != null) {
-                if (sourceCount > 0) callback.onLoaded(0);
-                else callback.onFailed();
-            }
+            if (callback != null) callback.onFailed();
             return;
         }
         if (!DanmuHelper.isOpen()) {
@@ -198,10 +192,6 @@ public class FrameDanmuController implements DanmuController {
             case 7: return; // 简报里没有高级弹幕的运动参数
             default: type = FrameComments.TYPE_SCROLL; break;
         }
-        if (type == FrameComments.TYPE_BOTTOM && !DanmuHelper.isShowBottom()) return;
-        if (type == FrameComments.TYPE_TOP && !DanmuHelper.isShowTop()) return;
-        if (type == FrameComments.TYPE_SCROLL && !DanmuHelper.isShowScroll()) return;
-        if (type == FrameComments.TYPE_REVERSE && !DanmuHelper.isShowReverse()) return;
         int argb = 0xFF000000 | (color == 0 ? 0xFFFFFF : (color & 0xFFFFFF));
         view.addLive(text, type, argb, fontSize > 0 ? fontSize : 25f);
         liveDanmakuCount++;

@@ -43,7 +43,20 @@ import java.util.Random;
 import me.jessyan.autosize.utils.AutoSizeUtils;
 
 public class ImgUtil {
-    private static final Map<String, Drawable> drawableCache = new HashMap<>();
+    // 占位图 LRU 封顶 24，同步访问；返回副本防多 ImageView 共用同一 Drawable 串 bounds
+    private static final Map<String, Drawable> drawableCache =
+            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, Drawable>(32, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Drawable> eldest) {
+                    return size() > 24;
+                }
+            });
+
+    private static Drawable copyDrawable(Drawable drawable) {
+        if (drawable == null) return null;
+        Drawable.ConstantState state = drawable.getConstantState();
+        return state != null ? state.newDrawable().mutate() : drawable.mutate();
+    }
     public static int defaultWidth = 244;
     public static int defaultHeight = 320;
 
@@ -95,8 +108,15 @@ public class ImgUtil {
     }
 
     public static Bitmap decodeBase64ToBitmap(String base64Str) {
+        if (base64Str == null || base64Str.length() > 8 * 1024 * 1024) return null;
         String base64Data = base64Str.substring(base64Str.indexOf(",") + 1);
         byte[] decodedBytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT);
+        if (decodedBytes.length > 6 * 1024 * 1024) return null;
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.length, options);
+        if (options.outWidth <= 0 || options.outHeight <= 0
+                || (long) options.outWidth * options.outHeight > 16_000_000L) return null;
         return BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.length);
     }
 
@@ -192,7 +212,8 @@ public class ImgUtil {
         if (cornerRadius <= 0) cornerRadius = 1;
         String key = text + "_" + width + "x" + height + "_" + (int) cornerRadius;
         text = text.substring(0, 1);
-        if (drawableCache.containsKey(key)) return drawableCache.get(key);
+        Drawable cached = drawableCache.get(key);
+        if (cached != null) return copyDrawable(cached);
         int randomColor = getRandomColor();
         Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
@@ -210,7 +231,7 @@ public class ImgUtil {
         canvas.drawText(text, x, y, paint);
         Drawable drawable = new BitmapDrawable(App.getInstance().getResources(), bitmap);
         drawableCache.put(key, drawable);
-        return drawable;
+        return copyDrawable(drawable);
     }
 
     private static Drawable createImagePlaceholderDrawable(int width, int height, float cornerRadius) {
@@ -218,7 +239,8 @@ public class ImgUtil {
         if (height <= 0) height = 240;
         if (cornerRadius <= 0) cornerRadius = 1;
         String key = "placeholder_" + width + "x" + height + "_" + (int) cornerRadius;
-        if (drawableCache.containsKey(key)) return drawableCache.get(key);
+        Drawable cached = drawableCache.get(key);
+        if (cached != null) return copyDrawable(cached);
 
         Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
@@ -232,7 +254,7 @@ public class ImgUtil {
 
         Drawable drawable = new BitmapDrawable(App.getInstance().getResources(), bitmap);
         drawableCache.put(key, drawable);
-        return drawable;
+        return copyDrawable(drawable);
     }
 
     public static void clearCache() {

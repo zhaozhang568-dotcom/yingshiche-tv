@@ -25,6 +25,7 @@ public class TxtSubscribe {
     private static final Pattern TVG_URL_PATTERN = Pattern.compile("tvg-url=\"(.*?)\"");
     private static final Pattern TVG_ID_PATTERN = Pattern.compile("tvg-id=\"(.*?)\"");
     private static final Pattern HTTP_USER_AGENT_PATTERN = Pattern.compile("http-user-agent=\"(.*?)\"");
+    private static final Pattern HTTP_HEADER_PATTERN = Pattern.compile("http-header=\"(.*?)\"");
     private static final Pattern CATCHUP_PATTERN = Pattern.compile("catchup=\"(.*?)\"");
     private static final Pattern CATCHUP_SOURCE_PATTERN = Pattern.compile("catchup-source=\"(.*?)\"");
     private static final Pattern CATCHUP_REPLACE_PATTERN = Pattern.compile("catchup-replace=\"(.*?)\"");
@@ -320,6 +321,18 @@ public class TxtSubscribe {
         put(obj, "tvg-name", get(line, TVG_NAME_PATTERN));
         put(obj, "tvg-chno", get(line, TVG_CHNO_PATTERN));
         put(obj, "ua", get(line, HTTP_USER_AGENT_PATTERN));
+        // http-header="Referer=https://…&Origin=…"：频道级请求头，
+        // 不解析则江苏卫视这类带 Referer 的频道起播被源站拒
+        String httpHeader = get(line, HTTP_HEADER_PATTERN);
+        if (!httpHeader.isEmpty()) {
+            JsonObject headerObj = new JsonObject();
+            for (String pair : httpHeader.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq > 0) headerObj.addProperty(pair.substring(0, eq).trim(),
+                        pair.substring(eq + 1).trim());
+            }
+            if (headerObj.entrySet().size() > 0) obj.add("header", headerObj);
+        }
         String catchup = get(line, CATCHUP_PATTERN);
         String source = get(line, CATCHUP_SOURCE_PATTERN);
         String replace = get(line, CATCHUP_REPLACE_PATTERN);

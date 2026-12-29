@@ -1,5 +1,7 @@
 package com.github.tvbox.osc.cache;
 
+import com.github.tvbox.osc.util.LOG;
+
 import android.text.TextUtils;
 
 import com.github.tvbox.osc.bean.VodInfo;
@@ -7,7 +9,6 @@ import com.github.tvbox.osc.data.AppDataBase;
 import com.github.tvbox.osc.data.AppDataManager;
 import com.google.gson.ExclusionStrategy;
 import com.github.tvbox.osc.util.HawkConfig;
-import com.github.tvbox.osc.util.ApiLinkCrypto;
 import com.github.tvbox.osc.util.HistoryHelper;
 import com.google.gson.FieldAttributes;
 import com.google.gson.Gson;
@@ -49,33 +50,20 @@ public class RoomDataManger {
     }
 
     public static String currentHistoryApi() {
-        // API_URL 落盘是加密的且每次加密密文都不同，历史分区必须用解密后的稳定地址，
-        // 否则重登录/刷新后密文变化，旧历史记录会被孤立、看起来像消失了。
-        return HistoryHelper.getApiUrl().trim();
+        // Hawk 存储损坏/解密失败时 get 会抛（真机崩溃栈：详情页
+        // watchTick 每 500ms 调这里，异常未捕获直接闪退）。
+        // 读不到就当空接口，历史按空串隔离，绝不带崩播放。
+        try {
+            String api = Hawk.get(HawkConfig.API_URL, "");
+            return api == null ? "" : api.trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 
-    /** 把旧版按密文/明文地址存的历史记录迁移到当前稳定地址，恢复显示。 */
-    public static void migrateLegacyHistoryApi() {
-        String current = currentHistoryApi();
-        if (current.isEmpty()) return;
-        AppDataBase database = AppDataManager.get();
-        database.runInTransaction(() -> {
-            VodRecordDao dao = database.getVodRecordDao();
-            for (VodRecord record : dao.getAllAny()) {
-                String stored = record.apiUrl == null ? "" : record.apiUrl.trim();
-                if (stored.equals(current)) continue;
-                if (!ApiLinkCrypto.decryptFromStorage(stored).trim().equals(current)) continue;
-                VodRecord existing = dao.getVodRecord(current, record.sourceKey, record.vodId);
-                if (existing == null) {
-                    dao.updateApiUrl(record.getId(), current);
-                } else if (record.updateTime > existing.updateTime) {
-                    dao.delete(existing);
-                    dao.updateApiUrl(record.getId(), current);
-                } else {
-                    dao.delete(record);
-                }
-            }
-        });
+    private static boolean historyMerge() {
+        try { return Hawk.get(HawkConfig.HISTORY_MERGE, false); }
+        catch (Throwable ignored) { return false; }
     }
 
     public static void insertVodRecord(String sourceKey, VodInfo vodInfo) {
@@ -88,7 +76,7 @@ public class RoomDataManger {
     }
 
     private static void saveHistory(VodRecordDao dao, String apiUrl, String sourceKey, VodInfo vodInfo) {
-        if (Hawk.get(HawkConfig.HISTORY_MERGE, false)) {
+        if (historyMerge()) {
             removeSameNameVodRecords(dao, apiUrl, sourceKey, vodInfo);
         }
         VodRecord record = dao.getVodRecord(apiUrl, sourceKey, vodInfo.id);
@@ -96,6 +84,25 @@ public class RoomDataManger {
             record = new VodRecord();
             record.apiUrl = apiUrl;
         }
+        // 空名/空封面不覆盖旧记录：历史页按 name 过滤，空名写进去
+        // 等于这条记录消失（闪退/详情没回来时最容易写出空名）。
+        if (record.dataJson != null && !record.dataJson.isEmpty()
+                && (vodInfo.name == null || vodInfo.name.trim().isEmpty()
+                || vodInfo.pic == null || vodInfo.pic.trim().isEmpty())) {
+            try {
+                VodInfo old = getVodInfoGson().fromJson(record.dataJson,
+                        new TypeToken<VodInfo>() {}.getType());
+                if (old != null) {
+                    if ((vodInfo.name == null || vodInfo.name.trim().isEmpty())
+                            && old.name != null) vodInfo.name = old.name;
+                    if ((vodInfo.pic == null || vodInfo.pic.trim().isEmpty())
+                            && old.pic != null) vodInfo.pic = old.pic;
+                }
+            } catch (Exception e) {
+                LOG.i("echo-history-merge-error " + e.getMessage());
+            }
+        }
+        if (vodInfo.name == null || vodInfo.name.trim().isEmpty()) return;
         record.sourceKey = sourceKey;
         record.vodId = vodInfo.id;
         record.updateTime = System.currentTimeMillis();
@@ -128,14 +135,16 @@ public class RoomDataManger {
     }
 
     public static List<VodInfo> getAllVodRecord(int limit) {
-        migrateLegacyHistoryApi();
         VodRecordDao dao = AppDataManager.get().getVodRecordDao();
         String apiUrl = currentHistoryApi();
-        Integer index = Hawk.get(HawkConfig.HISTORY_NUM, 0);
+        Integer index;
+        try { index = Hawk.get(HawkConfig.HISTORY_NUM, 0); }
+        catch (Throwable ignored) { index = 0; }
+        if (index == null) index = 0;
         Integer hisNum = HistoryHelper.getHisNum(index);
         List<VodRecord> recordList = dao.getAll(apiUrl, Integer.MAX_VALUE);
         List<VodInfo> vodInfoList = new ArrayList<>();
-        boolean historyMerge = Hawk.get(HawkConfig.HISTORY_MERGE, false);
+        boolean historyMerge = historyMerge();
         Set<String> historyNames = historyMerge ? new HashSet<String>() : null;
         if (recordList != null) {
             for (VodRecord record : recordList) {
@@ -179,7 +188,8 @@ public class RoomDataManger {
                 if (TextUtils.equals(name, getVodRecordName(history))) {
                     dao.delete(record);
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                LOG.i("echo-history-delete-error " + e.getMessage());
             }
         }
     }

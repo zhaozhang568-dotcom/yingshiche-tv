@@ -79,10 +79,6 @@ let current_file = '';
 
 function selectFile(path, canDel) {
     current_file = path;
-    if (canDel)
-        $("#delFileBtn").show();
-    else
-        $("#delFileBtn").hide();
     // $("#fileUrl0")[0].value = current_remote.replace('clan://', 'http://') + 'file/' + current_file;
     $("#fileUrl1")[0].value = "clan://localhost/" + current_file;
     $("#fileUrl2")[0].value = current_remote + current_file;
@@ -120,9 +116,9 @@ function listFile(path) {
             add_file(tpl_top(parent));
 
         if (canDel) {
-            $('#delCurFolder').show();
+            
         } else {
-            $('#delCurFolder').hide();
+            
         }
 
         array.forEach(node => {
@@ -204,55 +200,6 @@ function doNewFolder(yes) {
     }
 }
 
-
-function delFolder() {
-    $('#delFolderContent').html('是否删除 ' + current_root);
-    $('#delFolder').show();
-}
-
-function doDelFolder(yes) {
-    $('#delFolder').hide();
-    if (yes == 1) {
-        $('#loadingToast').show();
-        $.post('/delFolder', { path: current_root }, function (data) {
-            $('#loadingToast').hide();
-            listFile(current_parent);
-        });
-    }
-}
-
-function delFolder() {
-    $('#delFolderContent').html('是否删除 ' + current_root);
-    $('#delFolder').show();
-}
-
-function doDelFolder(yes) {
-    $('#delFolder').hide();
-    if (yes == 1) {
-        $('#loadingToast').show();
-        $.post('/delFolder', { path: current_root }, function (data) {
-            $('#loadingToast').hide();
-            listFile(current_parent);
-        });
-    }
-}
-
-function delFile() {
-    hideFileInfo();
-    $('#delFileContent').html('是否删除 ' + current_file);
-    $('#delFile').show();
-}
-
-function doDelFile(yes) {
-    $('#delFile').hide();
-    if (yes == 1) {
-        $('#loadingToast').show();
-        $.post('/delFile', { path: current_file }, function (data) {
-            $('#loadingToast').hide();
-            listFile(current_root);
-        });
-    }
-}
 
 function showPanel(id) {
     let tab = $('#tab' + id)[0];

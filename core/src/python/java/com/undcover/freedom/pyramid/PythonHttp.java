@@ -1,5 +1,7 @@
 package com.undcover.freedom.pyramid;
 
+import com.github.tvbox.osc.util.BoundedBody;
+
 import org.json.JSONObject;
 
 import java.util.Iterator;
@@ -49,7 +51,7 @@ public final class PythonHttp {
                     responseHeaders.put(name, response.header(name));
                 }
                 result.put("headers", responseHeaders);
-                result.put("text", response.body() == null ? "" : response.body().string());
+                result.put("text", response.body() == null ? "" : BoundedBody.string(response.body()));
             }
         } catch (Throwable error) {
             result = new JSONObject();

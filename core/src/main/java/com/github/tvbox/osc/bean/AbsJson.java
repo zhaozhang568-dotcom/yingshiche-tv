@@ -65,6 +65,9 @@ public class AbsJson implements Serializable {
         public String vod_pic_screenshot; //: null
         public String vod_pic_slide; //: ""
         public String vod_pic_thumb; //: ""
+        /** 非标准源的横图别名（backdrop / pic_slide），大横幅优先于竖海报 */
+        public String backdrop;
+        public String pic_slide;
         public String vod_play_from; //: "dbyun$$$dbm3u8"
         public String vod_play_note; //: "$$$"
         public String vod_play_server; //: "no$$$no"
@@ -97,7 +100,6 @@ public class AbsJson implements Serializable {
         public String vod_status; //: 1
         public String vod_sub; //: "Mr.Salted Fish Miss Ross 2,咸鱼先生，Rose小姐 第二季,咸鱼先生，Rose小姐之彗星来了"
         public String vod_tag; //: ""
-        public JsonElement cate; // Node 源的目录标记，空对象也有效
         public String vod_time; //: "2021-04-12 19:13:27"
         public String vod_time_add; //: 1618053726
         public String vod_time_hits; //: 0
@@ -132,10 +134,6 @@ public class AbsJson implements Serializable {
         public Movie.Video toXmlVideo() {
             Movie.Video video = new Movie.Video();
             video.tag = vod_tag;
-            if (cate != null && cate.isJsonObject() && vod_id != null && !vod_id.trim().isEmpty()
-                    && firstNonBlank(vod_tag, action, vod_play_url).isEmpty()) {
-                video.tag = "folder";
-            }
             video.yearText = nonNumericYearText();
             video.action = action;
             video.last = vod_time;
@@ -149,6 +147,9 @@ public class AbsJson implements Serializable {
             video.type = type_name;
             // video.dt = vod_play_from == null ? "" : vod_play_from.replace("$$$", ",");
             video.pic = vod_pic;
+            // 横图：轮播图/剧照优先，别名兜底；和竖海报同图时当没有，避免横幅拿竖图硬裁
+            String slide = firstNonBlank(vod_pic_slide, vod_pic_screenshot, backdrop, pic_slide);
+            video.backdrop = slide.equals(vod_pic == null ? "" : vod_pic.trim()) ? "" : slide;
             video.lang = vod_lang;
             video.area = vod_area;
             try {
@@ -167,6 +168,9 @@ public class AbsJson implements Serializable {
                 List<Movie.Video.UrlBean.UrlInfo> infoList = new ArrayList<>();
                 for (int i = 0; i < playFlags.length && i < playUrls.length; i++) {
                     if (playFlags[i].trim().isEmpty() || playUrls[i].trim().isEmpty())
+                        continue;
+                    // 工具伪线路源头摘掉，不进任何详情消费方（Koh 全局删）
+                    if (Movie.Video.UrlBean.UrlInfo.isToolFlag(playFlags[i]))
                         continue;
                     Movie.Video.UrlBean.UrlInfo urlInfo = new Movie.Video.UrlBean.UrlInfo();
                     urlInfo.flag = playFlags[i].trim();
@@ -244,6 +248,10 @@ public class AbsJson implements Serializable {
                     }
                     JsonObject source = sourceElement.getAsJsonObject();
                     String flag = firstString(source, "flag", "show", "name");
+                    if (Movie.Video.UrlBean.UrlInfo.isToolFlag(flag)) {
+                        sourceIndex++;
+                        continue;
+                    }
                     if (flag.isEmpty() && sourceIndex < video.urlBean.infoList.size()) {
                         flag = video.urlBean.infoList.get(sourceIndex).flag;
                     }

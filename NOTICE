@@ -1,7 +1,19 @@
+FeiPlay TV
+Copyright (C) 2026 wentuo121
+
+FeiPlay 是 Koreplay 的二次开发（Android TV 版），包名 com.feiplay.tv.native，
+以 GNU Affero General Public License v3.0 授权，全文见 LICENSE。
+分发本软件或其修改版时，须保留本声明与上游版权、标注修改、
+提供完整对应源码并以相同协议授权。
+
+上游项目：Koreplay https://github.com/ingriddaleusag-dotcom/Koreplay
+以下为上游版权与第三方来源声明原文保留：
+
+---
 Koreplay
 Copyright (C) 2026 劈卡
 
-本仓库中的移动端实现（app-mobile）、对 core 的修改、构建脚本与测试代码
+本仓库中的电视原生实现（app）、对 core 的修改、构建脚本与测试代码
 由上述版权人创作，以 GNU Affero General Public License v3.0 授权，全文见 LICENSE。
 
 本项目包含来自 TVBoxOS 的代码：
@@ -50,8 +62,3 @@ axios 0.26.0、dayjs 1.10.8，均以 MIT 许可授权。
 
 第三方组件（IjkPlayer、ExoPlayer、doikki、Haze、Coil、QuickJS、Chaquopy、
 master.flame 弹幕库等）遵循各自原始许可，详见对应模块与依赖声明。
-
-VodPlus VPM 模块 SDK（app-mobile/libs/module-sdk.jar）及宿主接入参考实现
-（sample/porting，移植至 app-mobile 的 plugins/vpm 包并改包名适配）
-以 GNU General Public License v3.0 授权。本项目以 AGPL-3.0 分发，
-对应完整源码见本仓库。

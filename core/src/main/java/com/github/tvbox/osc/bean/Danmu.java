@@ -21,6 +21,9 @@ public class Danmu {
             "<d\\s+[^>]*\\bp\\s*=\\s*(['\"])(.*?)\\1[^>]*>(.*?)</d>",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
+    /** 弹幕条数封顶：长剧集正常量级内，防异常源塞几十万条吃内存/卡渲染。 */
+    private static final int MAX_ITEMS = 20000;
+
     private final List<Data> data = new ArrayList<>();
 
     public static Danmu fromXml(String xml) {
@@ -62,6 +65,7 @@ public class Danmu {
                     if (!TextUtils.isEmpty(param) && !TextUtils.isEmpty(text)
                             && (startPosition <= 0 || getTime(param) >= startPosition)) {
                         danmu.data.add(new Data(param, text));
+                        if (danmu.data.size() >= MAX_ITEMS) return true;
                     }
                 }
                 eventType = parser.next();
@@ -80,7 +84,10 @@ public class Danmu {
             String param = decodeXmlString(matcher.group(2));
             if (TextUtils.isEmpty(param) || (startPosition > 0 && getTime(param) < startPosition)) continue;
             String text = matcher.group(3);
-            if (!TextUtils.isEmpty(text)) danmu.data.add(new Data(param, text));
+            if (!TextUtils.isEmpty(text)) {
+                danmu.data.add(new Data(param, text));
+                if (danmu.data.size() >= MAX_ITEMS) return;
+            }
         }
     }
 

@@ -16,15 +16,18 @@ import java.util.List;
 import java.util.Map;
 
 public class SuperParse {
-    public static HashMap<String, ArrayList<String>> flagWebJx = new HashMap<>();
-    static HashMap<String, ArrayList<String>> configs = null;
-    static LinkedHashMap<String, String> jsonJx = null;
-    static ArrayList<String> webJx = null;
+    public static final java.util.concurrent.ConcurrentHashMap<String, ArrayList<String>> flagWebJx =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static HashMap<String, ArrayList<String>> configs = null;
+    private static int configsHash = 0;
+    private static volatile LinkedHashMap<String, String> jsonJx = null;
 
-    public static JSONObject parse(LinkedHashMap<String, HashMap<String, String>> jx, String flag, String url) {
+    public static synchronized JSONObject parse(LinkedHashMap<String, HashMap<String, String>> jx, String flag, String url) {
         try {
-            // 初始化全局配置（configs）一次
-            if (configs == null) {
+            // 解析配置变了（切接口）就重建，不再一辈子用第一份
+            int hash = jx == null ? 0 : jx.hashCode();
+            if (configs == null || hash != configsHash) {
+                configsHash = hash;
                 configs = new HashMap<>();
                 for (Map.Entry<String, HashMap<String, String>> entry : jx.entrySet()) {
                     String key = entry.getKey();
@@ -59,9 +62,9 @@ public class SuperParse {
                 }
             }
 
-            // 根据配置构建 jsonJx 和 webJx
-            jsonJx = new LinkedHashMap<>();
-            webJx = new ArrayList<>();
+            // 根据配置构建 jsonJx 和 webJx（局部变量，并发不串）
+            LinkedHashMap<String, String> jsonJx = new LinkedHashMap<>();
+            ArrayList<String> webJx = new ArrayList<>();
             List<String> targetKeys = configs.get(flag);
             if (targetKeys != null && !targetKeys.isEmpty()) {
                 for (String key : targetKeys) {
@@ -111,6 +114,7 @@ public class SuperParse {
                     }
                 }
             }
+            SuperParse.jsonJx = jsonJx;
             if (!webJx.isEmpty()) {
                 flagWebJx.put(flag, webJx);
             }
@@ -129,13 +133,13 @@ public class SuperParse {
     }
 
     public static JSONObject doJsonJx(LinkedHashMap<String, String>json_jxs,String url){
-        LOG.i("echo-jsonJx1"+json_jxs.toString());
         return JsonParallel.parse(json_jxs, url);
     }
 
     public static JSONObject doJsonJx(String url){
-        LOG.i("echo-jsonJx2"+jsonJx.toString());
-        return JsonParallel.parse(jsonJx, url);
+        LinkedHashMap<String, String> snapshot = jsonJx;
+        if (snapshot == null) return new JSONObject();
+        return JsonParallel.parse(snapshot, url);
     }
 
     public static void stopJsonJx(){

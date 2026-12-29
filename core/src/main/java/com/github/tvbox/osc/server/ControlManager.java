@@ -16,7 +16,6 @@ import java.io.IOException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 
 /**
  * @author pj567
@@ -47,7 +46,8 @@ public class ControlManager {
         mContext = context;
     }
 
-    public String getAddress(boolean local) {
+    // 启动时在后台线程起服务，与 getAddress/stopServer 互斥，避免并发重复绑定/端口竞态
+    public synchronized String getAddress(boolean local) {
         if (mServer == null || !mServer.isStarting()) {
             startServer();
         }
@@ -57,7 +57,7 @@ public class ControlManager {
         return local ? mServer.getLoadAddress() : mServer.getServerAddress();
     }
 
-    public void startServer() {
+    public synchronized void startServer() {
         if (mServer != null && mServer.isStarting()) {
             return;
         }
@@ -82,7 +82,7 @@ public class ControlManager {
                 @Override
                 public void onLiveApiReceived(String url) {
                     if (!TextUtils.isEmpty(url)) {
-                        HistoryHelper.putLiveApiUrl(url);
+                        Hawk.put(HawkConfig.LIVE_API_URL, url);
                         HistoryHelper.setLiveApiHistory(url);
                     }
                     EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_LIVE_API_URL_CHANGE, url));
@@ -106,7 +106,6 @@ public class ControlManager {
             try {
                 mServer.start();
                 com.github.catvod.Proxy.set(RemoteServer.serverPort);
-                IjkMediaPlayer.setDotPort(Hawk.get(HawkConfig.DOH_URL, 0) > 0, RemoteServer.serverPort);
                 break;
             } catch (IOException ex) {
                 RemoteServer.serverPort++;
@@ -115,7 +114,7 @@ public class ControlManager {
         } while (RemoteServer.serverPort < 9999);
     }
 
-    public void stopServer() {
+    public synchronized void stopServer() {
         if (mServer != null && mServer.isStarting()) {
             mServer.stop();
         }

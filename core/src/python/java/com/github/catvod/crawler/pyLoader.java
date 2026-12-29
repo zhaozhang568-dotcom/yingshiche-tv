@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class pyLoader implements IPyLoader {
     private PythonLoader pythonLoader;
     private final ConcurrentHashMap<String, Spider> spiders;
+    private final ConcurrentHashMap<String, Spider> spiderBySite = new ConcurrentHashMap<>();
     private String lastConfig = null; // 记录上次的配置
 
     public pyLoader() {
@@ -20,6 +21,7 @@ public class pyLoader implements IPyLoader {
     @Override
     public synchronized void clear() {
         spiders.clear();
+        spiderBySite.clear();
         if (pythonLoader != null) {
             pythonLoader.clear();
         }
@@ -44,9 +46,13 @@ public class pyLoader implements IPyLoader {
 
     @Override
     public synchronized Spider getSpider(String key, String cls, String ext) {
-        if (spiders.containsKey(key)) {
+        // 按站源+脚本+ext 缓存：切接口回来同定义复用，ext 变了新建不串源
+        String cacheKey = key + "|" + cls + "|" + ext;
+        Spider cached = spiders.get(cacheKey);
+        if (cached != null) {
+            spiderBySite.put(key, cached);
             LOG.i("echo-getSpider spider缓存: " + key);
-            return spiders.get(key);
+            return cached;
         }
         try {
             LOG.i("echo-getSpider url: " + cls);
@@ -54,7 +60,8 @@ public class pyLoader implements IPyLoader {
             if (sp == null) return new SpiderNull();
             if (sp instanceof SpiderNull) return sp;
 //            LOG.i("echo-getSpider homeContent: " + sp.homeContent(true));
-            spiders.put(key, sp);
+            spiders.put(cacheKey, sp);
+            spiderBySite.put(key, sp);
             LOG.i("echo-getSpider 加载spider: " + key);
             return sp;
         } catch (Throwable th) {
@@ -73,7 +80,7 @@ public class pyLoader implements IPyLoader {
         if(key==null || key.isEmpty())return null;
         LOG.i("echo-recentPyKey" + key);
         try {
-            Spider spider = spiders.get(key);
+            Spider spider = spiderBySite.get(key);
             if (!(spider instanceof PythonSpider)) return null;
             PythonSpider originalSpider = (PythonSpider) spider;
             return originalSpider.proxyLocal(params);

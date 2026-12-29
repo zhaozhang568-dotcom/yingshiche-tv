@@ -40,11 +40,45 @@ public class JarLoader {
     private final ConcurrentHashMap<String, String> aliases = new ConcurrentHashMap<>();
     private final ProtectedInitJar protectedInitJar = new ProtectedInitJar();
     private volatile String recent = MAIN_KEY;
+    private final ConcurrentHashMap<String, Object> spiderLocks = new ConcurrentHashMap<>();
+    private volatile int generation;
+    // 当前主 jar 的内容键（contentNamed 的 md5 文件名）：切接口时主 jar 换了，
+    // 爬虫缓存键必须跟着换，否则同站源 key 会复用旧 jar 的爬虫类。
+    private volatile String mainContentKey = MAIN_KEY;
 
     public boolean load(String cache) {
-        boolean success = load(MAIN_KEY, FileUtils.contentNamed(new File(cache), jarDir()));
-        if (success) recent = MAIN_KEY;
-        return success;
+        File file = FileUtils.contentNamed(new File(cache), jarDir());
+        if (!exists(file)) return false;
+        String contentKey = file.getName();
+        synchronized (lock(MAIN_KEY)) {
+            // 同一份 jar 切回来直接复用已加载的 DexClassLoader，不重跑 Init。
+            if (loaders.containsKey(contentKey)) {
+                loaders.put(MAIN_KEY, loaders.get(contentKey));
+                Method proxy = proxyMethods.get(contentKey);
+                if (proxy != null) proxyMethods.put(MAIN_KEY, proxy);
+                Method danmu = danmuClickMethods.get(contentKey);
+                if (danmu != null) danmuClickMethods.put(MAIN_KEY, danmu);
+                Method danmuLong = danmuLongClickMethods.get(contentKey);
+                if (danmuLong != null) danmuLongClickMethods.put(MAIN_KEY, danmuLong);
+                mainContentKey = contentKey;
+                recent = contentKey;
+                injectProxyPort(loaders.get(contentKey));
+                return true;
+            }
+            boolean success = load(contentKey, file);
+            if (success) {
+                loaders.put(MAIN_KEY, loaders.get(contentKey));
+                Method proxy = proxyMethods.get(contentKey);
+                if (proxy != null) proxyMethods.put(MAIN_KEY, proxy);
+                Method danmu = danmuClickMethods.get(contentKey);
+                if (danmu != null) danmuClickMethods.put(MAIN_KEY, danmu);
+                Method danmuLong = danmuLongClickMethods.get(contentKey);
+                if (danmuLong != null) danmuLongClickMethods.put(MAIN_KEY, danmuLong);
+                mainContentKey = contentKey;
+                recent = contentKey;
+            }
+            return success;
+        }
     }
 
     public void setRecentJarKey(String key) {
@@ -60,6 +94,7 @@ public class JarLoader {
     }
 
     public void clear() {
+        generation++;
         for (Spider spider : spiders.values()) {
             try {
                 spider.destroy();
@@ -71,10 +106,12 @@ public class JarLoader {
         danmuClickMethods.clear();
         danmuLongClickMethods.clear();
         spiders.clear();
+        spiderLocks.clear();
         locks.clear();
         siteJarKeys.clear();
         aliases.clear();
         recent = MAIN_KEY;
+        mainContentKey = MAIN_KEY;
     }
 
     private boolean load(String key, File file) {
@@ -85,7 +122,16 @@ public class JarLoader {
         try {
             file.setReadOnly();
             String cachePath = jarDir().getAbsolutePath();
-            DexClassLoader loader = new DexClassLoader(file.getAbsolutePath(), cachePath, cachePath, App.getInstance().getClassLoader());
+            // jar 内自带原生库：DexClassLoader 不会解 lib/<abi>/*.so，
+            // 靠 System.loadLibrary 的爬虫必挂。加载前把本机 ABI 的
+            // .so 解到 jar 目录，搜索路径再并上 app 自己的库目录。
+            String nativePath = extractJarNativeLibs(file, jarDir());
+            try {
+                String appLib = App.getInstance().getApplicationInfo().nativeLibraryDir;
+                if (appLib != null && !appLib.isEmpty())
+                    nativePath = nativePath + File.pathSeparator + appLib;
+            } catch (Throwable ignored) {}
+            DexClassLoader loader = new DexClassLoader(file.getAbsolutePath(), cachePath, nativePath, App.getInstance().getClassLoader());
             if (!invokeInit(loader, file.getAbsolutePath())) {
                 Log.i(TAG, "load error key=" + key + ", protected jar loader not bound");
                 return false;
@@ -101,6 +147,54 @@ public class JarLoader {
             e.printStackTrace();
             return false;
         }
+    }
+
+    /** 解 jar 内 lib/<本机主 ABI>/*.so 到 jarDir/<jar名>_lib 并返回该目录；
+     *  jar 里只有别的架构 .so 时记日志明说（32 位包装 arm64-only jar 无声失败）。 */
+    private String extractJarNativeLibs(File file, File dir) {
+        File outDir = new File(dir, file.getName() + "_lib");
+        try {
+            String[] abis = android.os.Build.SUPPORTED_ABIS;
+            boolean anySo = false, matched = false;
+            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(file)) {
+                java.util.Enumeration<? extends java.util.zip.ZipEntry> es = zip.entries();
+                while (es.hasMoreElements()) {
+                    java.util.zip.ZipEntry e = es.nextElement();
+                    String name = e.getName();
+                    if (!name.startsWith("lib/") || !name.endsWith(".so")) continue;
+                    anySo = true;
+                    String[] parts = name.split("/");
+                    if (parts.length != 3) continue;
+                    boolean mine = false;
+                    if (abis != null) for (String a : abis)
+                        if (a.equals(parts[1])) { mine = true; break; }
+                    if (!mine) continue;
+                    if (parts[2].contains("..") || e.getSize() > 64L * 1024 * 1024) continue;
+                    matched = true;
+                    outDir.mkdirs();
+                    File out = new File(outDir, parts[2]);
+                    if (out.isFile() && out.length() == e.getSize()) continue;
+                    long written = 0;
+                    try (InputStream in = zip.getInputStream(e);
+                         FileOutputStream fos = new FileOutputStream(out)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            written += n;
+                            if (written > 64L * 1024 * 1024) throw new java.io.IOException(".so 过大");
+                            fos.write(buf, 0, n);
+                        }
+                    }
+                    out.setExecutable(true, false);
+                }
+            }
+            if (anySo && !matched)
+                Log.i(TAG, "jar native libs have no ABI for this device: "
+                        + file.getName());
+        } catch (Throwable th) {
+            Log.i(TAG, "extract jar native libs failed: " + th.getMessage());
+        }
+        return outDir.getAbsolutePath();
     }
 
     private boolean invokeInit(DexClassLoader loader, String jar) {
@@ -210,8 +304,10 @@ public class JarLoader {
         jar = jar == null ? "" : jar;
         if (TextUtils.isEmpty(api)) return new SpiderNull();
 
-        String jaKey = TextUtils.isEmpty(jar) ? MAIN_KEY : jarKey(jar);
-        String spKey = jaKey + key;
+        String jaKey = TextUtils.isEmpty(jar) ? mainContentKey : jarKey(jar);
+        // 爬虫按 jar+站源+api+ext 缓存：切接口回来同定义直接复用，
+        // ext 变了新建，不串源也不重初始化。
+        String spKey = jaKey + "|" + key + "|" + api + "|" + ext;
         recent = jaKey;
         siteJarKeys.put(key, jaKey);
         injectProxyPort(loaders.get(jaKey));
@@ -221,22 +317,32 @@ public class JarLoader {
             Log.i(TAG, "getSpider cached key=" + spKey);
             return cached;
         }
-
-        try {
-            if (!MAIN_KEY.equals(jaKey)) parseJar(jaKey, jar);
-            DexClassLoader loader = loaders.get(jaKey);
-            if (loader == null) return new SpiderNull();
-            Spider spider = (Spider) loader.loadClass("com.github.catvod.spider." + className(api)).newInstance();
-            spider.siteKey = key;
-            spider.initApi(new SpiderApi());
-            spider.init(App.getInstance(), ext);
-            spiders.put(spKey, spider);
-            Log.i(TAG, "getSpider success key=" + spKey);
-            return spider;
-        } catch (Throwable e) {
-            Log.i(TAG, "getSpider error key=" + spKey + ", msg=" + e.getMessage());
-            e.printStackTrace();
-            return new SpiderNull();
+        // 同 spKey 并发只 init 一个；clear 后旧 spider 不复活进缓存
+        Object lock = spiderLocks.computeIfAbsent(spKey, k -> new Object());
+        synchronized (lock) {
+            cached = spiders.get(spKey);
+            if (cached != null) return cached;
+            int gen = generation;
+            try {
+                if (!TextUtils.isEmpty(jar)) parseJar(jaKey, jar);
+                DexClassLoader loader = loaders.get(jaKey);
+                if (loader == null) return new SpiderNull();
+                Spider spider = (Spider) loader.loadClass("com.github.catvod.spider." + className(api)).newInstance();
+                spider.siteKey = key;
+                spider.initApi(new SpiderApi());
+                spider.init(App.getInstance(), ext);
+                if (gen != generation) {
+                    spider.destroy();
+                    return new SpiderNull();
+                }
+                spiders.put(spKey, spider);
+                Log.i(TAG, "getSpider success key=" + spKey);
+                return spider;
+            } catch (Throwable e) {
+                Log.i(TAG, "getSpider error key=" + spKey + ", msg=" + e.getMessage());
+                e.printStackTrace();
+                return new SpiderNull();
+            }
         }
     }
 

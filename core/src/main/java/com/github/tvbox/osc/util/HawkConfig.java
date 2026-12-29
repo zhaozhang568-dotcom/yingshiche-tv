@@ -7,8 +7,6 @@ package com.github.tvbox.osc.util;
  */
 public class HawkConfig {
     public static final String API_URL = "api_url";
-    // 登录生成接口后置位：首页下次 load 强制重拉接口配置（不用缓存），消费后清除
-    public static final String API_FORCE_REFRESH = "api_force_refresh";
     public static final String EPG_URL = "epg_url";
     public static final String SHOW_PREVIEW = "show_preview";
     public static final String API_HISTORY = "api_history";
@@ -21,8 +19,8 @@ public class HawkConfig {
     public static final String DEBUG_OPEN = "debug_open";
     public static final String PARSE_WEBVIEW = "parse_webview"; // true 系统 false xwalk
     public static final String IJK_CODEC = "ijk_codec";
-    public static final String PLAY_TYPE = "play_type";//1 ijk 2 exo 3 mpv 10 MXPlayer
-    public static final String LIVE_PLAY_TYPE = "live_play_type";//1 ijk 2 exo 3 mpv 10 MXPlayer
+    public static final String PLAY_TYPE = "play_type";//2 exo
+    public static final String LIVE_PLAY_TYPE = "live_play_type";//2 exo
     public static final String PLAY_RENDER = "play_render"; //0 texture 2
     public static final String PLAY_SCALE = "play_scale"; //0 texture 2
     public static final String PLAY_SPEED = "play_speed";
@@ -51,7 +49,6 @@ public class HawkConfig {
     public static final String SOURCES_FOR_SEARCH = "checked_sources_for_search";
     public static final String HOME_REC_STYLE = "home_rec_style";
     public static final String NOW_DATE = "now_date"; //当前日期
-    public static final String REMOTE_TVBOX = "remote_tvbox_host";
     public static final String IJK_CACHE_PLAY = "ijk_cache_play";
     public static final String PLAYER_IS_LIVE = "player_is_live";
     public static final String DOH_JSON = "doh_json";
@@ -79,19 +76,7 @@ public class HawkConfig {
     public static final String DANMU_GRADIENT_DIRECTION = "danmu_gradient_direction";
     public static final String DANMU_FONT = "danmu_font";
     public static final String DANMU_BOLD = "danmu_bold";
-    public static final String DANMU_SHOW_BOTTOM = "danmu_show_bottom";
-    public static final String DANMU_SHOW_TOP = "danmu_show_top";
-    public static final String DANMU_SHOW_SCROLL = "danmu_show_scroll";
-    public static final String DANMU_SHOW_REVERSE = "danmu_show_reverse";
     public static final String DANMU_STROKE_STYLE = "danmu_stroke_style";
-    public static final String DANMU_EFFECT_ENABLED = "danmu_effect_enabled";
-    public static final String DANMU_EFFECT_STEP = "danmu_effect_step";
-    public static final String DANMU_EFFECT_HEART = "danmu_effect_heart";
-    public static final String DANMU_EFFECT_BLOSSOM = "danmu_effect_blossom";
-    public static final String DANMU_EFFECT_BADGE = "danmu_effect_badge";
-    public static final String DANMU_EFFECT_AURORA = "danmu_effect_aurora";
-    public static final String DANMU_EFFECT_CANDY = "danmu_effect_candy";
-    public static final String DANMU_EFFECT_SWORD = "danmu_effect_sword";
     public static final String DANMU_API = "danmu_api";
     /** 弹幕渲染引擎：0 = 逐帧引擎（默认），1 = 旧引擎 DFM */
     public static final String DANMU_ENGINE = "danmu_engine";

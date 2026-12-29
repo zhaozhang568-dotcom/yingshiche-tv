@@ -45,7 +45,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>核心特性：
  * <ul>
- *   <li>独立目录 {@code cacheDir/kp_next_preload} + 128 MB LRU 硬上限，与通用缓存/预告片缓存完全隔离</li>
+ *   <li>独立目录 {@code cacheDir/kp_next_preload} + 128 MB LRU 硬上限，与通用缓存完全隔离</li>
  *   <li>写入端用 {@link PreCacheHelper}（支持 HLS/DASH 与 Progressive SeekMap + 跳过片头起始位），并叠加字节硬上限与 Progressive 无 SeekMap 回退</li>
  *   <li>读取端采用只读 {@link CacheDataSource}（{@code cacheWriteDataSinkFactory = null}），只消费已预缓片段，后续播放直连上游不刷爆磁盘</li>
  *   <li>与主播放器共享 {@link PriorityTaskManager}，前台加载时后台预缓存自动礼让带宽</li>
@@ -58,7 +58,8 @@ public final class NextEpisodeMediaCache {
     public static final String DIRECTORY = "kp_next_preload";
     /** 内部请求头：向 ExoMediaSourceHelper 传递稳定预缓存键，发往网络前会被剥离 */
     public static final String HEADER_CACHE_KEY = "X-Koreplay-Preload-Key";
-    private static final long MAX_TOTAL_CACHE_BYTES = 128L * 1024 * 1024;
+    private static final long MAX_TOTAL_CACHE_BYTES =
+            (android.os.Process.is64Bit() ? 128L : 64L) * 1024 * 1024;
 
     private static final PriorityTaskManager PRIORITY_TASK_MANAGER = new PriorityTaskManager();
     private static NextEpisodeMediaCache shared;
@@ -134,7 +135,7 @@ public final class NextEpisodeMediaCache {
 
     private synchronized SimpleCache store() {
         if (cache == null) {
-            // 与 ImdbTrailerMediaCache 一致：索引落在缓存目录内部，卸载 Media3 插件后主宿主也可一键删净。
+            // 索引落在缓存目录内部，卸载 Media3 插件后主宿主也可一键删净。
             cache = new SimpleCache(
                     directory,
                     new LeastRecentlyUsedCacheEvictor(MAX_TOTAL_CACHE_BYTES),

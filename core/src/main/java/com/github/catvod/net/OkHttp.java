@@ -1,15 +1,14 @@
 package com.github.catvod.net;
 
+import com.github.tvbox.osc.util.BoundedBody;
+
 import androidx.collection.ArrayMap;
 
-import com.github.tvbox.osc.util.SSL.SSLSocketFactoryCompat;
+import com.github.tvbox.osc.util.SslCompat;
 import com.github.tvbox.osc.util.OkGoHelper;
 
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-
-import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.X509TrustManager;
 
 import okhttp3.Call;
 import okhttp3.FormBody;
@@ -36,8 +35,14 @@ public class OkHttp {
         OkHttpClient base = OkGoHelper.getDefaultClient();
         if (base != null) return client = base.newBuilder().dns(dns()).build();
         OkHttpClient.Builder builder = new OkHttpClient.Builder().dns(dns()).proxySelector(OkGoHelper.proxySelector()).proxyAuthenticator(OkGoHelper.proxyAuthenticator()).connectTimeout(TIMEOUT, TimeUnit.MILLISECONDS).readTimeout(TIMEOUT, TimeUnit.MILLISECONDS).writeTimeout(TIMEOUT, TimeUnit.MILLISECONDS);
-        setOkHttpSsl(builder);
-        return client = builder.build();
+        // 证书严格校验，坏证书源降级重试一次（见 SslCompat）
+        java.util.concurrent.atomic.AtomicReference<OkHttpClient> twin =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        okhttp3.Interceptor fallback = SslCompat.fallbackInterceptor(twin);
+        builder.addInterceptor(fallback);
+        client = builder.build();
+        SslCompat.bindUnsafeTwin(client, fallback, twin);
+        return client;
     }
 
     public static OkHttpClient player() {
@@ -74,7 +79,7 @@ public class OkHttp {
     public static String string(String url) {
         if (url == null || !url.startsWith("http")) return "";
         try (Response res = newCall(url).execute()) {
-            return res.body() != null ? res.body().string() : "";
+            return res.body() != null ? BoundedBody.string(res.body()) : "";
         } catch (Exception e) {
             e.printStackTrace();
             return "";
@@ -84,7 +89,7 @@ public class OkHttp {
     public static String string(String url, long timeout) {
         if (url == null || !url.startsWith("http")) return "";
         try (Response res = newCall(client(timeout), url).execute()) {
-            return res.body() != null ? res.body().string() : "";
+            return res.body() != null ? BoundedBody.string(res.body()) : "";
         } catch (Exception e) {
             e.printStackTrace();
             return "";
@@ -94,7 +99,7 @@ public class OkHttp {
     public static String string(String url, Map<String, String> headers) {
         if (url == null || !url.startsWith("http")) return "";
         try (Response res = newCall(url, headers).execute()) {
-            return res.body() != null ? res.body().string() : "";
+            return res.body() != null ? BoundedBody.string(res.body()) : "";
         } catch (Exception e) {
             e.printStackTrace();
             return "";
@@ -164,30 +169,6 @@ public class OkHttp {
     private static Headers headers(Map<String, String> headers) {
         return headers == null ? new Headers.Builder().build() : Headers.of(headers);
     }
-
-    private static void setOkHttpSsl(OkHttpClient.Builder builder) {
-        try {
-            SSLSocketFactory sslSocketFactory = new SSLSocketFactoryCompat(TRUST_ALL_CERT);
-            builder.sslSocketFactory(sslSocketFactory, TRUST_ALL_CERT);
-            builder.hostnameVerifier((hostname, session) -> true);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static final X509TrustManager TRUST_ALL_CERT = new X509TrustManager() {
-        @Override
-        public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String authType) {
-        }
-
-        @Override
-        public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String authType) {
-        }
-
-        @Override
-        public java.security.cert.X509Certificate[] getAcceptedIssuers() {
-            return new java.security.cert.X509Certificate[]{};
-        }
-    };
 
     private static HttpUrl buildUrl(String url, ArrayMap<String, String> params) {
         HttpUrl.Builder builder = HttpUrl.parse(url).newBuilder();

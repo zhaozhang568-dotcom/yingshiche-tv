@@ -1,7 +1,12 @@
 #coding=utf-8
 #!/usr/bin/python
 import os
-import requests
+try:
+    import requests
+except Exception:
+    # 打包未带 requirements 时 requests 不在包里，用标准库兜底，
+    # 否则 app 模块整体导入失败，所有 py 源分类为空。
+    import http_shim as requests
 from importlib.machinery import SourceFileLoader  ### 导入这个模块
 from urllib import parse
 import json

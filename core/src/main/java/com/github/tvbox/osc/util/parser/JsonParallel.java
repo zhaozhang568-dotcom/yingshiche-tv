@@ -1,18 +1,26 @@
 package com.github.tvbox.osc.util.parser;
+
 import android.util.Base64;
+
 import com.github.catvod.crawler.SpiderDebug;
+import com.github.tvbox.osc.util.BoundedBody;
+import com.github.tvbox.osc.util.OkGoHelper;
+
 import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.concurrent.Callable;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletionService;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorCompletionService;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import okhttp3.Call;
 import okhttp3.Headers;
@@ -21,125 +29,129 @@ import okhttp3.Request;
 import okhttp3.Response;
 
 /**
- * 并发解析，直到获得第一个结果
+ * 并发解析，直到获得第一个结果。
+ * 每次 parse 用自己的客户端/线程池/任务表，不再静态共享互相覆盖；
+ * cancelTasks 通过活跃请求登记表取消全部在飞请求。
  */
 public class JsonParallel {
 
-    private static OkHttpClient client;
-    private static ExecutorService executorService;
-    private static final List<Future<JSONObject>> futures = new ArrayList<>();
+    private static final Set<Call> ACTIVE_CALLS = ConcurrentHashMap.newKeySet();
+    private static final Set<Future<?>> ACTIVE_FUTURES = ConcurrentHashMap.newKeySet();
+
     public static JSONObject parse(LinkedHashMap<String, String> jx, String url) {
+        if (jx == null || jx.isEmpty() || url == null) return new JSONObject();
+        int threads = android.os.Process.is64Bit() ? 5 : 3;
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(threads, threads, 0,
+                TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(32), r -> {
+                    Thread thread = new Thread(r, "json-parse");
+                    thread.setDaemon(true);
+                    return thread;
+                }, new ThreadPoolExecutor.DiscardPolicy());
+        OkHttpClient base = OkGoHelper.getDefaultClient();
+        OkHttpClient client = (base != null ? base.newBuilder() : new OkHttpClient.Builder())
+                .callTimeout(15, TimeUnit.SECONDS)
+                .build();
+        CompletionService<JSONObject> completion = new ExecutorCompletionService<>(executor);
+        List<Future<JSONObject>> futures = new ArrayList<>();
+        List<Call> calls = new ArrayList<>();
         try {
-            if (jx != null && jx.size() > 0) {
-                client = new OkHttpClient();
-                // 使用线程池并发处理任务
-                executorService = Executors.newFixedThreadPool(5);
-                CompletionService<JSONObject> completionService = new ExecutorCompletionService<>(executorService);
-                futures.clear();
-
-                // 遍历所有的解析配置
-                for (final String jxName : jx.keySet()) {
-                    final String parseUrl = jx.get(jxName);
-                    futures.add(completionService.submit(new Callable<JSONObject>() {
-                        @Override
-                        public JSONObject call() {
-                            try {
-                                // 获取请求头，并从中取出实际url
-                                HashMap<String, String> reqHeaders = JsonParallel.getReqHeader(parseUrl);
-                                String realUrl = reqHeaders.get("url");
-                                reqHeaders.remove("url");
-                                Headers headers = Headers.of(reqHeaders);
-                                Request request = new Request.Builder()
-                                        .url(realUrl + url)
-                                        .headers(headers)
-                                        .tag("ParseTag")
-                                        .build();
-
-                                Call call = client.newCall(request);
-                                Response response = call.execute();
-                                String json = response.body().string();
-
-                                JSONObject taskResult = Utils.jsonParse(url, json);
-                                taskResult.put("jxFrom", jxName);
-                                return taskResult;
-                            } catch (Throwable th) {
-                                // 输出日志
-                                return null;
-                            }
-                        }
-                    }));
-                }
-
-                JSONObject pTaskResult = null;
-                for (int i = 0; i < futures.size(); ++i) {
-                    Future<JSONObject> completed = completionService.take();
+            int submitted = 0;
+            for (final String jxName : jx.keySet()) {
+                if (submitted++ >= 32) break;
+                final String parseUrl = jx.get(jxName);
+                Future<JSONObject> future = completion.submit(() -> {
+                    Call call = null;
                     try {
-                        pTaskResult = completed.get();
-                        if (pTaskResult != null) {
-                            client.dispatcher().cancelAll();
-                            for (Future<JSONObject> future : futures) {
-                                try {
-                                    future.cancel(true);
-                                } catch (Throwable t) {
-                                    SpiderDebug.log(t);
-                                }
-                            }
-                            futures.clear();
-                            break;
+                        HashMap<String, String> reqHeaders = getReqHeader(parseUrl);
+                        String realUrl = reqHeaders.remove("url");
+                        Request request = new Request.Builder()
+                                .url(realUrl + url)
+                                .headers(Headers.of(reqHeaders))
+                                .tag("ParseTag")
+                                .build();
+                        call = client.newCall(request);
+                        synchronized (calls) { calls.add(call); }
+                        ACTIVE_CALLS.add(call);
+                        try (Response response = call.execute()) {
+                            String json = response.body() == null ? ""
+                                    : BoundedBody.string(response.body());
+                            JSONObject result = Utils.jsonParse(url, json);
+                            if (result != null) result.put("jxFrom", jxName);
+                            return result;
                         }
                     } catch (Throwable th) {
-                        SpiderDebug.log(th);
+                        return null;
+                    } finally {
+                        if (call != null) ACTIVE_CALLS.remove(call);
                     }
+                });
+                futures.add(future);
+                ACTIVE_FUTURES.add(future);
+            }
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            for (int i = 0; i < futures.size(); i++) {
+                long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (waitMs <= 0) break;
+                Future<JSONObject> completed = completion.poll(waitMs, TimeUnit.MILLISECONDS);
+                if (completed == null) break;
+                JSONObject result = null;
+                try {
+                    result = completed.get();
+                } catch (Throwable th) {
+                    SpiderDebug.log(th);
                 }
-                executorService.shutdownNow();
-                if (pTaskResult != null)
-                    return pTaskResult;
+                if (result != null && result.length() > 0) return result;
             }
         } catch (Throwable th) {
             SpiderDebug.log(th);
+        } finally {
+            synchronized (calls) {
+                for (Call call : calls) {
+                    call.cancel();
+                    ACTIVE_CALLS.remove(call);
+                }
+            }
+            for (Future<JSONObject> future : futures) {
+                future.cancel(true);
+                ACTIVE_FUTURES.remove(future);
+            }
+            executor.shutdownNow();
         }
         return new JSONObject();
     }
 
     public static void cancelTasks() {
-        if (client != null) {
-            client.dispatcher().cancelAll();
-        }
-        if (futures != null) {
-            for (Future<JSONObject> future : futures) {
-                try {
-                    future.cancel(true);
-                } catch (Throwable t) {
-                }
-            }
-            futures.clear();
-        }
-        if (executorService != null) {
-            executorService.shutdownNow();
-        }
+        for (Call call : ACTIVE_CALLS) call.cancel();
+        for (Future<?> future : ACTIVE_FUTURES) future.cancel(true);
     }
+
     public static HashMap<String, String> getReqHeader(String url) {
         HashMap<String, String> reqHeaders = new HashMap<>();
         reqHeaders.put("url", url);
-        if (url.contains("cat_ext")) {
+        if (url != null && url.contains("cat_ext")) {
             try {
                 int start = url.indexOf("cat_ext=");
                 int end = url.indexOf("&", start);
+                if (end < 0) end = url.length();
                 String ext = url.substring(start + 8, end);
                 ext = new String(Base64.decode(ext, Base64.DEFAULT | Base64.URL_SAFE | Base64.NO_WRAP));
-                String newUrl = url.substring(0, start) + url.substring(end + 1);
+                String newUrl = end < url.length()
+                        ? url.substring(0, start) + url.substring(end + 1)
+                        : url.substring(0, start);
                 JSONObject jsonObject = new JSONObject(ext);
                 if (jsonObject.has("header")) {
                     JSONObject headerJson = jsonObject.optJSONObject("header");
-                    Iterator<String> keys = headerJson.keys();
-                    while (keys.hasNext()) {
-                        String key = keys.next();
-                        reqHeaders.put(key, headerJson.optString(key, ""));
+                    if (headerJson != null) {
+                        Iterator<String> keys = headerJson.keys();
+                        while (keys.hasNext()) {
+                            String key = keys.next();
+                            reqHeaders.put(key, headerJson.optString(key, ""));
+                        }
                     }
                 }
                 reqHeaders.put("url", newUrl);
             } catch (Throwable th) {
-
+                SpiderDebug.log(th);
             }
         }
         return reqHeaders;

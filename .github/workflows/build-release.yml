@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: '适用端：all=手机电视通用，tv=只提醒电视，mobile=只提醒手机'
+        description: '适用端：tv=只提醒电视'
         type: choice
         options: [tv]
         default: tv
@@ -16,8 +16,6 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    env:
-      ZHIPU_API_KEY: ${{ secrets.ZHIPU_API_KEY }}
     steps:
       - uses: actions/checkout@v4
       - name: Restore release keystore
@@ -32,12 +30,6 @@ jobs:
             exit 1
           fi
           echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/release.keystore"
-          {
-            echo "storeFile=release.keystore"
-            echo "storePassword=$RELEASE_STORE_PASSWORD"
-            echo "keyAlias=$RELEASE_KEY_ALIAS"
-            echo "keyPassword=$RELEASE_KEY_PASSWORD"
-          } > "$GITHUB_WORKSPACE/keystore.properties"
       - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
@@ -61,20 +53,16 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-      - name: Pin Python packaging toolchain
-        run: |
-          python -m pip install --disable-pip-version-check --no-input --no-cache-dir 'pip==26.2' 'setuptools==84.1.0'
-      - name: Build portable Python dependency wheel
-        run: |
-          rm -rf "$GITHUB_WORKSPACE/build/pywheels"
-          python -m pip wheel --no-deps --no-build-isolation --no-cache-dir --wheel-dir "$GITHUB_WORKSPACE/build/pywheels" 'jsonpath==0.82.2'
-      - name: Build universal release APK
+      - name: Build TV release APK (32+64 universal)
+        env:
+          RELEASE_KEYSTORE_PATH: ${{ github.workspace }}/release.keystore
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           set -o pipefail
-          TV_FLAG=""
-          if [ "${{ inputs.target }}" = "tv" ]; then TV_FLAG="-PtvPackage=true"; fi
-          ./gradlew ':app-mobile:assembleUniversalRelease' --no-daemon --max-workers=2 "-PpythonExe=$(command -v python3)" "-PpyWheelDir=$GITHUB_WORKSPACE/build/pywheels" "-PupdateBuild=$GITHUB_RUN_NUMBER" $TV_FLAG 2>&1 | tee build-release.log
+          ./gradlew ':app:assembleMedia3UniversalRelease' --no-daemon --max-workers=2 2>&1 | tee build-release.log
       - name: Upload build log
         if: always()
         uses: actions/upload-artifact@v4
@@ -84,21 +72,16 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: yingshiche-release-apk
-          path: app-mobile/build/outputs/apk/**/*.apk
+          name: yingshiche-tv-release-apk
+          path: app/build/outputs/apk/**/*.apk
           if-no-files-found: error
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET: ${{ inputs.target }}
         run: |
-          APK=$(find app-mobile/build/outputs/apk -name '*.apk' | head -n 1)
-          OUT="yingshiche-release-${GITHUB_RUN_NUMBER}.apk"; if [ "$TARGET" = "tv" ]; then OUT="yingshiche-tv-release-${GITHUB_RUN_NUMBER}.apk"; fi; cp "$APK" "$OUT"
-          VERSION=$(grep -m1 -E "versionName '[0-9]+\.[0-9]+\.[0-9]+'" app-mobile/build.gradle | sed -E "s/.*versionName '([0-9.]+)'.*/\1/")
-          case "$TARGET" in
-            tv) LABEL="电视端" ;;
-            mobile) LABEL="手机端" ;;
-            *) TARGET=all; LABEL="手机和电视通用" ;;
-          esac
-          gh release create "release-${GITHUB_RUN_NUMBER}" "$OUT" --title "影视车正式版 $VERSION（构建 ${GITHUB_RUN_NUMBER}）" --notes "版本 $VERSION，构建 ${GITHUB_RUN_NUMBER}，适用：$LABEL。update-target: $TARGET
-          应用内在线更新下载此包覆盖安装；同版本号的构建不会重复提醒。"
+          APK=$(find app/build/outputs/apk -name '*.apk' | head -n 1)
+          OUT="yingshiche-tv-release-${GITHUB_RUN_NUMBER}.apk"
+          cp "$APK" "$OUT"
+          VERSION=$(grep -m1 -E "versionName '[0-9]+\.[0-9]+\.[0-9]+'" app/build.gradle | sed -E "s/.*versionName '([0-9.]+)'.*/\1/")
+          gh release create "release-${GITHUB_RUN_NUMBER}" "$OUT" --title "影视车TV正式版 $VERSION（构建 ${GITHUB_RUN_NUMBER}）" --notes "版本 $VERSION，构建 ${GITHUB_RUN_NUMBER}，适用：电视端。update-target: tv
+          应用内在线更新下载此包覆盖安装；同版本号的构建不会重复提醒。32+64 合一包。"

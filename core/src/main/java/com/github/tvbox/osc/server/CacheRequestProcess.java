@@ -17,15 +17,22 @@ public class CacheRequestProcess implements RequestProcess {
 
     @Override
     public NanoHTTPD.Response doResponse(NanoHTTPD.IHTTPSession session, String fileName, Map<String, String> params, Map<String, String> files) {
+        // 缓存读写只给本机爬虫：局域网不开放，防读删应用缓存
+        if (!RemoteServer.isLoopback(session)) {
+            return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.FORBIDDEN, "forbidden");
+        }
         if (params == null) params = session.getParms();
         if (files != null && !files.isEmpty()) params.putAll(files);
         String action = params.get("do");
         String key = params.get("key");
-        if (TextUtils.isEmpty(key)) return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, "");
+        if (TextUtils.isEmpty(key) || key.length() > 512) return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, "");
         String cacheKey = getKey(params.get("rule"), key);
         if ("get".equals(action)) return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.OK, Hawk.get(cacheKey, ""));
         if ("set".equals(action)) {
             String value = params.get("value");
+            if (value != null && value.length() > 2 * 1024 * 1024) {
+                return RemoteServer.createPlainTextResponse(NanoHTTPD.Response.Status.PAYLOAD_TOO_LARGE, "too large");
+            }
             Hawk.put(cacheKey, value == null ? "" : value);
         }
         if ("del".equals(action)) Hawk.delete(cacheKey);

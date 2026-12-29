@@ -1,5 +1,7 @@
 package com.github.catvod.crawler;
 
+import com.github.tvbox.osc.util.BoundedBody;
+
 import android.app.Activity;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
@@ -19,7 +21,6 @@ import com.google.gson.JsonPrimitive;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import okhttp3.FormBody;
@@ -79,21 +80,47 @@ public class SpiderApi {
     }
 
     public String multiReq(JsonArray array) {
+        ExecutorService executor = null;
         try {
             if (array == null || array.size() == 0) return "";
-            ExecutorService executor = Executors.newFixedThreadPool(Math.min(array.size(), 6));
+            int count = Math.min(array.size(), 64);
+            executor = new java.util.concurrent.ThreadPoolExecutor(
+                    Math.min(count, android.os.Process.is64Bit() ? 6 : 3),
+                    Math.min(count, android.os.Process.is64Bit() ? 6 : 3),
+                    0, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(64), r -> {
+                        Thread thread = new Thread(r, "spider-multi-req");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
             java.util.ArrayList<Future<String>> futures = new java.util.ArrayList<>();
-            for (JsonElement element : array) {
+            for (int i = 0; i < count; i++) {
+                JsonElement element = array.get(i);
                 if (!element.isJsonObject()) continue;
                 JsonObject obj = element.getAsJsonObject();
                 futures.add(executor.submit(() -> request(obj)));
             }
             JsonArray result = new JsonArray();
-            for (Future<String> future : futures) result.add(toResult(future.get()));
-            executor.shutdown();
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+            for (Future<String> future : futures) {
+                long waitMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                String text = null;
+                if (waitMs > 0) {
+                    try {
+                        text = future.get(waitMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    } catch (Throwable th) {
+                        future.cancel(true);
+                    }
+                } else {
+                    future.cancel(true);
+                }
+                result.add(toResult(text));
+            }
             return result.toString();
         } catch (Throwable th) {
             return "";
+        } finally {
+            if (executor != null) executor.shutdownNow();
         }
     }
 
@@ -117,7 +144,7 @@ public class SpiderApi {
             if ("POST".equalsIgnoreCase(method)) builder.post(body(obj));
             OkHttpClient client = com.github.catvod.net.OkHttp.client();
             try (Response response = client.newCall(builder.build()).execute()) {
-                return response.body() != null ? response.body().string() : "";
+                return response.body() != null ? BoundedBody.string(response.body()) : "";
             }
         } catch (Throwable th) {
             return "";

@@ -5,11 +5,20 @@
 # Date  : 2022/8/25
 # upDate  : 2022/11/17 支持 -- 剔除元素 多个剔除
 
-import ujson
-from pyquery import PyQuery as pq
+try:
+    import ujson
+except Exception:
+    import json as ujson
+try:
+    from pyquery import PyQuery as pq
+except Exception:
+    pq = None
 from urllib.parse import urljoin
 import re
-from jsonpath import jsonpath
+try:
+    from jsonpath import jsonpath
+except Exception:
+    jsonpath = None
 
 PARSE_CACHE = True  # 解析缓存
 NOADD_INDEX = ':eq|:lt|:gt|:first|:last|^body$|^#'  # 不自动加eq下标索引

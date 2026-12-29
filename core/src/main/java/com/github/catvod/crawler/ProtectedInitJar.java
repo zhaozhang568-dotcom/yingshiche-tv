@@ -133,9 +133,11 @@ class ProtectedInitJar {
             try {
                 zip = new ZipFile(file);
                 java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
+                int dexCount = 0;
                 while (entries.hasMoreElements()) {
                     ZipEntry entry = entries.nextElement();
                     if (!entry.getName().endsWith(".dex")) continue;
+                    if (++dexCount > 16) break;
                     InputStream is = null;
                     try {
                         is = zip.getInputStream(entry);
@@ -176,12 +178,8 @@ class ProtectedInitJar {
     }
 
     private static byte[] readBytes(InputStream is) throws Exception {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        byte[] buffer = new byte[BUFFER_SIZE];
-        int len;
-        while ((len = is.read(buffer)) != -1) baos.write(buffer, 0, len);
-        close(is);
-        return baos.toByteArray();
+        // dex 封顶 64MB，防 zip 炸弹展开吃爆内存
+        return com.github.tvbox.osc.util.BoundedBody.read(is, 64 * 1024 * 1024);
     }
 
     private static boolean startsWith(byte[] data, byte[] pattern) {

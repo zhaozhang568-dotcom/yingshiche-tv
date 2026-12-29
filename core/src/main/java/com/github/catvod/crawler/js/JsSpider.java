@@ -30,11 +30,13 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 
@@ -70,10 +72,19 @@ public class JsSpider extends Spider {
     private volatile boolean loaded;
     private byte[] emptyModuleBytecode;
     private final AtomicBoolean destroyed = new AtomicBoolean(false);
+    /** JS 调用超时后置位：线程可能卡死在 native 里，后续调用直接快速失败，
+     *  不再排队堆僵尸，也不从别的线程强行销毁 ctx（native 并发销毁会崩）。 */
+    private volatile boolean poisoned;
 
     public JsSpider(String key, String api, Class<?> cls) throws Exception {
         this.key = "J" + MD5.encode(key);
-        this.executor = Executors.newSingleThreadExecutor();
+        // 单线程保 ctx 线程约束，队列封顶 32，满了拒绝快速失败
+        this.executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(32), runnable -> {
+                    Thread thread = new Thread(runnable, "js-spider");
+                    thread.setDaemon(true);
+                    return thread;
+                }, new ThreadPoolExecutor.AbortPolicy());
         this.api = api;
         this.dex = cls;
         initializeJS();
@@ -113,7 +124,8 @@ public class JsSpider extends Spider {
             if (method.isAnnotationPresent(ContextSetter.class)) {
                 try {
                     method.invoke(receiver, ctx);
-                } catch (Throwable ignored) {
+                } catch (Throwable th) {
+                    LOG.i("echo-js-bind-error " + method.getName() + " " + th.getMessage());
                 }
             }
         }
@@ -125,7 +137,8 @@ public class JsSpider extends Spider {
                 public Object call(Object... args) {
                     try {
                         return method.invoke(receiver, args);
-                    } catch (Throwable ignored) {
+                    } catch (Throwable th) {
+                        LOG.i("echo-js-dex-error " + method.getName() + " " + th.getMessage());
                         return null;
                     }
                 }
@@ -151,27 +164,58 @@ public class JsSpider extends Spider {
         return executor.submit(callable);
     }
 
+    private static long timeoutSeconds(String func) {
+        switch (func) {
+            case "sniffer":
+            case "isVideo":
+                return 5;
+            case "play":
+            case "action":
+                return 30;
+            default:
+                return 60;
+        }
+    }
+
+    /** 带超时的等待：超时掐网络、尝试中断、标记毒化，抛 TimeoutException。 */
+    private <T> T await(Future<T> future, long seconds, String func) throws Exception {
+        try {
+            return future.get(seconds, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            poisoned = true;
+            Connect.cancelByTag(key);
+            future.cancel(true);
+            JsSpiderDiag.report(api, func, "JS 调用超时 " + seconds + "s，源已隔离");
+            throw e;
+        }
+    }
+
     private Object call(String func, Object... args) {
-        if (destroyed.get() || jsObject == null) {
-            JsSpiderDiag.report(api, func, "源未加载完成");
+        if (destroyed.get() || poisoned || jsObject == null) {
+            JsSpiderDiag.report(api, func, poisoned ? "源已超时隔离" : "源未加载完成");
             return null;
         }
         try {
-            return submit(() -> {
+            Object value = await(submit(() -> {
                 JsSpiderDiag.enter(api);
                 if (global != null) global.setFunc(func);
                 try {
                     Async.Result result = Async.run(jsObject, func, args);
-                    Object value = result.get();
+                    Object v = result.get();
                     if (result.isMissing()) JsSpiderDiag.report(api, func, "源没有实现 " + func);
-                    return value;
+                    return v;
                 } finally {
                     if (global != null) global.clearFunc();
                     JsSpiderDiag.leave();
                 }
-            }).get();
-        } catch (InterruptedException | ExecutionException e) {
-            JsSpiderDiag.report(api, func, e);
+            }), timeoutSeconds(func), func);
+            if (value instanceof String && ((String) value).length() > 16 * 1024 * 1024) {
+                JsSpiderDiag.report(api, func, "JS 返回过大，已丢弃");
+                return null;
+            }
+            return value;
+        } catch (Exception e) {
+            if (!(e instanceof TimeoutException)) JsSpiderDiag.report(api, func, e);
             return null;
         }
     }
@@ -193,8 +237,8 @@ public class JsSpider extends Spider {
     @Override
     public void init(Context context, String extend) {
         try {
-            if (cat) call("init", submit(() -> cfg(extend)).get());
-            else call("init", Json.valid(extend) ? ctx.parse(extend) : extend);
+            if (cat) call("init", await(submit(() -> cfg(extend)), 10, "init"));
+            else call("init", await(submit(() -> Json.valid(extend) ? ctx.parse(extend) : extend), 10, "init"));
         }catch (Exception e){
 
         }
@@ -221,7 +265,7 @@ public class JsSpider extends Spider {
     @Override
     public String categoryContent(String tid, String pg, boolean filter, HashMap<String, String> extend)  {
         try {
-            JSObject obj = submit(() -> new JSUtils<String>().toObj(ctx, extend)).get();
+            JSObject obj = await(submit(() -> new JSUtils<String>().toObj(ctx, extend)), 10, "category");
             String result = (String) call("category", tid, pg, filter, obj);
             return Json.categoryPage(result, pg);
         }catch (Exception e){
@@ -251,7 +295,7 @@ public class JsSpider extends Spider {
     @Override
     public String playerContent(String flag, String id, List<String> vipFlags) {
         try {
-            JSArray array = submit(() -> new JSUtils<String>().toArray(ctx, vipFlags)).get();
+            JSArray array = await(submit(() -> new JSUtils<String>().toArray(ctx, vipFlags)), 10, "play");
             return (String) call("play", flag, id, array);
         }catch (Exception e){
             return null;
@@ -287,9 +331,10 @@ public class JsSpider extends Spider {
 
     @Override
     public Object[] proxyLocal(Map<String, String> params)  {
+        if (poisoned || destroyed.get()) return new Object[0];
         try {
             if ("catvod".equals(params.get("from"))) return proxy2(params);
-            else return submit(() -> proxy1(params)).get();
+            else return await(submit(() -> proxy1(params)), 30, "proxy");
 
         }catch (Exception E){
             return new Object[0];
@@ -309,15 +354,16 @@ public class JsSpider extends Spider {
     public String callExtension(String method, Map<String, Object> args) throws Exception {
         Object result;
         if ("commentContent".equals(method) || "comment".equals(method)) {
-            Object ids = submit(() -> ctx.parse(new org.json.JSONArray((List<?>) args.get("ids")).toString())).get();
+            Object ids = await(submit(() -> ctx.parse(new org.json.JSONArray((List<?>) args.get("ids")).toString())), 10, method);
             result = call(method, ids, String.valueOf(args.get("pg")));
         } else {
-            Object object = submit(() -> ctx.parse(new JSONObject(args).toString())).get();
+            Object object = await(submit(() -> ctx.parse(new JSONObject(args).toString())), 10, method);
             result = call(method, object);
         }
         if (result instanceof JSObject) {
             JSObject object = (JSObject) result;
-            return submit(object::stringify).get();
+            String json = await(submit(object::stringify), 10, method);
+            return json != null && json.length() > 16 * 1024 * 1024 ? null : json;
         }
         return result == null ? null : result.toString();
     }
@@ -325,6 +371,12 @@ public class JsSpider extends Spider {
     @Override
     public void destroy() {
         if (!destroyed.compareAndSet(false, true)) return;
+        if (poisoned) {
+            // 线程卡在 JS 里，销毁任务排不进去；直接停池，ctx 随进程回收
+            Connect.cancelByTag(key);
+            executor.shutdownNow();
+            return;
+        }
         try {
             executor.submit(() -> {
                 try {
@@ -352,7 +404,7 @@ public class JsSpider extends Spider {
             "    }\n" +
             "}\n";
     private void initializeJS() throws Exception {
-        submit(() -> {
+        Future<Object> future = submit(() -> {
             if (ctx == null) createCtx();
             if (dex != null) createDex();
 
@@ -401,7 +453,12 @@ public class JsSpider extends Spider {
                 JsSpiderDiag.report(api, "load", "源没有导出爬虫对象");
             }
             return null;
-        }).get();
+        });
+        try {
+            await(future, 60, "load");
+        } catch (Exception e) {
+            JsSpiderDiag.report(api, "load", e);
+        }
     }
 
     public static byte[] byteFF(byte[] bytes) {
@@ -655,8 +712,8 @@ public class JsSpider extends Spider {
     private Object[] proxy2(Map<String, String> params) throws Exception {
         String url = params.get("url");
         String header = params.get("header");
-        JSArray array = submit(() -> new JSUtils<String>().toArray(ctx, Arrays.asList(url.split("/")))).get();
-        Object object = submit(() -> ctx.parse(header)).get();
+        JSArray array = await(submit(() -> new JSUtils<String>().toArray(ctx, Arrays.asList(url.split("/")))), 10, "proxy");
+        Object object = await(submit(() -> ctx.parse(header)), 10, "proxy");
         String json = (String) call("proxy", array, object);
         Res res = Res.objectFrom(json);
         String contentType = res.getContentType();

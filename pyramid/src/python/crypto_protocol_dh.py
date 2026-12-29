@@ -15,6 +15,8 @@ def _install():
         importlib.import_module("Crypto.Protocol.DH")
         return
     except ModuleNotFoundError as error:
+        if error.name in ("Crypto", "Crypto.Protocol"):
+            return  # pycryptodome 未打包时跳过，不能拖垮整个 py 入口
         if error.name != "Crypto.Protocol.DH":
             raise
 

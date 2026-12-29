@@ -2,8 +2,14 @@ import re
 import os
 import json
 import time
-import requests
-from lxml import etree
+try:
+    import requests
+except Exception:
+    import http_shim as requests
+try:
+    from lxml import etree
+except Exception:
+    etree = None
 from abc import abstractmethod, ABCMeta
 from importlib.machinery import SourceFileLoader
 from base.localProxy import Proxy
@@ -129,6 +135,8 @@ class Spider(metaclass=ABCMeta):
         return rsp
 
     def html(self, content):
+        if etree is None:
+            raise RuntimeError('lxml 未打包，html() 不可用')
         return etree.HTML(content)
 
     def xpText(self, root, expr):

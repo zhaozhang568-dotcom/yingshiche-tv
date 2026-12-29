@@ -51,16 +51,19 @@ import java.util.concurrent.Executors;
 
 import xyz.doikki.videoplayer.player.AbstractPlayer;
 import xyz.doikki.videoplayer.player.PlaybackEventLog;
-import xyz.doikki.videoplayer.player.VideoViewManager;
 import xyz.doikki.videoplayer.util.PlayerUtils;
 
 public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
-    private static final ExecutorService ISO_PROBE_EXECUTOR = Executors.newFixedThreadPool(2, runnable -> {
-        Thread thread = new Thread(runnable, "exo-iso-probe");
-        thread.setDaemon(true);
-        return thread;
-    });
+    // 有界队列：探针排队封顶，满了丢最旧（旧探针结果本来就会被代次丢弃）
+    private static final ExecutorService ISO_PROBE_EXECUTOR =
+            new java.util.concurrent.ThreadPoolExecutor(2, 2, 0,
+                    java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(8), runnable -> {
+                        Thread thread = new Thread(runnable, "exo-iso-probe");
+                        thread.setDaemon(true);
+                        return thread;
+                    }, new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
 
     protected Context mAppContext;
     protected ExoPlayer mInternalPlayer;
@@ -120,15 +123,74 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         mMediaSourceHelper = ExoMediaSourceHelper.getInstance(context);
     }
 
+    /**
+     * 32 位轻量档播放缓冲字节上限，与界面层 Ui.bufferCapBytes 同口径：
+     * 可用堆的 1/divisor 再减半，下限 12MB 保起播、上限 capMb。
+     * 只在 32 位进程调用。core 的 ExoPlayer 子类复用本方法
+     * （core 不能依赖 nativeui 的 Ui）。
+     */
+    protected static int lite32BufferCapBytes(int divisor, int capMb) {
+        long cap = Runtime.getRuntime().maxMemory() / divisor / 2;
+        long min = 12L * 1024 * 1024;
+        long max = (long) capMb * 1024 * 1024;
+        return (int) Math.max(min, Math.min(max, cap));
+    }
+
+    /**
+     * 64 位小堆电视判定：堆不到 768MB 时原来的 384MB 目标占堆
+     * 一半以上、根本留不住，播放器一直往前拉把堆吃满就是闪退；
+     * 大堆（>=768MB）保留原 384MB/时长优先，一字不降。
+     */
+    protected static boolean smallHeap64() {
+        return Runtime.getRuntime().maxMemory() < 768L * 1024 * 1024;
+    }
+
+    /**
+     * 64 位小堆缓冲字节上限：可用堆的 1/divisor，下限 24MB 保
+     * 起播、上限 capMb（标准档 capMb=384、快速档 128，堆够大
+     * 自然顶到原值）。192MB 堆标准档约 64MB、快速档约 48MB。
+     * 只在 64 位小堆调用；32 位走 lite32BufferCapBytes 不回退。
+     */
+    protected static int heap64BufferCapBytes(int divisor, int capMb) {
+        long cap = Runtime.getRuntime().maxMemory() / divisor;
+        long min = 24L * 1024 * 1024;
+        long max = (long) capMb * 1024 * 1024;
+        return (int) Math.max(min, Math.min(max, cap));
+    }
+
     @Override
     public void initPlayer() {
         if (mLoadControl == null) {
-            mLoadControl = new DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(15_000, 30_000, 1_000, 3_000)
-                    .setTargetBufferBytes(32 * 1024 * 1024)
-                    .setPrioritizeTimeOverSizeThresholds(false)
-                    .setBackBuffer(0, false)
-                    .build();
+            if (android.os.Process.is64Bit() && smallHeap64()) {
+                // 64 位小堆：时长口径不变（最少 30 秒保 4K 起播），
+                // 字节上限按堆封（192MB 堆约 64MB，不再 384MB）；
+                // 时长优先必须关，否则字节上限不生效、照样囤到
+                // 300 秒把小堆吃满。关掉后最少时长仍保底拉够。
+                mLoadControl = new DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(30_000, 300_000, 1_500, 3_000)
+                        .setTargetBufferBytes(heap64BufferCapBytes(3, 384))
+                        .setPrioritizeTimeOverSizeThresholds(false)
+                        .setBackBuffer(0, false)
+                        .build();
+            } else if (android.os.Process.is64Bit()) {
+                // 64 位大堆保留原口径：384MB + 时长优先。
+                mLoadControl = new DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(30_000, 300_000, 1_500, 3_000)
+                        .setTargetBufferBytes(384 * 1024 * 1024)
+                        .setPrioritizeTimeOverSizeThresholds(true)
+                        .setBackBuffer(0, false)
+                        .build();
+            } else {
+                // 32 位轻量档：与界面层 Ui.playerLoadControl 标准档一致。
+                // 时长优先必须关，否则最少 30 秒内字节上限不生效、照样
+                // 往小堆里囤；关掉后按堆比例封顶（192MB 堆约 32MB）。
+                mLoadControl = new DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(15_000, 60_000, 700, 1_400)
+                        .setTargetBufferBytes(lite32BufferCapBytes(3, 128))
+                        .setPrioritizeTimeOverSizeThresholds(false)
+                        .setBackBuffer(0, false)
+                        .build();
+            }
         }
         if (mRenderersFactory == null) {
             mRenderersFactory = new DefaultRenderersFactory(mAppContext)
@@ -152,7 +214,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         setOptions();
 
         // 播放器日志（当开启日志且 mTrackSelector 为 MappingTrackSelector 时）
-        if (VideoViewManager.getConfig().mIsEnableLog && mTrackSelector instanceof MappingTrackSelector) {
+        if (false && mTrackSelector instanceof MappingTrackSelector) {
             mInternalPlayer.addAnalyticsListener(new EventLogger((MappingTrackSelector) mTrackSelector, "ExoPlayer"));
         }
         if(trackSelector == null)trackSelector=(DefaultTrackSelector)mTrackSelector;
@@ -313,9 +375,21 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         mRenderingStartSent = false;
     }
 
-    @Override
+    /** 日志只留协议+主机，播放地址常带签名 token 不进日志。 */
+    private static String redactPath(String path) {
+        if (path == null) return "";
+        try {
+            android.net.Uri uri = android.net.Uri.parse(path);
+            String host = uri.getHost();
+            return (uri.getScheme() == null ? "" : uri.getScheme() + "://")
+                    + (host == null ? "" : host) + "/...";
+        } catch (Throwable th) {
+            return "...";
+        }
+    }
+
     public void setDataSource(String path, Map<String, String> headers) {
-        Log.i("Tvbox-runtime","echo-setDataSource:"+path);
+        Log.i("Tvbox-runtime", "echo-setDataSource:" + redactPath(path));
         currentPlayPath = path;
         currentHeaders = copyHeaders(headers);
         mRetriedAsHls = false;

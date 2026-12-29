@@ -87,9 +87,7 @@ public class SourceBean {
     }
 
     public boolean isPush() {
-        return push == 1 || "push_agent".equals(getKey())
-                || (getApi().startsWith("/spider/")
-                    && ("nodejs_push".equals(getKey()) || "nodejs_push_agent".equals(getKey())));
+        return push == 1 || "push_agent".equals(getKey());
     }
 
     public void setPush(int push) {

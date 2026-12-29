@@ -129,9 +129,7 @@ final class FrameClock {
         if (!running) {
             // Resume from a stopped clock at the latest observed media position. Reusing the
             // pre-stall anchor leaves the first resumed frame behind by the entire sample gap.
-            // frameTime already clamps visible output. If buffering was detected late,
-            // let the media catch up instead of carrying the overshoot into the new anchor.
-            anchorPos = pos;
+            anchorPos = Math.max(lastFrameTime(), pos);
             anchorNs = ns;
             correction = targetCorrection = 0d;
             running = true;

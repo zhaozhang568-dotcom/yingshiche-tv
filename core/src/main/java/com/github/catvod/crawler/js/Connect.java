@@ -1,10 +1,11 @@
 package com.github.catvod.crawler.js;
 
+import com.github.tvbox.osc.util.BoundedBody;
+
 import android.util.Base64;
 
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.OkGoHelper;
-import com.google.common.net.HttpHeaders;
 import com.lzy.okgo.OkGo;
 import com.whl.quickjs.wrapper.JSArray;
 import com.whl.quickjs.wrapper.JSObject;
@@ -26,17 +27,17 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 
 public class Connect {
-    static OkHttpClient client;
-    
+
     public static Call to(String url, Req req) {
         return to(url, req, "js_okhttp_tag");
     }
 
     public static Call to(String url, Req req, String tag) {
-        client = OkGoHelper.getDefaultClient();
+        // 局部变量：多源并发时静态 client 互相覆盖，cancelByTag 会掐错客户端
+        OkHttpClient client = OkGoHelper.getDefaultClient();
         if (req.hasTimeout()) {
-            int connect = req.getConnectTimeout();
-            int read = req.getReadTimeout();
+            int connect = clampTimeout(req.getConnectTimeout());
+            int read = clampTimeout(req.getReadTimeout());
             client = client.newBuilder()
                     .connectTimeout(connect, java.util.concurrent.TimeUnit.MILLISECONDS)
                     .readTimeout(read, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -61,16 +62,21 @@ public class Connect {
         }
     }
 
+    private static int clampTimeout(int millis) {
+        return Math.max(1000, Math.min(millis, 60000));
+    }
+
     private static String describe(Request request) {
         if (request == null) return "";
+        // 只记头名字，值可能带 cookie/token
         StringBuilder sb = new StringBuilder(request.method()).append(" headers=");
-        for (String name : request.headers().names()) sb.append(name).append(':').append(request.headers().get(name)).append(";");
+        for (String name : request.headers().names()) sb.append(name).append(';');
         return sb.toString();
-    }    
+    }
 
     public static JSObject success(QuickJSContext ctx, Req req, Response res) {
         try {
-            byte[] bytes = res.body() == null ? new byte[0] : res.body().bytes();
+            byte[] bytes = res.body() == null ? new byte[0] : BoundedBody.bytes(res.body());
             JsSpiderDiag.response(res.request() == null ? "" : res.request().url().toString(), res.code(), bytes);
             JSObject jsObject = ctx.createNewJSObject();
             JSObject jsHeader = ctx.createNewJSObject();
@@ -109,7 +115,7 @@ public class Connect {
 
     private static Request getRequest(String url, Req req, Headers headers, String tag) {
         if (req.getMethod().equalsIgnoreCase("post")) {
-            return new Request.Builder().url(url).tag(tag).headers(headers).post(getPostBody(req, headers.get(HttpHeaders.CONTENT_TYPE))).build();
+            return new Request.Builder().url(url).tag(tag).headers(headers).post(getPostBody(req, headers.get("Content-Type"))).build();
         } else if (req.getMethod().equalsIgnoreCase("header")) {
             return new Request.Builder().url(url).tag(tag).headers(headers).head().build();
         } else {
@@ -155,22 +161,12 @@ public class Connect {
         }
     }
     public static void cancelByTag(Object tag) {
+        // 派生客户端与默认客户端共享 dispatcher，掐默认的就全覆盖
         try {
-            if (client != null) {
-                for (Call call : client.dispatcher().queuedCalls()) {
-                    if (tag.equals(call.request().tag())) {
-                        call.cancel();
-                    }
-                }
-                for (Call call : client.dispatcher().runningCalls()) {
-                    if (tag.equals(call.request().tag())) {
-                        call.cancel();
-                    }
-                }
-            }
             OkGo.getInstance().cancelTag(tag);
             cancelDefaultClient(tag);
         } catch (Exception e) {
+            LOG.i("echo-js-cancel-error " + e.getMessage());
         }
     }
 

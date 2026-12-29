@@ -40,50 +40,22 @@ public class HistoryHelper {
         Hawk.put(HawkConfig.SEARCH_HISTORY, new ArrayList<String>());
     }
 
-    /** 直播链接落盘加密（全部直播源），读取解密；旧明文/误存密文均可读。 */
-    public static String getLiveApiUrl() {
-        return ApiLinkCrypto.decryptSecret(Hawk.get(HawkConfig.LIVE_API_URL, ""));
-    }
-
-    public static void putLiveApiUrl(String url) {
-        Hawk.put(HawkConfig.LIVE_API_URL, ApiLinkCrypto.encryptSecret(url == null ? "" : url));
-    }
-
     public static void setLiveApiHistory(String value){
-        if (value == null || value.isEmpty()) return;
-        String plain = ApiLinkCrypto.decryptSecret(value);
         ArrayList<String> history = Hawk.get(HawkConfig.LIVE_API_HISTORY, new ArrayList<String>());
-        history.removeIf(h -> ApiLinkCrypto.decryptSecret(h).equals(plain));
-        history.add(0, ApiLinkCrypto.encryptSecret(plain));
+        if (!history.contains(value)) {
+            history.add(0, value);
+        }
         if (history.size() > 30) {
             history.remove(30);
         }
         Hawk.put(HawkConfig.LIVE_API_HISTORY, history);
     }
 
-    public static ArrayList<String> getLiveApiHistory() {
-        ArrayList<String> raw = Hawk.get(HawkConfig.LIVE_API_HISTORY, new ArrayList<String>());
-        ArrayList<String> out = new ArrayList<>();
-        for (String h : raw) {
-            String plain = ApiLinkCrypto.decryptSecret(h);
-            if (!plain.isEmpty() && !out.contains(plain)) out.add(plain);
-        }
-        return out;
-    }
-
-    /** 当前接口链接：敏感链接落盘加密，读取解密（旧明文兼容）。 */
-    public static String getApiUrl() {
-        return ApiLinkCrypto.decryptFromStorage(Hawk.get(HawkConfig.API_URL, ""));
-    }
-
-    public static void putApiUrl(String url) {
-        Hawk.put(HawkConfig.API_URL, ApiLinkCrypto.encryptForStorage(url == null ? "" : url));
-    }
-
     public static void setApiHistory(String value){
         ArrayList<String> history = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
-        history.removeIf(h -> ApiLinkCrypto.decryptFromStorage(h).equals(value));
-        history.add(0, ApiLinkCrypto.encryptForStorage(value));
+        if (!history.contains(value)) {
+            history.add(0, value);
+        }
         if (history.size() > 30) {
             history.remove(30);
         }
@@ -96,7 +68,7 @@ public class HistoryHelper {
         if (lineName.isEmpty()) {
             lineName = lineUrl;
         }
-        return lineName + API_LINE_SPLIT + ApiLinkCrypto.encryptForStorage(lineUrl);
+        return lineName + API_LINE_SPLIT + lineUrl;
     }
 
     public static String getApiLineName(String value) {
@@ -110,7 +82,7 @@ public class HistoryHelper {
         if (value == null) return "";
         int splitIndex = value.indexOf(API_LINE_SPLIT);
         String url = splitIndex >= 0 ? value.substring(splitIndex + API_LINE_SPLIT.length()) : value;
-        return ApiLinkCrypto.decryptFromStorage(url.trim());
+        return url.trim();
     }
 
     /** Importing a collection must not erase manually saved or previously imported interfaces. */
@@ -139,7 +111,7 @@ public class HistoryHelper {
 
     public static boolean isApiLineSource(String url) {
         if (url == null || url.trim().isEmpty()) return false;
-        String source = ApiLinkCrypto.decryptFromStorage(Hawk.get(HawkConfig.API_LINE_SOURCE, ""));
+        String source = Hawk.get(HawkConfig.API_LINE_SOURCE, "");
         return url.trim().equals(source);
     }
 

@@ -2,9 +2,6 @@ plugins {
     id 'com.android.library'
 }
 
-// 手机包只 arm64，TV 单独包（-PtvPackage=true）才带 32 位库。
-def tvPackage = providers.gradleProperty('tvPackage').map { it == 'true' }.orElse(false).get()
-
 android {
     compileSdk 37
     namespace 'com.github.tvbox.osc.core'
@@ -35,8 +32,8 @@ android {
             dimension "mode"
             minSdk 24
             ndk {
-                // 与 app 模块保持一致：手机只 arm64，TV 包 32+64。
-                if (tvPackage) { abiFilters 'arm64-v8a', 'armeabi-v7a' } else { abiFilters 'arm64-v8a' }
+                // Build Python and native runtime plugins for both ARM ABIs.
+                abiFilters 'armeabi-v7a', 'arm64-v8a'
             }
         }
     }
@@ -72,15 +69,11 @@ dependencies {
     api fileTree(dir: "libs", include: ["*.jar","*.aar"])
 
     api 'org.nanohttpd:nanohttpd:2.3.1'
-    api 'org.fourthline.cling:cling-core:2.1.2'
-    api 'org.fourthline.cling:cling-support:2.1.2'
-    compileOnly 'javax.enterprise:cdi-api:1.2'
-    compileOnly 'javax.inject:javax.inject:1'
-    compileOnly 'javax.annotation:javax.annotation-api:1.3.2'
-    compileOnly 'javax.servlet:javax.servlet-api:3.1.0'
+    // 已删无引用直依赖：appcompat/media（源码零引用，主题走平台）、
+    // DanmakuFlameMaster（核心弹幕死代码已删，app 自有弹幕View）、
+    // brotli（零引用）。Guava 是 media3 common 的 api 传递依赖，删不掉。
 
-    api 'androidx.appcompat:appcompat:1.3.0'
-    api 'androidx.media:media:1.2.1'
+    api 'androidx.appcompat:appcompat:1.3.0' // 传递对齐：删掉离线解析断链，源码零引用
     api 'androidx.lifecycle:lifecycle-extensions:2.2.0'
     api 'androidx.multidex:multidex:2.0.1'
     api 'androidx.room:room-runtime:2.3.0'
@@ -91,7 +84,6 @@ dependencies {
     api 'com.squareup.okhttp3:okhttp:3.12.11'
     api 'com.squareup.okio:okio:2.8.0'
     api 'com.google.code.gson:gson:2.10.1'
-    api 'com.squareup.picasso:picasso:2.71828'
     api 'com.github.bumptech.glide:glide:4.16.0'
     annotationProcessor 'com.github.bumptech.glide:compiler:4.16.0'
     api('com.thoughtworks.xstream:xstream:1.4.15') {
@@ -101,12 +93,10 @@ dependencies {
     }
     api 'org.greenrobot:eventbus:3.2.0'
     api 'com.orhanobut:hawk:2.0.1'
-    api 'com.github.ctiao:DanmakuFlameMaster:0.9.25'
     api 'com.lzy.net:okgo:3.0.4'
     api 'org.jsoup:jsoup:1.14.1'
     api 'commons-io:commons-io:2.11.0'
     api 'com.googlecode.juniversalchardet:juniversalchardet:1.0.3'
-    api 'org.brotli:dec:0.1.2'
 
     api project(":player")
     api project(":quickjs")

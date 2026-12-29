@@ -8,11 +8,8 @@ import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.LOG;
 import androidx.media3.common.C;
 import androidx.media3.common.DolbyVisionOutputPolicy;
-import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
-import androidx.media3.exoplayer.audio.AudioSink;
-import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.common.Format;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.RenderersFactory;
@@ -79,7 +76,7 @@ public class ExoPlayer extends ExoMediaPlayer {
     @Override
     public void initPlayer() {
         com.github.tvbox.osc.security.ExecutionGuard.require("media3");
-        setDecodeModes(Hawk.get(AUDIO_DECODE_KEY, Hawk.get(HawkConfig.EXO_FFMPEG_AUDIO, true)
+        setDecodeModes(Hawk.get(AUDIO_DECODE_KEY, Hawk.get(HawkConfig.EXO_FFMPEG_AUDIO, false)
                         ? MobileDecodeTrackSelector.SOFTWARE : MobileDecodeTrackSelector.AUTO),
                 Hawk.get(VIDEO_DECODE_KEY, MobileDecodeTrackSelector.AUTO));
         super.initPlayer();
@@ -125,30 +122,50 @@ public class ExoPlayer extends ExoMediaPlayer {
     private static DefaultLoadControl buildLoadControl() {
         int mode = Hawk.get(HawkConfig.EXO_BUFFER_MODE, 0);
         DefaultLoadControl.Builder builder = new DefaultLoadControl.Builder();
-        if (mode == 1) {
-            builder.setBufferDurationsMs(15_000, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS, 1_000, 2_000);
-        } else if (mode == 2) {
-            builder.setBufferDurationsMs(60_000, 180_000, 3_000, 6_000)
-                    .setTargetBufferBytes(64 * 1024 * 1024);
+        if (!android.os.Process.is64Bit()) {
+            // 32 位轻量档：与界面层 Ui.playerLoadControl 同口径（core 不能
+            // 依赖 nativeui，字节上限复用父类 lite32BufferCapBytes：堆比例
+            // 减半、下限 12MB）。时长优先必须关，否则最少缓冲时长内字节
+            // 上限不生效、照样往小堆里囤。64 位走下面原分支，一字不降。
+            if (mode == 1) {
+                builder.setBufferDurationsMs(15_000, 60_000, 500, 1_000)
+                        .setTargetBufferBytes(lite32BufferCapBytes(4, 96))
+                        .setPrioritizeTimeOverSizeThresholds(false);
+            } else {
+                builder.setBufferDurationsMs(15_000, 60_000, 700, 1_400)
+                        .setTargetBufferBytes(lite32BufferCapBytes(3, 128))
+                        .setPrioritizeTimeOverSizeThresholds(false);
+            }
+        } else if (smallHeap64()) {
+            // 64 位小堆电视：时长口径不变（最少缓冲保 4K 起播），
+            // 字节上限按堆封（标准堆/3 上限 384MB、快速堆/4 上限
+            // 128MB，192MB 堆约 64/48MB）；时长优先必须关，否则
+            // 字节上限不生效、照样往小堆囤满。32 位走上面轻量档。
+            if (mode == 1) {
+                builder.setBufferDurationsMs(15_000, 120_000, 1_000, 2_000)
+                        .setTargetBufferBytes(heap64BufferCapBytes(4, 128))
+                        .setPrioritizeTimeOverSizeThresholds(false);
+            } else {
+                builder.setBufferDurationsMs(30_000, 300_000, 1_500, 3_000)
+                        .setTargetBufferBytes(heap64BufferCapBytes(3, 384))
+                        .setPrioritizeTimeOverSizeThresholds(false);
+            }
+        } else if (mode == 1) {
+            // 64 位大堆保留原口径：128MB + 时长优先。
+            builder.setBufferDurationsMs(15_000, 120_000, 1_000, 2_000)
+                    .setTargetBufferBytes(128 * 1024 * 1024)
+                    .setPrioritizeTimeOverSizeThresholds(true);
+        } else {
+            // 默认/流畅（64 位大堆）：4K 高码率下旧默认字节上限会把加载掐到几十 KB/s，必须按时长优先+大缓冲
+            builder.setBufferDurationsMs(30_000, 300_000, 1_500, 3_000)
+                    .setTargetBufferBytes(384 * 1024 * 1024)
+                    .setPrioritizeTimeOverSizeThresholds(true);
         }
         return builder.build();
     }
 
     private RenderersFactory buildRenderersFactory(Context context) {
-        DefaultRenderersFactory factory = new DefaultRenderersFactory(context) {
-            @Override
-            protected AudioSink buildAudioSink(
-                    Context context,
-                    boolean enableFloatOutput,
-                    boolean enableAudioOutputPlaybackParameters) {
-                return new DefaultAudioSink.Builder(context)
-                        .setEnableFloatOutput(enableFloatOutput)
-                        .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParameters)
-                        .setAudioProcessors(new AudioProcessor[]{AudioCapture.createProcessor()})
-                        .build();
-            }
-        };
-        return factory
+        return new DefaultRenderersFactory(context)
                 .setEnableDecoderFallback(true)
                 .setDolbyVisionOutputPolicy(dolbyVisionOutputPolicy)
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);

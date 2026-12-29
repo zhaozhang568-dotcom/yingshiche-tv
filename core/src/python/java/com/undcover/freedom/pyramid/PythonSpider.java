@@ -21,6 +21,41 @@ import java.util.Map;
 import java.util.Objects;
 
 public class PythonSpider extends Spider {
+    /**
+     * 全局串行门：共享解释器 + 爬虫实例状态不许并发进。
+     * 等锁封顶，超时快速返回空，不无限排队。proxyLocal 例外：
+     * 爬虫调用中途可能回连本机 proxy，等锁会死锁，短等不到就直进
+     * （GIL 本身串行执行 Python 代码）。
+     */
+    private static final java.util.concurrent.locks.ReentrantLock GATE =
+            new java.util.concurrent.locks.ReentrantLock();
+
+    private String callPy(String method, Object... args) {
+        boolean locked = false;
+        try {
+            locked = GATE.tryLock(65, java.util.concurrent.TimeUnit.SECONDS);
+            if (!locked) {
+                Log.i("PyLoader", "echo-py-gate-timeout " + method);
+                return "{}";
+            }
+            Object[] full = new Object[args.length + 1];
+            full[0] = pySpider;
+            System.arraycopy(args, 0, full, 1, args.length);
+            PyObject po = app.callAttr(method, full);
+            String rsp = po == null ? "{}" : po.toString();
+            if (rsp.length() > 16 * 1024 * 1024) {
+                Log.i("PyLoader", "echo-py-result-too-large " + method);
+                return "{}";
+            }
+            return rsp;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "{}";
+        } finally {
+            if (locked) GATE.unlock();
+        }
+    }
+
     PyObject app;
     PyObject pySpider;
     boolean loadSuccess = false;
@@ -63,7 +98,8 @@ public class PythonSpider extends Spider {
             pySpider = app.callAttr("loadFromDisk", path);
             try {
                 pySpider.put("siteKey", name);
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                Log.i("PyLoader", "echo-py-sitekey-error " + e.getMessage());
             }
 
             List<PyObject> poList = app.callAttr("getDependence", pySpider).asList();
@@ -160,7 +196,20 @@ public class PythonSpider extends Spider {
     }
 
     public Object[] proxyLocal(Map<String,String> params) {
-//        Log.i("PyLoader","echo-proxyLocal:param"+params.toString());
+        boolean locked = false;
+        try {
+            locked = GATE.tryLock(3, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        try {
+            return proxyLocalLocked(params);
+        } finally {
+            if (locked) GATE.unlock();
+        }
+    }
+
+    private Object[] proxyLocalLocked(Map<String,String> params) {
         PyObject proxyResult = app.callAttr("localProxy", pySpider, map2json(params).toString());
         if (proxyResult == null) return null;
         List<PyObject> list = proxyResult.asList();
@@ -213,9 +262,8 @@ public class PythonSpider extends Spider {
     public String homeContent(boolean filter) {
         if (pySpider == null) return "{}";
         PyLog.nw("homeContent" + "-" + name, paramLog(filter));
-        PyObject po = app.callAttr("homeContent", pySpider, filter);
-        String rsp = po.toString();
-        PyLog.nw("homeContent" + "-" + name, rsp);
+        String rsp = callPy("homeContent", filter);
+        PyLog.nw("homeContent" + "-" + name, "len=" + rsp.length());
         return rsp;
     }
 
@@ -226,9 +274,8 @@ public class PythonSpider extends Spider {
      */
     public String homeVideoContent() {
         PyLog.nw("homeVideoContent" + "-" + name, "");
-        PyObject po = app.callAttr("homeVideoContent", pySpider);
-        String rsp = po.toString();
-        PyLog.nw("homeVideoContent" + "-" + name, rsp);
+        String rsp = callPy("homeVideoContent");
+        PyLog.nw("homeVideoContent" + "-" + name, "len=" + rsp.length());
         return rsp;
     }
 
@@ -243,9 +290,8 @@ public class PythonSpider extends Spider {
      */
     public String categoryContent(String tid, String pg, boolean filter, HashMap<String, String> extend) {
         PyLog.nw("categoryContent" + "-" + name, paramLog(tid, pg, filter, map2json(extend).toString()));
-        PyObject po = app.callAttr("categoryContent", pySpider, tid, pg, filter, map2json(extend).toString());
-        String rsp = po.toString();
-        PyLog.nw("categoryContent" + "-" + name, rsp);
+        String rsp = callPy("categoryContent", tid, pg, filter, map2json(extend).toString());
+        PyLog.nw("categoryContent" + "-" + name, "len=" + rsp.length());
         return rsp;
     }
 
@@ -257,9 +303,8 @@ public class PythonSpider extends Spider {
      */
     public String detailContent(List<String> ids) {
         PyLog.nw("detailContent" + "-" + name, paramLog(list2json(ids).toString()));
-        PyObject po = app.callAttr("detailContent", pySpider, list2json(ids).toString());
-        String rsp = po.toString();
-        PyLog.nw("detailContent" + "-" + name, rsp);
+        String rsp = callPy("detailContent", list2json(ids).toString());
+        PyLog.nw("detailContent" + "-" + name, "len=" + rsp.length());
         return rsp;
     }
 
@@ -272,9 +317,8 @@ public class PythonSpider extends Spider {
      */
     public String searchContent(String key, boolean quick) {
         PyLog.nw("searchContent" + "-" + name, paramLog(key, quick));
-        PyObject po = app.callAttr("searchContent", pySpider, key, quick);
-        String rsp = po.toString();
-        PyLog.nw("searchContent" + "-" + name, rsp);
+        String rsp = callPy("searchContent", key, quick);
+        PyLog.nw("searchContent" + "-" + name, "len=" + rsp.length());
         return rsp;
     }
 
@@ -287,9 +331,8 @@ public class PythonSpider extends Spider {
      */
     public String playerContent(String flag, String id, List<String> vipFlags) {
         PyLog.nw("playerContent" + "-" + name, paramLog(flag, id, list2json(vipFlags).toString()));
-        PyObject po = app.callAttr("playerContent", pySpider, flag, id, list2json(vipFlags).toString());
-        String rsp = replaceLocalUrl(po.toString());
-        PyLog.nw("playerContent" + "-" + name, rsp);
+        String rsp = replaceLocalUrl(callPy("playerContent", flag, id, list2json(vipFlags).toString()));
+        PyLog.nw("playerContent" + "-" + name, "len=" + rsp.length());
         return rsp;
     }
 
@@ -299,9 +342,8 @@ public class PythonSpider extends Spider {
      */
     public String liveContent(String url) {
         PyLog.nw("liveContent" + "-" + name, "");
-        PyObject po = app.callAttr("liveContent", pySpider,url);
-        String rsp = po.toString();
-        PyLog.nw("liveContent" + "-" + name, rsp);
+        String rsp = callPy("liveContent", url);
+        PyLog.nw("liveContent" + "-" + name, "len=" + rsp.length());
         return rsp;
     }
 
@@ -326,15 +368,21 @@ public class PythonSpider extends Spider {
 
     @Override
     public void destroy() {
+        boolean locked = false;
         try {
-            if (app != null && pySpider != null) app.callAttr("destroy", pySpider);
-        } catch (Exception ignored) {
+            locked = GATE.tryLock(3, java.util.concurrent.TimeUnit.SECONDS);
+            if (locked && app != null && pySpider != null) app.callAttr("destroy", pySpider);
+            else if (!locked) Log.i("PyLoader", "echo-py-destroy-skipped busy");
+        } catch (Exception e) {
+            Log.i("PyLoader", "echo-py-destroy-error " + e.getMessage());
+        } finally {
+            if (locked) GATE.unlock();
         }
     }
 
     @Override
     public String callExtension(String method, Map<String, Object> args) {
-        return app.callAttr("callExtension", pySpider, method, new JSONObject(args).toString()).toString();
+        return callPy("callExtension", method, new JSONObject(args).toString());
     }
 
     public static byte[] decode(String s) {

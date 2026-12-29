@@ -15,6 +15,8 @@
  */
 package okhttp3.dnsoverhttps;
 
+import com.github.tvbox.osc.util.BoundedBody;
+
 import androidx.annotation.Nullable;
 
 import java.io.ByteArrayOutputStream;
@@ -195,7 +197,8 @@ public class DnsOverHttps implements Dns {
         if (response == null) {
             response = client.newCall(request).execute();
         }
-        return response.body().bytes();
+        return response.body() == null ? new byte[0]
+                : BoundedBody.bytes(response.body(), 64 * 1024); // DNS 响应封顶 64KB
     }
 
     private void executeRequests(final String hostname, List<Call> networkRequests,

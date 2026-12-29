@@ -1,5 +1,7 @@
 package com.github.tvbox.osc.viewmodel;
 
+import com.github.tvbox.osc.util.BoundedBody;
+
 import android.text.TextUtils;
 
 import android.util.Base64;
@@ -28,7 +30,6 @@ import com.github.tvbox.osc.util.FileUtils;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.MD5;
-import com.github.tvbox.osc.util.thunder.Thunder;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -67,6 +68,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.PriorityQueue;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -97,14 +101,6 @@ public class SourceViewModel extends ViewModel {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger playRequestSeq = new AtomicInteger();
     private boolean resolvePushDetails = true;
-    /** Lets a content handler consume a raw detail response before generic parsing. */
-    public interface DetailResponseListener { boolean onDetailResponse(String sourceKey, String body); }
-    private static volatile DetailResponseListener detailResponseListener;
-    public static void setDetailResponseListener(DetailResponseListener listener) { detailResponseListener = listener; }
-    private boolean notifyDetailResponse(String sourceKey, String body) {
-        DetailResponseListener listener = detailResponseListener;
-        return listener != null && listener.onDetailResponse(sourceKey, body);
-    }
 
     /** 移动端在选中 push:// 集时跳转详情，避免混合线路被整体改成推送源。 */
     public void setResolvePushDetails(boolean resolve) {
@@ -174,13 +170,185 @@ public class SourceViewModel extends ViewModel {
         if (videos.size() > limit) out.append(" | ...").append(videos.size() - limit).append(" more");
     }
 
-    public static final ExecutorService spThreadPool = Executors.newSingleThreadExecutor();
-    private static final ExecutorService httpPrepareThreadPool = Executors.newFixedThreadPool(3);
+    // 爬虫按源分队：每源一条队同源串行（爬虫实例有状态不串），不同源并发，
+    // 全局最多 4 个爬虫任务同时跑防电视吃不消；播放优先插队，详情次之，
+    // 列表/推荐靠后。Python 源有全局 currentPyKey + Chaquopy 解释器，
+    // 所有 .py 源共用一条全局队串行；JS 每源独立上下文+单线程执行器，
+    // jar 每源独立实例，可按源并发。搜索走独立池，不进这里。
+    private static final int SPIDER_PRIORITY_PLAY = 0;
+    private static final int SPIDER_PRIORITY_DETAIL = 1;
+    private static final int SPIDER_PRIORITY_LIST = 2;
+    private static final int SPIDER_MAX_CONCURRENT =
+            android.os.Process.is64Bit() ? 4 : 2; // 32 位轻量档爬虫并发减半
+    private static final SpiderDispatcher spiderDispatcher = new SpiderDispatcher();
+
+    private static Future<?> submitSpider(SourceBean bean, int priority, Runnable task) {
+        return spiderDispatcher.submit(bean, priority, task);
+    }
+
+    /** 外部直调爬虫（动作源）也进按源分队，不与同源详情/播放并发串状态。 */
+    public static Future<?> submitSpiderTask(SourceBean bean, Runnable task) {
+        return submitSpider(bean, SPIDER_PRIORITY_DETAIL, task);
+    }
+
+    private static final class SpiderDispatcher {
+        private static final class LaneTask implements Comparable<LaneTask> {
+            final int priority;
+            final long seq;
+            final FutureTask<Void> future;
+            LaneTask(int priority, long seq, Runnable task) {
+                this.priority = priority;
+                this.seq = seq;
+                this.future = new FutureTask<>(task, null);
+            }
+            @Override public int compareTo(LaneTask other) {
+                int byPriority = Integer.compare(priority, other.priority);
+                return byPriority != 0 ? byPriority : Long.compare(seq, other.seq);
+            }
+        }
+        private static final class Lane {
+            final PriorityQueue<LaneTask> queue = new PriorityQueue<>();
+            boolean running;
+        }
+        private final Map<String, Lane> lanes = new HashMap<>();
+        private final AtomicLong seqGen = new AtomicLong();
+        private final ExecutorService workers = Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "spider-lane");
+            t.setDaemon(true);
+            return t;
+        });
+        private int runningCount;
+
+        Future<?> submit(SourceBean bean, int priority, Runnable task) {
+            String laneKey;
+            if (bean == null || TextUtils.isEmpty(bean.getKey())) laneKey = "__misc__";
+            else if (bean.getApi() != null && bean.getApi().contains(".py")) laneKey = "__python__";
+            else laneKey = bean.getKey();
+            LaneTask laneTask = new LaneTask(priority, seqGen.incrementAndGet(), task);
+            synchronized (this) {
+                Lane lane = lanes.computeIfAbsent(laneKey, k -> new Lane());
+                // 队列封顶：单源排队 16、全站排队 128。超了丢最旧的低优先级
+                // 排队任务（快速切分类攒的旧请求），不让队列无限涨。
+                int totalQueued = 0;
+                for (Lane l : lanes.values()) totalQueued += l.queue.size();
+                while (lane.queue.size() >= 16 || totalQueued >= 128) {
+                    LaneTask victim = null;
+                    Lane victimLane = null;
+                    for (Lane l : lanes.values()) {
+                        for (LaneTask queued : l.queue) {
+                            if (queued.future.isCancelled()) continue;
+                            if (victim == null || queued.compareTo(victim) > 0) {
+                                victim = queued;
+                                victimLane = l;
+                            }
+                        }
+                    }
+                    if (victim == null || victim.compareTo(laneTask) < 0) {
+                        laneTask.future.cancel(false);
+                        return laneTask.future;
+                    }
+                    victimLane.queue.remove(victim);
+                    victim.future.cancel(false);
+                    totalQueued--;
+                }
+                lane.queue.offer(laneTask);
+                scheduleLocked();
+            }
+            return laneTask.future;
+        }
+
+        // 全局限并发内挑各空闲队队首中优先级最高者开跑（播放跨源也插队）。
+        private void scheduleLocked() {
+            while (runningCount < SPIDER_MAX_CONCURRENT) {
+                Lane bestLane = null;
+                LaneTask best = null;
+                // 清掉所有已取消的队首，空队从表里删，不攒僵尸 lane
+                lanes.values().removeIf(lane -> {
+                    while (!lane.queue.isEmpty() && lane.queue.peek().future.isCancelled()) {
+                        lane.queue.poll();
+                    }
+                    return !lane.running && lane.queue.isEmpty();
+                });
+                for (Lane lane : lanes.values()) {
+                    if (lane.running) continue;
+                    LaneTask head = lane.queue.peek();
+                    if (head != null && (best == null || head.compareTo(best) < 0)) {
+                        best = head;
+                        bestLane = lane;
+                    }
+                }
+                if (best == null) return;
+                bestLane.queue.poll();
+                bestLane.running = true;
+                runningCount++;
+                final Lane lane = bestLane;
+                final LaneTask toRun = best;
+                workers.execute(() -> {
+                    try {
+                        if (!toRun.future.isCancelled()) toRun.future.run();
+                    } finally {
+                        synchronized (SpiderDispatcher.this) {
+                            lane.running = false;
+                            runningCount--;
+                            scheduleLocked();
+                        }
+                    }
+                });
+            }
+        }
+    }
+    // HTTP 准备（type4 extend 等待）+ 回调解析共用：等待占线程，留 4 条防解析排队。
+    private static final ExecutorService httpPrepareThreadPool = boundedPool(
+            android.os.Process.is64Bit() ? 4 : 2, "http-prepare");
+    // extend 拉取专用缓存池：旧版提交到爬虫单线程池再 future.get，
+    // 既堵主线程最长 20 秒，又排在爬虫任务后面串行等。
+    private static final ExecutorService extendFetchThreadPool = boundedPool(
+            android.os.Process.is64Bit() ? 4 : 2, "extend-fetch");
+
+    /** 有界队列线程池：排队封顶 64，满了提交线程自己跑（背压不丢回调）。 */
+    private static ExecutorService boundedPool(int threads, String name) {
+        return new java.util.concurrent.ThreadPoolExecutor(threads, threads, 0,
+                java.util.concurrent.TimeUnit.MILLISECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(64), r -> {
+                    Thread t = new Thread(r, name);
+                    t.setDaemon(true);
+                    return t;
+                }, new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+    }
     private final Map<String, Future<?>> sortTasks = new ConcurrentHashMap<>();
     private final Map<String, Future<?>> listTasks = new ConcurrentHashMap<>();
+    // 请求身份令牌：每次 getSort/getList 领新令牌，只有持当前令牌的结果
+    // 才许发布。旧请求即使取消不掉（爬虫阻塞/HTTP 已回），回来也被丢弃，
+    // 不串新分类/新站源。cancel 同样作废当前令牌。
+    private final AtomicInteger sortSeq = new AtomicInteger();
+    private final AtomicInteger listSeq = new AtomicInteger();
+    private volatile int currentSortToken = 0;
+    private volatile int currentListToken = 0;
+
+    private int nextSortToken() {
+        int t = sortSeq.incrementAndGet();
+        currentSortToken = t;
+        return t;
+    }
+
+    private int nextListToken() {
+        int t = listSeq.incrementAndGet();
+        currentListToken = t;
+        return t;
+    }
+
+    private boolean isStaleList(MutableLiveData<AbsXml> result, String searchToken) {
+        return result == listResult
+                && !("list:" + currentListToken).equals(searchToken);
+    }
+
+    private void postListNull(int token) {
+        if (token == currentListToken) listResult.postValue(null);
+    }
 
     /** Cancel an in-flight homepage request when the user leaves loading or switches sites. */
     public void cancelSort(String sourceKey) {
+        currentSortToken = sortSeq.incrementAndGet(); // 作废在飞结果
         if (TextUtils.isEmpty(sourceKey)) return;
         OkGo.getInstance().cancelTag(sourceKey + "_sort");
         Future<?> task = sortTasks.remove(sourceKey);
@@ -194,21 +362,36 @@ public class SourceViewModel extends ViewModel {
 
     /** Category changes must not cancel the homepage that is refreshing behind its snapshot. */
     public void cancelList(String sourceKey) {
+        currentListToken = listSeq.incrementAndGet(); // 作废在飞结果
         if (TextUtils.isEmpty(sourceKey)) return;
         OkGo.getInstance().cancelTag(sourceKey + "_list");
+        OkGo.getInstance().cancelTag(sourceKey + "_folder");
         Future<?> task = listTasks.remove(sourceKey);
         if (task != null) task.cancel(true);
     }
 
-    //homeContent缓存，最多存储5个sourceKey的AbsSortXml对象
-    private static final Map<String, AbsSortXml> sortCache = new LinkedHashMap<String, AbsSortXml>(5, 0.75f, true) {
+    //homeContent缓存：键含接口地址+站源定义，切接口同名站源不串缓存；
+    // 切回来命中直接出分类，不再等 homeContent 网络往返。最多留 12 份。
+    // 值 = {AbsSortXml, 写入时刻}；访问全程 synchronized(sortCache)（旧版
+    // LinkedHashMap 无同步，多线程读写可坏结构/死循环），5 分钟 TTL 与
+    // listCache 一致，过期重拉不长期吃旧分类。
+    private static final long SORT_CACHE_TTL_MS = 5 * 60 * 1000L;
+    private static final Map<String, Object[]> sortCache = new LinkedHashMap<String, Object[]>(12, 0.75f, true) {
         @Override
-        protected boolean removeEldestEntry(Entry<String, AbsSortXml> eldest) {
-            return size() > 5;
+        protected boolean removeEldestEntry(Map.Entry<String, Object[]> eldest) {
+            return size() > 12;
         }
     };
 
-    private static void cacheSort(String sourceKey, AbsSortXml sortXml) {
+    private static String sortCacheKey(String sourceKey, SourceBean bean) {
+        String apiUrl = Hawk.get(HawkConfig.API_URL, "");
+        if (bean == null) return apiUrl + "|" + sourceKey;
+        return apiUrl + "|" + sourceKey + "|" + bean.getType() + "|" + bean.getApi()
+                + "|" + bean.getExt() + "|" + bean.getJar();
+    }
+
+    private void cacheSort(String sourceKey, int token, AbsSortXml sortXml) {
+        if (token != currentSortToken) return; // 旧请求不覆盖新缓存
         if (sortXml == null || sortXml.requestFailed || sortXml.recommendFailed) return;
         attachSortSource(sourceKey, sortXml);
         SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
@@ -216,17 +399,67 @@ public class SourceViewModel extends ViewModel {
             return;
         }
         if (!shouldBypassSortCache(sourceKey, sourceBean) && !hasActionSort(sortXml)) {
-            sortCache.put(sourceKey, sortXml);
+            synchronized (sortCache) {
+                sortCache.put(sortCacheKey(sourceKey, sourceBean),
+                        new Object[]{sortXml, System.currentTimeMillis()});
+            }
         }
     }
 
     public static void clearSortCache(String sourceKey) {
-        sortCache.remove(sourceKey);
+        synchronized (sortCache) {
+            sortCache.keySet().removeIf(k -> k.contains("|" + sourceKey + "|")
+                    || k.endsWith("|" + sourceKey));
+        }
+        synchronized (listCache) {
+            listCache.keySet().removeIf(k -> k.contains("|" + sourceKey + "|"));
+        }
     }
 
     public static void clearRuntimeCache() {
-        sortCache.clear();
+        synchronized (sortCache) { sortCache.clear(); }
+        synchronized (listCache) { listCache.clear(); }
         extendCache.clear();
+    }
+
+    // categoryContent 原始响应缓存：切换接口切回来时分类海报直接出，
+    // 不再等 homeContent 之后又一轮 categoryContent 网络往返。
+    // 键含接口地址+站源定义+分类+页码+筛选，5 分钟过期，最多 24 份。
+    private static final long LIST_CACHE_TTL_MS = 5 * 60 * 1000L;
+    private static final Map<String, Object[]> listCache =
+            new LinkedHashMap<String, Object[]>(24, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Object[]> eldest) {
+                    return size() > 24;
+                }
+            };
+
+    private static String listCacheKey(SourceBean bean, MovieSort.SortData sortData, int page) {
+        String apiUrl = Hawk.get(HawkConfig.API_URL, "");
+        String filters = sortData.filterSelect == null ? ""
+                : new JSONObject(sortData.filterSelect).toString();
+        return apiUrl + "|" + bean.getKey() + "|" + bean.getType() + "|" + bean.getApi()
+                + "|" + bean.getExt() + "|" + bean.getJar()
+                + "|" + sortData.id + "|" + page + "|" + filters;
+    }
+
+    private static String cachedList(String key) {
+        synchronized (listCache) {
+            Object[] hit = listCache.get(key);
+            if (hit == null) return null;
+            if (System.currentTimeMillis() - (Long) hit[1] > LIST_CACHE_TTL_MS) {
+                listCache.remove(key);
+                return null;
+            }
+            return (String) hit[0];
+        }
+    }
+
+    private static void cacheList(String key, String raw) {
+        if (key == null || TextUtils.isEmpty(raw)) return;
+        synchronized (listCache) {
+            listCache.put(key, new Object[]{raw, System.currentTimeMillis()});
+        }
     }
 
     private static AbsSortXml attachSortSource(String sourceKey, AbsSortXml sortXml) {
@@ -236,7 +469,8 @@ public class SourceViewModel extends ViewModel {
         return sortXml;
     }
 
-    private void postSortResult(String sourceKey, AbsSortXml sortXml) {
+    private void postSortResult(String sourceKey, int token, AbsSortXml sortXml) {
+        if (token != currentSortToken) return; // 旧站源/旧一轮结果丢弃
         if (sortXml == null) {
             sortXml = new AbsSortXml();
             // Keep the source-bearing result expected by observers, without
@@ -294,34 +528,46 @@ public class SourceViewModel extends ViewModel {
         LOG.trace("sort", sourceKey, null, "开始", "method=homeContent sourceKey=" + sourceKey);
         if (sourceKey == null) {
             LOG.trace("sort", null, null, "结束", "reason=sourceKey-null elapsedMs=" + (System.currentTimeMillis() - startedAt));
-            postSortResult(null, null);
+            postSortResult(null, nextSortToken(), null);
             return;
         }
 
         cancelSort(sourceKey);
+        final int sortToken = nextSortToken();
 
         // 优先检查缓存
         SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
         if (sourceBean == null) {
             LOG.i("echo--getSort-source-null--" + sourceKey);
-            postSortResult(sourceKey, null);
+            postSortResult(sourceKey, sortToken, null);
             trace("sort", null, "结束", "reason=source-null elapsedMs=" + (System.currentTimeMillis() - startedAt));
             return;
         }
         trace("sort", sourceBean, "开始", "type=" + sourceBean.getType() + " api=" + safe(sourceBean.getApi()));
         if(sourceBean.getName().length()<=3 && sourceBean.getName().endsWith("搜")){
-            postSortResult(sourceKey, null);
+            postSortResult(sourceKey, sortToken, null);
             return;
         }
 
         if (!shouldBypassSortCache(sourceKey, sourceBean)) {
-            AbsSortXml cached = sortCache.get(sourceKey);
+            AbsSortXml cached = null;
+            synchronized (sortCache) {
+                String cacheKey = sortCacheKey(sourceKey, sourceBean);
+                Object[] hit = sortCache.get(cacheKey);
+                if (hit != null) {
+                    if (System.currentTimeMillis() - (Long) hit[1] > SORT_CACHE_TTL_MS) {
+                        sortCache.remove(cacheKey);
+                    } else {
+                        cached = (AbsSortXml) hit[0];
+                    }
+                }
+            }
             if (cached != null) {
                 int homeRec = Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC);
                 boolean shouldUseCache = (homeRec != 1) || (cached.videoList != null && !cached.videoList.isEmpty());
                 if (shouldUseCache) {
                     attachSortSource(sourceKey, cached);
-                    postSortResult(sourceKey, cached);
+                    postSortResult(sourceKey, sortToken, cached);
                     trace("sort", sourceBean, "缓存", summarizeSort(cached) + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
                     return;
                 }
@@ -346,6 +592,25 @@ public class SourceViewModel extends ViewModel {
                     String sortJson = null;
                     try {
                         sortJson = future.get(30, TimeUnit.SECONDS);
+                        // 快速返回空多半是 Worker 刚启动/刚重启的竞态
+                        // （分类加载失败真机反馈）：自动重试一次，
+                        // 慢超时不重试，免得干等翻倍。
+                        if ((sortJson == null || sortJson.trim().isEmpty()
+                                || "{}".equals(sortJson.trim()))
+                                && System.currentTimeMillis() - startedAt < 10_000
+                                && !Thread.currentThread().isInterrupted()) {
+                            LOG.i("echo--getSort-retry--" + sourceBean.getKey());
+                            Future<String> retry = executor.submit(new Callable<String>() {
+                                @Override
+                                public String call() throws Exception {
+                                    Spider sp = ApiConfig.get().getCSP(sourceBean);
+                                    return sp.homeContent(true);
+                                }
+                            });
+                            String again = retry.get(30, TimeUnit.SECONDS);
+                            if (again != null && !again.trim().isEmpty()
+                                    && !"{}".equals(again.trim())) sortJson = again;
+                        }
                     } catch (TimeoutException e) {
                         LOG.i("echo--getSort-timeout--" + sourceBean.getKey());
                         e.printStackTrace();
@@ -367,26 +632,26 @@ public class SourceViewModel extends ViewModel {
                                 AbsXml absXml = json(null, sortJson, sourceBean.getKey());
                                 if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
                                     sortXml.videoList = absXml.movie.videoList;
-                                    postSortResult(sourceKey, sortXml);
-                                    cacheSort(sourceKey, sortXml);
+                                    postSortResult(sourceKey, sortToken, sortXml);
+                                    cacheSort(sourceKey, sortToken, sortXml);
                                 } else {
                                     getHomeRecList(sourceBean, null, new HomeRecCallback() {
                                         @Override
                                         public void done(List<Movie.Video> videos) {
                                             sortXml.recommendFailed = videos == null;
                                             sortXml.videoList = videos;
-                                            postSortResult(sourceKey, sortXml);
-                                            cacheSort(sourceKey, sortXml);
+                                            postSortResult(sourceKey, sortToken, sortXml);
+                                            cacheSort(sourceKey, sortToken, sortXml);
                                         }
                                     });
                                 }
                             } else {
-                                postSortResult(sourceKey, sortXml);
-                                cacheSort(sourceKey, sortXml);
+                                postSortResult(sourceKey, sortToken, sortXml);
+                                cacheSort(sourceKey, sortToken, sortXml);
                             }
                         } else {
                             trace("sort", sourceBean, "结束", "result=null elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                            postSortResult(sourceKey, null);
+                            postSortResult(sourceKey, sortToken, null);
                         }
                         try {
                             executor.shutdownNow();
@@ -396,7 +661,7 @@ public class SourceViewModel extends ViewModel {
                     }
                 }
             };
-            Future<?> task = httpPrepareThreadPool.submit(waitResponse);
+            Future<?> task = submitSpider(sourceBean, SPIDER_PRIORITY_LIST, waitResponse);
             sortTasks.put(sourceKey, task);
         } else if (type == 0 || type == 1) {
             OkGo.<String>get(sourceBean.getApi())
@@ -405,7 +670,7 @@ public class SourceViewModel extends ViewModel {
                         @Override
                         public String convertResponse(okhttp3.Response response) throws Throwable {
                             if (response.body() != null) {
-                                return response.body().string();
+                                return BoundedBody.string(response.body());
                             } else {
                                 throw new IllegalStateException("网络请求错误");
                             }
@@ -413,13 +678,19 @@ public class SourceViewModel extends ViewModel {
 
                         @Override
                         public void onSuccess(Response<String> response) {
+                            // OkGo 回调在主线程：大 JSON/XML 解析移后台，结果 postValue 回主线程
+                            final String body = response.body();
+                            httpPrepareThreadPool.execute(() -> onSuccessOffMain(body));
+                        }
+
+                        private void onSuccessOffMain(String body) {
                             AbsSortXml sortXml = null;
                             if (type == 0) {
-                                String xml = response.body();
+                                String xml = body;
                                 trace("sort", sourceBean, "原始返回 homeContent", xml);
                                 sortXml = sortXml(sortResult, xml);
                             } else if (type == 1) {
-                                String json = response.body();
+                                String json = body;
                                 trace("sort", sourceBean, "原始返回 homeContent", json);
                                 sortXml = sortJson(sortResult, json);
                             }
@@ -436,13 +707,13 @@ public class SourceViewModel extends ViewModel {
                                     public void done(List<Movie.Video> videos) {
                                         finalSortXml.recommendFailed = videos == null;
                                         finalSortXml.videoList = videos;
-                                        postSortResult(sourceKey, finalSortXml);
-                                        cacheSort(sourceKey, finalSortXml);
+                                        postSortResult(sourceKey, sortToken, finalSortXml);
+                                        cacheSort(sourceKey, sortToken, finalSortXml);
                                     }
                                 });
                             } else {
-                                postSortResult(sourceKey, sortXml);
-                                cacheSort(sourceKey, sortXml);
+                                postSortResult(sourceKey, sortToken, sortXml);
+                                cacheSort(sourceKey, sortToken, sortXml);
                             }
                         }
 
@@ -450,95 +721,107 @@ public class SourceViewModel extends ViewModel {
                         public void onError(Response<String> response) {
                             super.onError(response);
                             trace("sort", sourceBean, "异常", "http=" + response.code() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                            postSortResult(sourceKey, null);
+                            postSortResult(sourceKey, sortToken, null);
                         }
                     });
         }else if (type == 4) {
-            String extend=sourceBean.getExt();
-            extend=getFixUrl(extend);
-            if(URLEncoder.encode(extend).length()<1000){
-                GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
-                        .tag(sourceBean.getKey() + "_sort")
-                        .params("filter", "true");
-                // 当 extend 不为空且非空字符串时添加参数
-                if (extend != null && !extend.isEmpty()) {
-                    request.params("extend", extend);
-                }
-                request.execute(new AbsCallback<String>() {
-                            @Override
-                            public String convertResponse(okhttp3.Response response) throws Throwable {
-                                if (response.body() != null) {
-                                    return response.body().string();
-                                } else {
-                                    throw new IllegalStateException("网络请求错误");
-                                }
-                            }
-
-                            @Override
-                            public void onSuccess(Response<String> response) {
-                                String sortJson  = response.body();
-                                trace("sort", sourceBean, "原始返回 homeContent", sortJson);
-                                if (sortJson != null) {
-                                    final AbsSortXml sortXml = sortJson(sortResult, sortJson);
-                                    trace("sort", sourceBean, "解析结果", summarizeSort(sortXml) + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                                    attachSortSource(sourceKey, sortXml);
-                                    if (sortXml != null && Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1) {
-                                        AbsXml absXml = json(null, sortJson, sourceBean.getKey());
-                                        if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
-                                            sortXml.videoList = absXml.movie.videoList;
-                                        }
+            // type4 extend 拉取最长等 20 秒：整分支移后台，主线程不堵；
+            // 任务登记 sortTasks，切站源 cancelSort 能取消等待。
+            Future<?> sortTask = httpPrepareThreadPool.submit(() -> {
+                String extend=sourceBean.getExt();
+                extend=getFixUrl(extend);
+                if (Thread.currentThread().isInterrupted()) return;
+                if(URLEncoder.encode(extend).length()<1000){
+                    GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
+                            .tag(sourceBean.getKey() + "_sort")
+                            .params("filter", "true");
+                    // 当 extend 不为空且非空字符串时添加参数
+                    if (extend != null && !extend.isEmpty()) {
+                        request.params("extend", extend);
+                    }
+                    request.execute(new AbsCallback<String>() {
+                                @Override
+                                public String convertResponse(okhttp3.Response response) throws Throwable {
+                                    if (response.body() != null) {
+                                        return BoundedBody.string(response.body());
+                                    } else {
+                                        throw new IllegalStateException("网络请求错误");
                                     }
-                                    // Type 4 has no separate homeVideoContent endpoint here.
-                                    // An empty recommendation list in its home response is valid.
-                                    postSortResult(sourceKey, sortXml);
-                                    cacheSort(sourceKey, sortXml);
-                                } else {
-                                    postSortResult(sourceKey, null);
                                 }
+
+                                @Override
+                                public void onSuccess(Response<String> response) {
+                                    // OkGo 回调在主线程：大 JSON/XML 解析移后台，结果 postValue 回主线程
+                                    final String body = response.body();
+                                    httpPrepareThreadPool.execute(() -> onSuccessOffMain(body));
+                                }
+
+                                private void onSuccessOffMain(String body) {
+                                    String sortJson  = body;
+                                    trace("sort", sourceBean, "原始返回 homeContent", sortJson);
+                                    if (sortJson != null) {
+                                        final AbsSortXml sortXml = sortJson(sortResult, sortJson);
+                                        trace("sort", sourceBean, "解析结果", summarizeSort(sortXml) + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
+                                        attachSortSource(sourceKey, sortXml);
+                                        if (sortXml != null && Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1) {
+                                            AbsXml absXml = json(null, sortJson, sourceBean.getKey());
+                                            if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
+                                                sortXml.videoList = absXml.movie.videoList;
+                                            }
+                                        }
+                                        // Type 4 has no separate homeVideoContent endpoint here.
+                                        // An empty recommendation list in its home response is valid.
+                                        postSortResult(sourceKey, sortToken, sortXml);
+                                        cacheSort(sourceKey, sortToken, sortXml);
+                                    } else {
+                                        postSortResult(sourceKey, sortToken, null);
+                                    }
+                                }
+
+                                @Override
+                                public void onError(Response<String> response) {
+                                    super.onError(response);
+                                    trace("sort", sourceBean, "异常", "http=" + response.code() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
+                                    postSortResult(sourceKey, sortToken, null);
+                                }
+                            });
+                }else {
+                    try {
+                        Map<String, String> params = new HashMap<>();
+                        params.put("filter","true");
+                        if (extend != null && !extend.isEmpty()) {
+                            params.put("extend",extend);
+                        }
+                        RemoteTVBox.post(sourceBean.getApi(), params, new okhttp3.Callback() {
+                            @Override
+                            public void onFailure(@NonNull Call call, IOException e) {
+                                postSortResult(sourceKey, sortToken, null);
                             }
 
                             @Override
-                            public void onError(Response<String> response) {
-                                super.onError(response);
-                                trace("sort", sourceBean, "异常", "http=" + response.code() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                                postSortResult(sourceKey, null);
+                            public void onResponse(@NonNull Call call, @NonNull okhttp3.Response response) throws IOException {
+                                assert response.body() != null;
+                                String sortJson = BoundedBody.string(response.body());
+                                final AbsSortXml sortXml = sortJson(sortResult, sortJson);
+                                attachSortSource(sourceKey, sortXml);
+                                if (sortXml != null && Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1) {
+                                    AbsXml absXml = json(null, sortJson, sourceBean.getKey());
+                                    if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
+                                        sortXml.videoList = absXml.movie.videoList;
+                                    }
+                                }
+                                postSortResult(sourceKey, sortToken, sortXml);
+                                cacheSort(sourceKey, sortToken, sortXml);
                             }
                         });
-            }else {
-                try {
-                    Map<String, String> params = new HashMap<>();
-                    params.put("filter","true");
-                    if (extend != null && !extend.isEmpty()) {
-                        params.put("extend",extend);
+                    } catch (Exception ignored) {
+                        postSortResult(sourceKey, sortToken, null);
                     }
-                    RemoteTVBox.post(sourceBean.getApi(), params, new okhttp3.Callback() {
-                        @Override
-                        public void onFailure(@NonNull Call call, IOException e) {
-                            postSortResult(sourceKey, null);
-                        }
-
-                        @Override
-                        public void onResponse(@NonNull Call call, @NonNull okhttp3.Response response) throws IOException {
-                            assert response.body() != null;
-                            String sortJson = response.body().string();
-                            final AbsSortXml sortXml = sortJson(sortResult, sortJson);
-                            attachSortSource(sourceKey, sortXml);
-                            if (sortXml != null && Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1) {
-                                AbsXml absXml = json(null, sortJson, sourceBean.getKey());
-                                if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
-                                    sortXml.videoList = absXml.movie.videoList;
-                                }
-                            }
-                            postSortResult(sourceKey, sortXml);
-                            cacheSort(sourceKey, sortXml);
-                        }
-                    });
-                } catch (Exception ignored) {
-                    postSortResult(sourceKey, null);
                 }
-            }
+            });
+            sortTasks.put(sourceKey, sortTask);
         } else {
-            postSortResult(sourceKey, null);
+            postSortResult(sourceKey, sortToken, null);
         }
     }
     // categoryContent
@@ -546,17 +829,36 @@ public class SourceViewModel extends ViewModel {
         final long startedAt = System.currentTimeMillis();
         if (sortData == null) {
             LOG.i("echo-getList-sortData-null");
-            listResult.postValue(null);
+            postListNull(nextListToken());
             return;
         }
         SourceBean homeSourceBean = ApiConfig.get().getHomeSourceBean();
         if (homeSourceBean != null) {
             cancelList(homeSourceBean.getKey());
         }
+        final int listToken = nextListToken();
+        final String listTag = "list:" + listToken;
+        if (homeSourceBean == null) { postListNull(listToken); return; }
         trace("list", homeSourceBean, "开始", "method=categoryContent id=" + safe(sortData.id) + " page=" + page + " filters=" + sortData.filterSelect);
         int type = homeSourceBean.getType();
+        final String listKey = listCacheKey(homeSourceBean, sortData, page);
+        String cachedRaw = cachedList(listKey);
+        if (cachedRaw != null) {
+            // 切回已用接口：分类海报直接用缓存响应解析，不等网络往返；
+            // 解析移后台（大列表 JSON 不堵主线程），旧令牌结果由 isStaleList 丢弃。
+            httpPrepareThreadPool.execute(() -> {
+                if (type == 0 && !usesSpider(homeSourceBean)) {
+                    xml(listResult, cachedRaw, homeSourceBean.getKey(), listTag);
+                } else {
+                    json(listResult, cachedRaw, homeSourceBean.getKey(), listTag);
+                }
+                trace("list", homeSourceBean, "缓存", "elapsedMs="
+                        + (System.currentTimeMillis() - startedAt));
+            });
+            return;
+        }
         if (usesSpider(homeSourceBean)) {
-            Future<?> task = spThreadPool.submit(new Runnable() {
+            Future<?> task = submitSpider(homeSourceBean, SPIDER_PRIORITY_LIST, new Runnable() {
                 @Override
                 public void run() {
                     ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -587,10 +889,11 @@ public class SourceViewModel extends ViewModel {
                             // The homepage request was canceled; do not publish a stale empty result.
                         } else if (json != null) {
                             trace("list", homeSourceBean, "原始返回 categoryContent", json);
-                            json(listResult, json,homeSourceBean.getKey());
+                            cacheList(listKey, json);
+                            json(listResult, json, homeSourceBean.getKey(), listTag);
                             trace("list", homeSourceBean, "解析完成", "elapsedMs=" + (System.currentTimeMillis() - startedAt));
                         } else {
-                            listResult.postValue(null);
+                            postListNull(listToken);
                         }
                     }
                 }
@@ -609,7 +912,7 @@ public class SourceViewModel extends ViewModel {
                         @Override
                         public String convertResponse(okhttp3.Response response) throws Throwable {
                             if (response.body() != null) {
-                                return response.body().string();
+                                return BoundedBody.string(response.body());
                             } else {
                                 throw new IllegalStateException("网络请求错误");
                             }
@@ -617,14 +920,22 @@ public class SourceViewModel extends ViewModel {
 
                         @Override
                         public void onSuccess(Response<String> response) {
+                            // OkGo 回调在主线程：大 JSON/XML 解析移后台，结果 postValue 回主线程
+                            final String body = response.body();
+                            httpPrepareThreadPool.execute(() -> onSuccessOffMain(body));
+                        }
+
+                        private void onSuccessOffMain(String body) {
                             if (type == 0) {
-                                String xml = response.body();
+                                String xml = body;
                                 trace("list", homeSourceBean, "原始返回 categoryContent", xml);
-                                xml(listResult, xml, homeSourceBean.getKey());
+                                cacheList(listKey, xml);
+                                xml(listResult, xml, homeSourceBean.getKey(), listTag);
                             } else {
-                                String json = response.body();
+                                String json = body;
                                 trace("list", homeSourceBean, "原始返回 categoryContent", json);
-                                json(listResult, json, homeSourceBean.getKey());
+                                cacheList(listKey, json);
+                                json(listResult, json, homeSourceBean.getKey(), listTag);
                             }
                             trace("list", homeSourceBean, "解析完成", "elapsedMs=" + (System.currentTimeMillis() - startedAt));
                         }
@@ -633,68 +944,79 @@ public class SourceViewModel extends ViewModel {
                         public void onError(Response<String> response) {
                             super.onError(response);
                             trace("list", homeSourceBean, "异常", "http=" + response.code() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                            listResult.postValue(null);
+                            postListNull(listToken);
                         }
                     });
         }else if (type == 4) {
-            String ext= "";
-            String extend=homeSourceBean.getExt();
-            extend=getFixUrl(extend);
-            if (sortData.filterSelect != null && sortData.filterSelect.size() > 0) {
-                try {
-                    String selectExt = new JSONObject(sortData.filterSelect).toString();
-                    ext = Base64.encodeToString(selectExt.getBytes("UTF-8"), Base64.DEFAULT |  Base64.NO_WRAP);
-                } catch (UnsupportedEncodingException e) {
-                    e.printStackTrace();
+            Future<?> listTask = httpPrepareThreadPool.submit(() -> {
+                String ext= "";
+                String extend=homeSourceBean.getExt();
+                extend=getFixUrl(extend);
+                if (Thread.currentThread().isInterrupted()) return;
+                if (sortData.filterSelect != null && sortData.filterSelect.size() > 0) {
+                    try {
+                        String selectExt = new JSONObject(sortData.filterSelect).toString();
+                        ext = Base64.encodeToString(selectExt.getBytes("UTF-8"), Base64.DEFAULT |  Base64.NO_WRAP);
+                    } catch (UnsupportedEncodingException e) {
+                        e.printStackTrace();
+                    }
+                }else {
+                    ext = Base64.encodeToString("{}".getBytes(), Base64.DEFAULT |  Base64.NO_WRAP);
                 }
-            }else {
-                ext = Base64.encodeToString("{}".getBytes(), Base64.DEFAULT |  Base64.NO_WRAP);
-            }
 
-            GetRequest<String> request = OkGo.<String>get(homeSourceBean.getApi())
-                    .tag(homeSourceBean.getKey() + "_list")
-                    .params("ac", "detail")
-                    .params("filter", "true")
-                    .params("t", sortData.id)
-                    .params("pg", page)
-                    .params("ext", ext);
-            // 当 extend 不为空且非空字符串时添加参数
-            if (extend != null && !extend.isEmpty()) {
-                request.params("extend", extend);
-            }
-            request.execute(new AbsCallback<String>() {
-                        @Override
-                        public String convertResponse(okhttp3.Response response) throws Throwable {
-                            try {
-                                if (response.body() != null) {
-                                    return response.body().string();
-                                } else {
-                                    throw new IllegalStateException("网络请求错误，response body 为 null");
+                GetRequest<String> request = OkGo.<String>get(homeSourceBean.getApi())
+                        .tag(homeSourceBean.getKey() + "_list")
+                        .params("ac", "detail")
+                        .params("filter", "true")
+                        .params("t", sortData.id)
+                        .params("pg", page)
+                        .params("ext", ext);
+                // 当 extend 不为空且非空字符串时添加参数
+                if (extend != null && !extend.isEmpty()) {
+                    request.params("extend", extend);
+                }
+                request.execute(new AbsCallback<String>() {
+                            @Override
+                            public String convertResponse(okhttp3.Response response) throws Throwable {
+                                try {
+                                    if (response.body() != null) {
+                                        return BoundedBody.string(response.body());
+                                    } else {
+                                        throw new IllegalStateException("网络请求错误，response body 为 null");
+                                    }
+                                } catch (Exception e) {
+                                    LOG.i("echo-list: convertResponse error"+ e.getMessage());
+                                    throw e;  // 重新抛出异常
                                 }
-                            } catch (Exception e) {
-                                LOG.i("echo-list: convertResponse error"+ e.getMessage());
-                                throw e;  // 重新抛出异常
                             }
-                        }
 
-                        @Override
-                        public void onSuccess(Response<String> response) {
-                            String json = response.body();
-                            trace("list", homeSourceBean, "原始返回 categoryContent", json);
-                            json(listResult, json, homeSourceBean.getKey());
-                            trace("list", homeSourceBean, "解析完成", "elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                        }
+                            @Override
+                            public void onSuccess(Response<String> response) {
+                                // OkGo 回调在主线程：大 JSON/XML 解析移后台，结果 postValue 回主线程
+                                final String body = response.body();
+                                httpPrepareThreadPool.execute(() -> onSuccessOffMain(body));
+                            }
 
-                        @Override
-                        public void onError(Response<String> response) {
-                            super.onError(response);
-                            trace("list", homeSourceBean, "异常", "http=" + response.code() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                            listResult.postValue(null);
-                        }
-                    });
+                            private void onSuccessOffMain(String body) {
+                                String json = body;
+                                trace("list", homeSourceBean, "原始返回 categoryContent", json);
+                                cacheList(listKey, json);
+                                json(listResult, json, homeSourceBean.getKey(), listTag);
+                                trace("list", homeSourceBean, "解析完成", "elapsedMs=" + (System.currentTimeMillis() - startedAt));
+                            }
 
+                            @Override
+                            public void onError(Response<String> response) {
+                                super.onError(response);
+                                trace("list", homeSourceBean, "异常", "http=" + response.code() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
+                                postListNull(listToken);
+                            }
+                        });
+
+            });
+            listTasks.put(homeSourceBean.getKey(), listTask);
         } else {
-            listResult.postValue(null);
+            postListNull(listToken);
         }
     }
 
@@ -708,15 +1030,18 @@ public class SourceViewModel extends ViewModel {
         final long startedAt = System.currentTimeMillis();
         final SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
         if (sourceBean == null || TextUtils.isEmpty(id)) {
-            listResult.postValue(null);
+            postListNull(nextListToken());
             return;
         }
+        cancelList(sourceKey); // 同 VM 新请求顶掉旧分类/旧页
+        final int listToken = nextListToken();
+        final String listTag = "list:" + listToken;
         final int pg = Math.max(page, 1);
         final HashMap<String, String> extendParams = filters == null ? new HashMap<>() : new HashMap<>(filters);
         final int type = sourceBean.getType();
         trace("list", sourceBean, "开始", "method=categoryContent id=" + id + " page=" + pg + " filters=" + extendParams);
         if (usesSpider(sourceBean)) {
-            spThreadPool.execute(new Runnable() {
+            submitSpider(sourceBean, SPIDER_PRIORITY_LIST, new Runnable() {
                 @Override
                 public void run() {
                     ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -736,10 +1061,10 @@ public class SourceViewModel extends ViewModel {
                         executor.shutdown();
                         if (json != null) {
                             trace("list", sourceBean, "原始返回 categoryContent", json);
-                            json(listResult, json, sourceBean.getKey());
+                            json(listResult, json, sourceBean.getKey(), listTag);
                             trace("list", sourceBean, "解析完成", "elapsedMs=" + (System.currentTimeMillis() - startedAt));
                         } else {
-                            listResult.postValue(null);
+                            postListNull(listToken);
                         }
                     }
                 }
@@ -757,15 +1082,21 @@ public class SourceViewModel extends ViewModel {
             request.execute(new AbsCallback<String>() {
                 @Override
                 public String convertResponse(okhttp3.Response response) throws Throwable {
-                    if (response.body() != null) return response.body().string();
+                    if (response.body() != null) return BoundedBody.string(response.body());
                     throw new IllegalStateException("网络请求错误");
                 }
 
                 @Override
                 public void onSuccess(Response<String> response) {
-                    trace("list", sourceBean, "原始返回 categoryContent", response.body());
-                    if (type == 0) xml(listResult, response.body(), sourceBean.getKey());
-                    else json(listResult, response.body(), sourceBean.getKey());
+                    // OkGo 回调在主线程：大 JSON/XML 解析移后台，结果 postValue 回主线程
+                    final String body = response.body();
+                    httpPrepareThreadPool.execute(() -> onSuccessOffMain(body));
+                }
+
+                private void onSuccessOffMain(String body) {
+                    trace("list", sourceBean, "原始返回 categoryContent", body);
+                    if (type == 0) xml(listResult, body, sourceBean.getKey(), listTag);
+                    else json(listResult, body, sourceBean.getKey(), listTag);
                     trace("list", sourceBean, "解析完成", "elapsedMs=" + (System.currentTimeMillis() - startedAt));
                 }
 
@@ -773,50 +1104,60 @@ public class SourceViewModel extends ViewModel {
                 public void onError(Response<String> response) {
                     super.onError(response);
                     trace("list", sourceBean, "异常", "http=" + response.code() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                    listResult.postValue(null);
+                    postListNull(listToken);
                 }
             });
         } else if (type == 4) {
-            String extend = getFixUrl(sourceBean.getExt());
-            String ext;
-            try {
-                ext = Base64.encodeToString(
-                        new JSONObject(extendParams).toString().getBytes("UTF-8"),
-                        Base64.DEFAULT | Base64.NO_WRAP);
-            } catch (UnsupportedEncodingException e) {
-                ext = Base64.encodeToString("{}".getBytes(), Base64.DEFAULT | Base64.NO_WRAP);
-            }
-            GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
-                    .tag(sourceBean.getKey() + "_folder")
-                    .params("ac", "detail")
-                    .params("filter", "true")
-                    .params("t", id)
-                    .params("pg", pg)
-                    .params("ext", ext);
-            if (!TextUtils.isEmpty(extend)) request.params("extend", extend);
-            request.execute(new AbsCallback<String>() {
-                @Override
-                public String convertResponse(okhttp3.Response response) throws Throwable {
-                    if (response.body() != null) return response.body().string();
-                    throw new IllegalStateException("网络请求错误");
+            Future<?> folderTask = httpPrepareThreadPool.submit(() -> {
+                String extend = getFixUrl(sourceBean.getExt());
+                if (Thread.currentThread().isInterrupted()) return;
+                String ext;
+                try {
+                    ext = Base64.encodeToString(
+                            new JSONObject(extendParams).toString().getBytes("UTF-8"),
+                            Base64.DEFAULT | Base64.NO_WRAP);
+                } catch (UnsupportedEncodingException e) {
+                    ext = Base64.encodeToString("{}".getBytes(), Base64.DEFAULT | Base64.NO_WRAP);
                 }
+                GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
+                        .tag(sourceBean.getKey() + "_folder")
+                        .params("ac", "detail")
+                        .params("filter", "true")
+                        .params("t", id)
+                        .params("pg", pg)
+                        .params("ext", ext);
+                if (!TextUtils.isEmpty(extend)) request.params("extend", extend);
+                request.execute(new AbsCallback<String>() {
+                    @Override
+                    public String convertResponse(okhttp3.Response response) throws Throwable {
+                        if (response.body() != null) return BoundedBody.string(response.body());
+                        throw new IllegalStateException("网络请求错误");
+                    }
 
-                @Override
-                public void onSuccess(Response<String> response) {
-                    trace("list", sourceBean, "原始返回 categoryContent", response.body());
-                    json(listResult, response.body(), sourceBean.getKey());
-                    trace("list", sourceBean, "解析完成", "elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                }
+                    @Override
+                    public void onSuccess(Response<String> response) {
+                        // OkGo 回调在主线程：大 JSON/XML 解析移后台，结果 postValue 回主线程
+                        final String body = response.body();
+                        httpPrepareThreadPool.execute(() -> onSuccessOffMain(body));
+                    }
 
-                @Override
-                public void onError(Response<String> response) {
-                    super.onError(response);
-                    trace("list", sourceBean, "异常", "http=" + response.code() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                    listResult.postValue(null);
-                }
+                    private void onSuccessOffMain(String body) {
+                        trace("list", sourceBean, "原始返回 categoryContent", body);
+                        json(listResult, body, sourceBean.getKey(), listTag);
+                        trace("list", sourceBean, "解析完成", "elapsedMs=" + (System.currentTimeMillis() - startedAt));
+                    }
+
+                    @Override
+                    public void onError(Response<String> response) {
+                        super.onError(response);
+                        trace("list", sourceBean, "异常", "http=" + response.code() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
+                        postListNull(listToken);
+                    }
+                });
             });
+            listTasks.put(sourceBean.getKey(), folderTask);
         } else {
-            listResult.postValue(null);
+            postListNull(listToken);
         }
     }
 
@@ -868,7 +1209,7 @@ public class SourceViewModel extends ViewModel {
                     }
                 }
             };
-            spThreadPool.execute(waitResponse);
+            submitSpider(sourceBean, SPIDER_PRIORITY_LIST, waitResponse);
         } else if (type == 0 || type == 1) {
             OkGo.<String>get(sourceBean.getApi())
                     .tag("detail")
@@ -879,7 +1220,7 @@ public class SourceViewModel extends ViewModel {
                         @Override
                         public String convertResponse(okhttp3.Response response) throws Throwable {
                             if (response.body() != null) {
-                                return response.body().string();
+                                return BoundedBody.string(response.body());
                             } else {
                                 throw new IllegalStateException("网络请求错误");
                             }
@@ -887,13 +1228,19 @@ public class SourceViewModel extends ViewModel {
 
                         @Override
                         public void onSuccess(Response<String> response) {
+                            // OkGo 回调在主线程：大 JSON/XML 解析移后台，结果 postValue 回主线程
+                            final String body = response.body();
+                            httpPrepareThreadPool.execute(() -> onSuccessOffMain(body));
+                        }
+
+                        private void onSuccessOffMain(String body) {
                             AbsXml absXml;
                             if (sourceBean.getType() == 0) {
-                                String xml = response.body();
+                                String xml = body;
                                 trace("home-rec", sourceBean, "原始返回 homeVideoContent", xml);
                                 absXml = xml(null, xml, sourceBean.getKey());
                             } else {
-                                String json = response.body();
+                                String json = body;
                                 trace("home-rec", sourceBean, "原始返回 homeVideoContent", json);
                                 absXml = json(null, json, sourceBean.getKey());
                             }
@@ -943,7 +1290,6 @@ public class SourceViewModel extends ViewModel {
             sourceKey = PUSH_FALLBACK;
         }
         String id = urlid;
-        final String capturedSourceKey = sourceKey;
 
         SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
         if (sourceBean == null || TextUtils.isEmpty(id)) {
@@ -960,7 +1306,7 @@ public class SourceViewModel extends ViewModel {
         trace("detail", sourceBean, "开始", "type=" + sourceBean.getType() + " id=" + safe(id));
         int type = sourceBean.getType();
         if (usesSpider(sourceBean)) {
-            spThreadPool.execute(new Runnable() {
+            submitSpider(sourceBean, SPIDER_PRIORITY_DETAIL, new Runnable() {
                 @Override
                 public void run() {
                     ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -972,11 +1318,9 @@ public class SourceViewModel extends ViewModel {
                             ids.add(id);
                             try {
                                 trace("detail", sourceBean, "请求 detailContent", "ids=" + id);
-                                String response = sp.detailContent(ids);
-                                if (notifyDetailResponse(capturedSourceKey, response)) return "";
-                                return response;
-                            } catch (Throwable e) {
-                                LOG.i("echo--getDetail--error: " + e.getClass().getSimpleName() + ":" + e.getMessage());
+                                return sp.detailContent(ids);
+                            } catch (Exception e) {
+                                LOG.i("echo--getDetail--error: " + e.getMessage());
                                 return "";
                             }
                         }
@@ -1000,49 +1344,57 @@ public class SourceViewModel extends ViewModel {
                 }
             });
         } else if (type == 0 || type == 1|| type == 4) {
-            String extend=sourceBean.getExt();
-            extend=fallback ? getFixUrl(extend, 6) : getFixUrl(extend);
+            httpPrepareThreadPool.execute(() -> {
+                String extend=sourceBean.getExt();
+                extend=fallback ? getFixUrl(extend, 6) : getFixUrl(extend);
 
-            GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
-                    .tag("detail")
-                    .params("ac", type == 0 ? "videolist" : "detail")
-                    .params("ids", id);
-            // 当 extend 不为空且非空字符串时添加参数
-            if (extend != null && !extend.isEmpty()) {
-                request.params("extend", extend);
-            }
-            request.execute(new AbsCallback<String>() {
+                GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
+                        .tag("detail")
+                        .params("ac", type == 0 ? "videolist" : "detail")
+                        .params("ids", id);
+                // 当 extend 不为空且非空字符串时添加参数
+                if (extend != null && !extend.isEmpty()) {
+                    request.params("extend", extend);
+                }
+                request.execute(new AbsCallback<String>() {
 
-                        @Override
-                        public String convertResponse(okhttp3.Response response) throws Throwable {
-                            if (response.body() != null) {
-                                return response.body().string();
-                            } else {
-                                throw new IllegalStateException("网络请求错误");
+                            @Override
+                            public String convertResponse(okhttp3.Response response) throws Throwable {
+                                if (response.body() != null) {
+                                    return BoundedBody.string(response.body());
+                                } else {
+                                    throw new IllegalStateException("网络请求错误");
+                                }
                             }
-                        }
 
-                        @Override
-                        public void onSuccess(Response<String> response) {
-                            if (type == 0) {
-                                String xml = response.body();
-                                trace("detail", sourceBean, "原始返回 detailContent", xml);
-                                postDetailResponse(xml, sourceBean, id, true);
-                            } else {
-                                String json = response.body();
-                                trace("detail", sourceBean, "原始返回 detailContent", json);
-                                postDetailResponse(json, sourceBean, id, false);
+                            @Override
+                            public void onSuccess(Response<String> response) {
+                                // OkGo 回调在主线程：大 JSON/XML 解析移后台，结果 postValue 回主线程
+                                final String body = response.body();
+                                httpPrepareThreadPool.execute(() -> onSuccessOffMain(body));
                             }
-                            trace("detail", sourceBean, "解析完成", "elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                        }
 
-                        @Override
-                        public void onError(Response<String> response) {
-                            super.onError(response);
-                            trace("detail", sourceBean, "异常", "http=" + response.code() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                            postDetailResponse("", sourceBean, id, false);
-                        }
-                    });
+                            private void onSuccessOffMain(String body) {
+                                if (type == 0) {
+                                    String xml = body;
+                                    trace("detail", sourceBean, "原始返回 detailContent", xml);
+                                    postDetailResponse(xml, sourceBean, id, true);
+                                } else {
+                                    String json = body;
+                                    trace("detail", sourceBean, "原始返回 detailContent", json);
+                                    postDetailResponse(json, sourceBean, id, false);
+                                }
+                                trace("detail", sourceBean, "解析完成", "elapsedMs=" + (System.currentTimeMillis() - startedAt));
+                            }
+
+                            @Override
+                            public void onError(Response<String> response) {
+                                super.onError(response);
+                                trace("detail", sourceBean, "异常", "http=" + response.code() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
+                                postDetailResponse("", sourceBean, id, false);
+                            }
+                        });
+            });
         } else {
             AbsXml data = new AbsXml();
             data.sourceKey = sourceKey;
@@ -1072,7 +1424,7 @@ public class SourceViewModel extends ViewModel {
             data.movie.videoList.get(0).id = id;
         }
         AbsXml resolved = data;
-        spThreadPool.execute(() -> checkThunder(resolvePushDetails ? checkPush(resolved) : resolved, 0));
+        submitSpider(source, SPIDER_PRIORITY_DETAIL, () -> postDetailClean(resolvePushDetails ? checkPush(resolved) : resolved, 0));
     }
 
     private String decodePushUrl(String value) throws Exception {
@@ -1120,18 +1472,35 @@ public class SourceViewModel extends ViewModel {
             return;
         }
         if (usesSpider(sourceBean)) {
-            spThreadPool.execute(new Runnable() {
+            submitSpider(sourceBean, SPIDER_PRIORITY_DETAIL, new Runnable() {
                 @Override
                 public void run() {
+                    ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+                        Thread thread = new Thread(r, "spider-action");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
                     try {
-                        Spider sp = ApiConfig.get().getCSP(sourceBean);
-                        String json = sp.action(action);
+                        // action 也加超时：卡死不占同源 lane 到天荒地老
+                        Future<String> future = executor.submit(() -> {
+                            Spider sp = ApiConfig.get().getCSP(sourceBean);
+                            return sp.action(action);
+                        });
+                        String json;
+                        try {
+                            json = future.get(30, TimeUnit.SECONDS);
+                        } catch (Throwable th) {
+                            future.cancel(true);
+                            throw th;
+                        }
                         trace("action", sourceBean, "原始返回 action", json);
                         actionResult.postValue(TextUtils.isEmpty(json) ? null : new JSONObject(json));
                     } catch (Throwable th) {
                         trace("action", sourceBean, "异常", th.getClass().getSimpleName() + ":" + safe(th.getMessage()));
                         th.printStackTrace();
                         actionResult.postValue(null);
+                    } finally {
+                        executor.shutdownNow();
                     }
                 }
             });
@@ -1185,7 +1554,7 @@ public class SourceViewModel extends ViewModel {
                         @Override
                         public String convertResponse(okhttp3.Response response) throws Throwable {
                             if (response.body() != null) {
-                                return response.body().string();
+                                return BoundedBody.string(response.body());
                             } else {
                                 throw new IllegalStateException("网络请求错误");
                             }
@@ -1193,12 +1562,18 @@ public class SourceViewModel extends ViewModel {
 
                         @Override
                         public void onSuccess(Response<String> response) {
+                            // OkGo 回调在主线程：大 JSON/XML 解析移后台，结果 postValue 回主线程
+                            final String body = response.body();
+                            httpPrepareThreadPool.execute(() -> onSuccessOffMain(body));
+                        }
+
+                        private void onSuccessOffMain(String body) {
                             if (type == 0) {
-                                String xml = response.body();
+                                String xml = body;
                                 trace("search", sourceBean, "原始返回 searchContent", xml);
                                 xml(result, xml, sourceBean.getKey(), searchToken);
                             } else {
-                                String json = response.body();
+                                String json = body;
                                 trace("search", sourceBean, "原始返回 searchContent", json);
                                 json(result, json, sourceBean.getKey(), searchToken);
                             }
@@ -1232,7 +1607,7 @@ public class SourceViewModel extends ViewModel {
                     @Override
                     public String convertResponse(okhttp3.Response response) throws Throwable {
                         if (response.body() != null) {
-                            return response.body().string();
+                            return BoundedBody.string(response.body());
                         } else {
                             LOG.i("echo-t4 search-网络请求错误");
                             throw new IllegalStateException("网络请求错误");
@@ -1241,7 +1616,13 @@ public class SourceViewModel extends ViewModel {
 
                     @Override
                     public void onSuccess(Response<String> response) {
-                            String json = response.body();
+                        // OkGo 回调在主线程：大 JSON/XML 解析移后台，结果 postValue 回主线程
+                        final String body = response.body();
+                        httpPrepareThreadPool.execute(() -> onSuccessOffMain(body));
+                    }
+
+                    private void onSuccessOffMain(String body) {
+                            String json = body;
                             trace("search", sourceBean, "原始返回 searchContent", json);
                             json(result, json, sourceBean.getKey(), searchToken);
                             trace("search", sourceBean, "解析完成", "elapsedMs=" + (System.currentTimeMillis() - startedAt));
@@ -1294,7 +1675,7 @@ public class SourceViewModel extends ViewModel {
                         @Override
                         public String convertResponse(okhttp3.Response response) throws Throwable {
                             if (response.body() != null) {
-                                return response.body().string();
+                                return BoundedBody.string(response.body());
                             } else {
                                 throw new IllegalStateException("网络请求错误");
                             }
@@ -1302,12 +1683,18 @@ public class SourceViewModel extends ViewModel {
 
                         @Override
                         public void onSuccess(Response<String> response) {
+                            // OkGo 回调在主线程：大 JSON/XML 解析移后台，结果 postValue 回主线程
+                            final String body = response.body();
+                            httpPrepareThreadPool.execute(() -> onSuccessOffMain(body));
+                        }
+
+                        private void onSuccessOffMain(String body) {
                             if (type == 0) {
-                                String xml = response.body();
+                                String xml = body;
                                 trace("quick-search", sourceBean, "原始返回 searchContent", xml);
                                 xml(quickSearchResult, xml, sourceBean.getKey(), searchToken);
                             } else {
-                                String json = response.body();
+                                String json = body;
                                 trace("quick-search", sourceBean, "原始返回 searchContent", json);
                                 json(quickSearchResult, json, sourceBean.getKey(), searchToken);
                             }
@@ -1342,7 +1729,7 @@ public class SourceViewModel extends ViewModel {
                     @Override
                     public String convertResponse(okhttp3.Response response) throws Throwable {
                         if (response.body() != null) {
-                            return response.body().string();
+                            return BoundedBody.string(response.body());
                         } else {
                             throw new IllegalStateException("网络请求错误");
                         }
@@ -1350,7 +1737,13 @@ public class SourceViewModel extends ViewModel {
 
                     @Override
                     public void onSuccess(Response<String> response) {
-                        String json = response.body();
+                        // OkGo 回调在主线程：大 JSON/XML 解析移后台，结果 postValue 回主线程
+                        final String body = response.body();
+                        httpPrepareThreadPool.execute(() -> onSuccessOffMain(body));
+                    }
+
+                    private void onSuccessOffMain(String body) {
+                        String json = body;
                         trace("quick-search", sourceBean, "原始返回 searchContent", json);
                         json(quickSearchResult, json, sourceBean.getKey(), searchToken);
                         trace("quick-search", sourceBean, "解析完成", "elapsedMs=" + (System.currentTimeMillis() - startedAt));
@@ -1403,7 +1796,7 @@ public class SourceViewModel extends ViewModel {
                 ? createDirectPlayResult(url, pushUrl, progressKey, subtitleKey, playFlag) : null;
         int type = sourceBean.getType();
         if (usesSpider(sourceBean)) {
-            spThreadPool.execute(new Runnable() {
+            submitSpider(sourceBean, SPIDER_PRIORITY_PLAY, new Runnable() {
                 @Override
                 public void run() {
                     ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -1415,7 +1808,7 @@ public class SourceViewModel extends ViewModel {
                             try {
                                 trace("play", sourceBean, "请求 playerContent", "flag=" + playFlag + " url=" + requestUrl);
                                 return sp.playerContent(playFlag, requestUrl, ApiConfig.get().getVipParseFlags());
-                            } catch (Throwable e) {
+                            } catch (Exception e) {
                                 LOG.i("echo--getPlay--error: " + e.getMessage());
                                 return "";
                             }
@@ -1481,54 +1874,62 @@ public class SourceViewModel extends ViewModel {
                 postPlayResult(requestSeq, pushFallbackResult);
             }
         } else if (type == 4) {
-            String extend=sourceBean.getExt();
-            extend=getFixUrl(extend);
+            httpPrepareThreadPool.execute(() -> {
+                String extend=sourceBean.getExt();
+                extend=getFixUrl(extend);
 
-            GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
-                    .tag("play")
-                    .params("play", requestUrl)
-                    .params("flag" ,playFlag);
-            // 当 extend 不为空且非空字符串时添加参数
-            if (extend != null && !extend.isEmpty()) {
-                request.params("extend", extend);
-            }
-            request.execute(new AbsCallback<String>() {
-                    @Override
-                    public String convertResponse(okhttp3.Response response) throws Throwable {
-                        if (response.body() != null) {
-                            return response.body().string();
-                        } else {
-                            throw new IllegalStateException("网络请求错误");
+                GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
+                        .tag("play")
+                        .params("play", requestUrl)
+                        .params("flag" ,playFlag);
+                // 当 extend 不为空且非空字符串时添加参数
+                if (extend != null && !extend.isEmpty()) {
+                    request.params("extend", extend);
+                }
+                request.execute(new AbsCallback<String>() {
+                        @Override
+                        public String convertResponse(okhttp3.Response response) throws Throwable {
+                            if (response.body() != null) {
+                                return BoundedBody.string(response.body());
+                            } else {
+                                throw new IllegalStateException("网络请求错误");
+                            }
                         }
-                    }
 
-                    @Override
-                    public void onSuccess(Response<String> response) {
-                        String json = response.body();
-                        trace("play", sourceBean, "原始返回 playerContent", json);
-                        try {
-                            JSONObject result = normalizePlayerResult(new JSONObject(json));
-                            result.put("key", url);
-                            mergePushHeaders(result, pushUrl);
-                            result.put("proKey", progressKey);
-                            result.put("subtKey", subtitleKey);
-                            if (!result.has("flag"))
-                                result.put("flag", playFlag);
-                            postPlayResult(requestSeq, result);
-                            trace("play", sourceBean, "解析结果", result.toString() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                        } catch (Throwable th) {
-                            th.printStackTrace();
+                        @Override
+                        public void onSuccess(Response<String> response) {
+                            // OkGo 回调在主线程：大 JSON/XML 解析移后台，结果 postValue 回主线程
+                            final String body = response.body();
+                            httpPrepareThreadPool.execute(() -> onSuccessOffMain(body));
+                        }
+
+                        private void onSuccessOffMain(String body) {
+                            String json = body;
+                            trace("play", sourceBean, "原始返回 playerContent", json);
+                            try {
+                                JSONObject result = normalizePlayerResult(new JSONObject(json));
+                                result.put("key", url);
+                                mergePushHeaders(result, pushUrl);
+                                result.put("proKey", progressKey);
+                                result.put("subtKey", subtitleKey);
+                                if (!result.has("flag"))
+                                    result.put("flag", playFlag);
+                                postPlayResult(requestSeq, result);
+                                trace("play", sourceBean, "解析结果", result.toString() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
+                            } catch (Throwable th) {
+                                th.printStackTrace();
+                                postPlayResult(requestSeq, pushFallbackResult);
+                            }
+                        }
+
+                        @Override
+                        public void onError(Response<String> response) {
+                            super.onError(response);
+                            trace("play", sourceBean, "异常", "http=" + response.code() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
                             postPlayResult(requestSeq, pushFallbackResult);
                         }
-                    }
-
-                    @Override
-                    public void onError(Response<String> response) {
-                        super.onError(response);
-                        trace("play", sourceBean, "异常", "http=" + response.code() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
-                        postPlayResult(requestSeq, pushFallbackResult);
-                    }
-                });
+                    });
+            });
         }else {
             postPlayResult(requestSeq, pushFallbackResult);
         }
@@ -1608,9 +2009,9 @@ public class SourceViewModel extends ViewModel {
         return result;
     }
 
-    /** Node 的 type 是服务端爬虫类型，所有 /spider/ 源都通过 NodeSpider 的 POST 协议调用。 */
+    /** type 3 是爬虫源，走 Spider 协议调用。 */
     private static boolean usesSpider(SourceBean sourceBean) {
-        return sourceBean != null && (sourceBean.getType() == 3 || ApiConfig.isNodeJsSource(sourceBean));
+        return sourceBean != null && sourceBean.getType() == 3;
     }
 
     private boolean isPushFallback(String sourceKey, SourceBean sourceBean) {
@@ -1795,7 +2196,7 @@ public class SourceViewModel extends ViewModel {
             LOG.i("echo-getFixUrl Cache");
             return extendCache.get(key);
         }
-        Future<String> future = spThreadPool.submit(new Callable<String>() {
+        Future<String> future = extendFetchThreadPool.submit(new Callable<String>() {
             @Override
             public String call() {
                 String result = extend;
@@ -1804,13 +2205,15 @@ public class SourceViewModel extends ViewModel {
                     path = path.replaceAll("localhost/", "/");
                     result = FileUtils.readFileToString(path, "UTF-8");
                     result = tryMinifyJson(result);
+                    if (extendCache.size() > 256) extendCache.clear();
                     extendCache.putIfAbsent(key, result);
                 } else if (extend.startsWith("http")) {
                     result = OkHttp.string(extend, null);
                     if (!result.isEmpty()) {
                         result = tryMinifyJson(result);
                         if(result.length()>2500)result = extend;
-                        extendCache.putIfAbsent(key, result);
+                        if (extendCache.size() > 256) extendCache.clear();
+                    extendCache.putIfAbsent(key, result);
                     }
                 }
                 return result;
@@ -1821,6 +2224,11 @@ public class SourceViewModel extends ViewModel {
             return future.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (TimeoutException te) {
             te.printStackTrace();
+            future.cancel(true);
+            return extend;
+        } catch (InterruptedException ie) {
+            // 切站源取消等待：恢复中断标志，调用方据此放弃发旧请求
+            Thread.currentThread().interrupt();
             future.cancel(true);
             return extend;
         } catch (Exception e) {
@@ -2020,7 +2428,7 @@ public class SourceViewModel extends ViewModel {
                     .params("ids", url);
             if (!TextUtils.isEmpty(source.getExt())) request.params("extend", getFixUrlDirect(source.getExt()));
             try (okhttp3.Response response = request.execute()) {
-                String body = response.body() == null ? "" : response.body().string();
+                String body = response.body() == null ? "" : BoundedBody.string(response.body());
                 data = source.getType() == 0 ? xml(null, body, source.getKey()) : json(null, body, source.getKey());
             }
         }
@@ -2030,69 +2438,18 @@ public class SourceViewModel extends ViewModel {
         if (!hasPlayableDetail(data) && containsHttpPushUrl(url)) return createPushDetail(url, PUSH_FALLBACK);
         return data;
     }
-    public void checkThunder(AbsXml data, int index) {
-        boolean thunderParse = false;
-        if (data.movie != null && data.movie.videoList != null && data.movie.videoList.size() == 1) {
-            Movie.Video video = data.movie.videoList.get(0);
-            if (video != null && video.urlBean != null && video.urlBean.infoList != null) {
-                boolean hasThunder=false;
-                thunderLoop:
-                for (int idx=0;idx<video.urlBean.infoList.size();idx++) {
-                    Movie.Video.UrlBean.UrlInfo urlInfo = video.urlBean.infoList.get(idx);
-                    for (Movie.Video.UrlBean.UrlInfo.InfoBean infoBean : urlInfo.beanList) {
-                        if(Thunder.isSupportUrl(infoBean.url)){
-                            hasThunder=true;
-                            break thunderLoop;
-                        }
-                    }
-                }
-                if (hasThunder) {
-                    thunderParse = true;
-                    Thunder.parse(App.getInstance(), video.urlBean, new Thunder.ThunderCallback() {
-                        @Override
-                        public void status(int code, String info) {
-                            if (code >= 0) {
-                                LOG.i(info);
-                            } else {
-                                video.urlBean.infoList.get(0).beanList.get(0).name = info;
-                                detailResult.postValue(data);
-                            }
-                        }
-
-                        @Override
-                        public void list(Map<Integer, String> urlMap) {
-                            for (int key : urlMap.keySet()) {
-                                String playList=urlMap.get(key);
-                                video.urlBean.infoList.get(key).urls = playList;
-                                String[] str = playList.split("#");
-                                List<Movie.Video.UrlBean.UrlInfo.InfoBean> infoBeanList = new ArrayList<>();
-                                for (String s : str) {
-                                    if (s.contains("$")) {
-                                        String[] ss = s.split("\\$", 2);
-
-                                        if (ss.length > 0) {
-                                            if (ss.length >= 2) {
-                                                infoBeanList.add(new Movie.Video.UrlBean.UrlInfo.InfoBean(ss[0], ss[1]));
-                                            } else {
-                                                infoBeanList.add(new Movie.Video.UrlBean.UrlInfo.InfoBean((infoBeanList.size() + 1) + "", ss[0]));
-                                            }
-                                        }
-                                    }
-                                }
-                                video.urlBean.infoList.get(key).beanList = infoBeanList;
-                            }
-                            detailResult.postValue(data);
-                        }
-
-                        @Override
-                        public void play(String url) {
-
-                        }
-                    });
+    public void postDetailClean(AbsXml data, int index) {
+        // 详情回帖前摘工具伪线路（摸鱼弹幕搜索），
+        // XML/push 合并哪条路进来都不许上屏（Koh 全局删）。
+        if (data != null && data.movie != null && data.movie.videoList != null) {
+            for (Movie.Video v : data.movie.videoList) {
+                if (v != null && v.urlBean != null && v.urlBean.infoList != null) {
+                    v.urlBean.infoList.removeIf(l -> l != null
+                            && Movie.Video.UrlBean.UrlInfo.isToolFlag(l.flag));
                 }
             }
         }
-        if (!thunderParse && index==0) {
+        if (index == 0) {
             detailResult.postValue(data);
         }
     }
@@ -2124,8 +2481,8 @@ public class SourceViewModel extends ViewModel {
             } else if (result != null) {
                 if (result == detailResult) {
                 	data = checkPush(data);
-                    checkThunder(data,0);
-                }else {
+                    postDetailClean(data,0);
+                }else if (!isStaleList(result, searchToken)) {
                     postSearchResult(result, data);
                 }
             }
@@ -2139,7 +2496,7 @@ public class SourceViewModel extends ViewModel {
                     AbsXml data = new AbsXml();
                     data.sourceKey = sourceKey;
                     result.postValue(data);
-                } else {
+                } else if (!isStaleList(result, searchToken)) {
                     result.postValue(null);
                 }
             }
@@ -2153,27 +2510,9 @@ public class SourceViewModel extends ViewModel {
 
     private AbsXml json(MutableLiveData<AbsXml> result, String json, String sourceKey, String searchToken) {
         try {
-            // 测试数据
-//            json = "{\n" +
-//                    "\t\"list\": [{\n" +
-//                    "\t\t\"vod_id\": \"137133\",\n" +
-//                    "\t\t\"vod_name\": \"磁力测试\",\n" +
-//                    "\t\t\"vod_pic\": \"https:/img9.doubanio.com/view/photo/s_ratio_poster/public/p2656327176.webp\",\n" +
-//                    "\t\t\"type_name\": \"剧情 / 爱情 / 古装\",\n" +
-//                    "\t\t\"vod_year\": \"2022\",\n" +
-//                    "\t\t\"vod_area\": \"中国大陆\",\n" +
-//                    "\t\t\"vod_remarks\": \"40集全\",\n" +
-//                    "\t\t\"vod_actor\": \"刘亦菲\",\n" +
-//                    "\t\t\"vod_director\": \"杨阳\",\n" +
-//                    "\t\t\"vod_content\": \"　　在钱塘开茶铺的赵盼儿（刘亦菲 饰）惊闻未婚夫、新科探花欧阳旭（徐海乔 饰）要另娶当朝高官之女，不甘命运的她誓要上京讨个公道。在途中她遇到了出自权门但生性正直的皇城司指挥顾千帆（陈晓 饰），并卷入江南一场大案，两人不打不相识从而结缘。赵盼儿凭借智慧解救了被骗婚而惨遭虐待的“江南第一琵琶高手”宋引章（林允 饰）与被苛刻家人逼得离家出走的豪爽厨娘孙三娘（柳岩 饰），三位姐妹从此结伴同行，终抵汴京，见识世间繁华。为了不被另攀高枝的欧阳旭从东京赶走，赵盼儿与宋引章、孙三娘一起历经艰辛，将小小茶坊一步步发展为汴京最大的酒楼，揭露了负心人的真面目，收获了各自的真挚感情和人生感悟，也为无数平凡女子推开了一扇平等救赎之门。\",\n" +
-//                    "\t\t\"vod_play_from\": \"磁力测试\",\n" +
-//                    "\t\t\"vod_play_url\": \"0$magnet:?xt=urn:btih:e398ca38fb9d64897ed19b4d16efeea11af4d03b\"\n" +
-//                    "\t}]\n" +
-//                    "}";
             AbsJson absJson = gson.fromJson(json, new TypeToken<AbsJson>() {
             }.getType());
             AbsXml data = absJson.toAbsXml();
-            if (result == detailFallbackSearchResult && absJson.list == null) data.searchFailed = true;
             absXml(data, sourceKey, searchToken);
             trace("parse", ApiConfig.get().getSource(sourceKey), "JSON解析结果", summarizeXml(data));
             if (searchResult == result) {
@@ -2184,8 +2523,8 @@ public class SourceViewModel extends ViewModel {
             } else if (result != null) {
                 if (result == detailResult) {
                 	data = checkPush(data);
-                    checkThunder(data,0);
-                }else {
+                    postDetailClean(data,0);
+                }else if (!isStaleList(result, searchToken)) {
                     postSearchResult(result, data);
                 }
             }
@@ -2199,7 +2538,7 @@ public class SourceViewModel extends ViewModel {
                     AbsXml data = new AbsXml();
                     data.sourceKey = sourceKey;
                     result.postValue(data);
-                } else {
+                } else if (!isStaleList(result, searchToken)) {
                     result.postValue(null);
                 }
             }
@@ -2227,6 +2566,7 @@ public class SourceViewModel extends ViewModel {
                 if (!TextUtils.isEmpty(result)) {
                     result = tryMinifyJson(result);
                     if (result.length() > 2500) result = extend;
+                    if (extendCache.size() > 256) extendCache.clear();
                     extendCache.putIfAbsent(key, result);
                 }
             }
@@ -2243,7 +2583,6 @@ public class SourceViewModel extends ViewModel {
 
     private void postEmptySearchResult(MutableLiveData<AbsXml> result, String sourceKey, String searchToken) {
         AbsXml data = new AbsXml();
-        data.searchFailed = true;
         data.sourceKey = sourceKey;
         data.searchToken = searchToken;
         if (searchResult == result) {
