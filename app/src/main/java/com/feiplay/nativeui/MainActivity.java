@@ -188,8 +188,13 @@ public class MainActivity extends TvActivity {
             try { updateClock(); } catch (Throwable ignored) {}
             if (!resumed) return;
             long now = System.currentTimeMillis();
-            // 对齐到下一分钟整点再刷，不每秒跑、不整页重绘。
-            main.postDelayed(this, 60000 - (now % 60000) + 50);
+            // 天气还没取到时 5 秒一刷，取到立刻显示，不等下一分钟；
+            // 有天气后对齐到下一分钟整点再刷，不每秒跑、不整页重绘。
+            if (YscWeather.text().isEmpty()) {
+                main.postDelayed(this, 5000);
+            } else {
+                main.postDelayed(this, 60000 - (now % 60000) + 50);
+            }
         }
     };
     private Button folderBackBtn;
@@ -659,9 +664,11 @@ public class MainActivity extends TvActivity {
         clockTime.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         clockTime.setIncludeFontPadding(false);
         clockTime.setFocusable(false);
+        clockTime.setSingleLine(true);
         clockDate = Ui.text(this, "", 13, Ui.MUTED);
         clockDate.setIncludeFontPadding(false);
         clockDate.setFocusable(false);
+        clockDate.setSingleLine(true);
         LinearLayout.LayoutParams dateLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dateLp.leftMargin = Ui.dp(this, 8);
@@ -671,6 +678,7 @@ public class MainActivity extends TvActivity {
         clock.addView(clockDate, dateLp);
         LinearLayout.LayoutParams clockLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 36));
+        clockLp.leftMargin = Ui.dp(this, 12);
         clockLp.gravity = Gravity.CENTER_VERTICAL;
         header.addView(clock, clockLp);
         updateClock();
