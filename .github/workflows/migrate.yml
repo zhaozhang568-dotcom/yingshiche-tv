@@ -12,6 +12,7 @@ jobs:
           git clone --filter=blob:none https://github.com/zhaozhang568-dotcom/Koreplay.git /tmp/src
           cd /tmp/src && git checkout 92c8efe9c9865a55a8e8f20c78fdf0bc092de4cb
           rsync -a --exclude .git --exclude 'app-mobile/src/main/jniLibs/x86_64' /tmp/src/ "$GITHUB_WORKSPACE"/
+          cd "$GITHUB_WORKSPACE"
           rm -f .github/workflows/migrate.yml
           git config user.name "yingshiche-tv"
           git config user.email "actions@github.com"
