@@ -163,8 +163,12 @@ public class MpvPlayer extends AbstractPlayer implements MPVLib.EventObserver, M
         mMpv.setOptionString("gpu-context", "android");
         // 硬解链降级：直出失败自动换 copy 模式，再不行 mpv 内部回退软解，
         // 避免 4K HEVC 硬解初始化失败直接 END_FILE_ERROR 黑屏
-        // copy优先：直出Surface seek flush后间歇黑屏有声(3840直链)，copy经vo重绘更稳
-        mMpv.setOptionString("hwdec", "mediacodec-copy,mediacodec");
+        // TV优先直出Surface零拷贝：mediacodec-copy每帧回读再经GPU重绘，
+        // 电视弱GPU带不动会冻帧只剩声音；直出失败才降copy，再不行软解。
+        // seek后黑屏有声已有PLAYBACK_RESTART重绑Surface兜底。
+        mMpv.setOptionString("hwdec", "mediacodec,mediacodec-copy");
+        // 弱GPU电视盒子：关高级GPU特性只做基本缩放合成，防vo卡死冻帧
+        mMpv.setOptionString("gpu-dumb-mode", "yes");
         mMpv.setOptionString("hwdec-codecs", "all");
         mMpv.setOptionString("scale", "bilinear");
         mMpv.setOptionString("cscale", "bilinear");
@@ -174,7 +178,7 @@ public class MpvPlayer extends AbstractPlayer implements MPVLib.EventObserver, M
         mMpv.setOptionString("sigmoid-upscaling", "no");
         mMpv.setOptionString("deband", "no");
         mMpv.setOptionString("video-sync", "audio");
-        mMpv.setOptionString("framedrop", "vo");
+        mMpv.setOptionString("framedrop", "decoder+vo");
         mMpv.setOptionString("idle", "yes");
         mMpv.setOptionString("keep-open", "no");
         mMpv.setOptionString("cache", "yes");
