@@ -417,6 +417,13 @@ public class MainActivity extends TvActivity {
             reloadConfig(true);
             maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
         }
+        // 登录检测：回前台统一检测（启动、欢迎信同意后、退出登录回首页），
+        // 未登录直接弹登录框，不许绕过进首页使用。
+        if (disclaimerAccepted() && !YscLogin.isLoggedIn()
+                && !loginGateLaunched) {
+            showLoginGate();
+            return;
+        }
         if (disclaimerPanel != null
                 && disclaimerPanel.getVisibility() == View.VISIBLE) {
             // 欢迎信焦点陷阱：回前台也只落同意钮，不落下层海报/导航
