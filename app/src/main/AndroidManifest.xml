@@ -80,6 +80,11 @@
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity
+            android:name=".YscLoginActivity"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
             android:name=".YscSponsorsActivity"
             android:exported="false"
             android:screenOrientation="landscape"
