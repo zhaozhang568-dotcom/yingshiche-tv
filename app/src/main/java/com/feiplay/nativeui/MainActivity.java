@@ -609,7 +609,7 @@ public class MainActivity extends TvActivity {
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
         nav.setGravity(Gravity.CENTER_VERTICAL);
-        String[] names = {"首页", "直播", "短剧", "搜索", "收藏", "历史", "听书", "推荐", "设置"};
+        String[] names = {"首页", "直播", "短剧", "搜索", "收藏", "历史", "推荐", "设置"};
         for (String name : names) {
             Button b = Ui.capsule(this, name);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -917,9 +917,6 @@ public class MainActivity extends TvActivity {
                 break;
             case "历史":
                 startActivity(new Intent(this, LibraryActivity.class).putExtra("mode", "history"));
-                break;
-            case "听书":
-                startActivity(new Intent(this, YscAudioActivity.class));
                 break;
             case "推荐":
                 startActivity(new Intent(this, RecommendActivity.class));
@@ -2000,7 +1997,7 @@ public class MainActivity extends TvActivity {
         panel.addView(lead, llp);
         String[][] clauses = {
                 {"自己人", "欢迎第一次打开影视车。能在这里遇见你，说明咱们都是自己人。看完点「同意并继续」，就不会再弹出来打扰你了。"},
-                {"电视版", "影视车是基于 Koreplay 二次开发的原生媒体播放器，电视版把观影做得简单板正：影视、短剧、直播、听书都在顶栏，搜索有键盘、热搜和语音，详情左播右简介、底下选集，遥控方向键一路走得通。"},
+                {"电视版", "影视车是基于 Koreplay 二次开发的原生媒体播放器，电视版把观影做得简单板正：影视、短剧、直播都在顶栏，搜索有键盘、热搜和语音，详情左播右简介、底下选集，遥控方向键一路走得通。"},
                 {"先登录", "第一次用先登录：填账号、密码和 imei（5 位数字），影视车接口会自动生成并设为当前使用；也可以点「扫码登录」，用手机影视车扫一扫同步账号密码，再在电视上填 imei。"},
                 {"上手提示", "接口、站源、弹幕地址都填你自己的，填好之后播放页会自动匹配。播放卡顿先换线路、换站源或换播放内核，多数问题这样就能解决；设置里每一项都写了说明，慢慢逛，不着急。"},
                 {"提醒一句", "本应用不提供影视内容或影视源，只是一个播放器壳子。请合法使用内容，谨慎添加第三方接口与扩展，不要把自己的账号、密码、Key 随便发给别人，保护好账号和隐私。"},
