@@ -8360,6 +8360,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：首次打开改为影视车欢迎信",
                 "修复：未登录时显示登录框，扫码登录自动填写账号密码",
                 "更新：更新日志只记录更新、修复和版本提升",
+                "更新：赞助荣誉墙换回原来的样式",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
