@@ -581,12 +581,18 @@ public class ShortDramaActivity extends TvActivity {
         }
         List<String> labels = new ArrayList<>();
         int selected = -1;
-        final List<SourceBean> filtered = new ArrayList<>(list);
+        // 换源只列已归类的短剧源（自动归类 + 设置里手动归类），
+        // 不再把接口全部站源都放进来选；默认仍是当前短剧源。
+        final List<SourceBean> filtered = new ArrayList<>();
+        for (SourceBean b : list) {
+            if (b == null || TextUtils.isEmpty(b.getKey())
+                    || TextUtils.isEmpty(b.getName())) continue;
+            if (isShortDramaSource(b)) filtered.add(b);
+        }
         list = filtered;
-        list.removeIf(b -> b == null || TextUtils.isEmpty(b.getKey())
-                || TextUtils.isEmpty(b.getName()));
         if (list.isEmpty()) {
-            Toast.makeText(this, "接口里没有可用站源", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "还没有归类的短剧源，去设置「短剧源归类」里加入",
+                    Toast.LENGTH_SHORT).show();
             return;
         }
         for (int i = 0; i < list.size(); i++) {
@@ -735,8 +741,10 @@ public class ShortDramaActivity extends TvActivity {
         catch (Throwable ignored) {}
         if (!selected.isEmpty()) {
             for (SourceBean bean : list) {
+                // 旧版换源选过的未归类源不再默认沿用，只认已归类的短剧源
                 if (bean != null && selected.equals(bean.getKey())
-                        && !TextUtils.isEmpty(bean.getName())) { found = bean; break; }
+                        && !TextUtils.isEmpty(bean.getName())
+                        && isShortDramaSource(bean)) { found = bean; break; }
             }
         }
         for (SourceBean bean : list) {
