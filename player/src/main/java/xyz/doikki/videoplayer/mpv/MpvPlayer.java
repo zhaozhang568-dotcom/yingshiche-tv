@@ -488,7 +488,7 @@ public class MpvPlayer extends AbstractPlayer implements MPVLib.EventObserver, M
 
     public void mpvSetPropertyLong(String name, long value) {
         if (mMpv == null || name == null) return;
-        try { mMpv.setPropertyLong(name, value); } catch (Throwable ignored) {}
+        try { mMpv.setPropertyString(name, String.valueOf(value)); } catch (Throwable ignored) {}
     }
 
     /**
