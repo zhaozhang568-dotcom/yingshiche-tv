@@ -1440,6 +1440,7 @@ public class DetailActivity extends TvActivity {
     private void openQuickSearch() {
         android.content.Intent it = new android.content.Intent(this, SearchActivity.class);
         it.putExtra("keyword", vodName == null ? "" : vodName);
+        it.putExtra("allSources", true);
         startActivity(it);
     }
 
@@ -6389,6 +6390,14 @@ public class DetailActivity extends TvActivity {
             if (destroyed || isFinishing()) return;
             if (data == null || data.movie == null || data.movie.videoList == null
                     || data.movie.videoList.isEmpty()) {
+                // 豆瓣荐片条目详情为空是常态：直接全站搜索片名，不停在空详情
+                if ((getIntent().getBooleanExtra("doubanRecommend", false)
+                        || Ui.isDoubanRecommend(sourceKey, ""))
+                        && vodName != null && !vodName.trim().isEmpty()) {
+                    openQuickSearch();
+                    finish();
+                    return;
+                }
                 descTv.setText("详情加载失败，返回换个站源试试。");
                 tmdbFailReason = "源详情没加载出来，没法校验匹配";
                 if (playingLineTv != null) playingLineTv.setText("加载失败");
