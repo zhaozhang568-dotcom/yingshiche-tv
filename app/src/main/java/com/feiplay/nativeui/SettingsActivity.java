@@ -8366,8 +8366,22 @@ public class SettingsActivity extends TvActivity {
                 () -> startActivity(new android.content.Intent(this, YscQrActivity.class)
                         .putExtra("mode", "danmaku_logvar"))));
         rows.add(new Row("账号登录", YscLogin.isLoggedIn()
-                ? "已登录：" + YscLogin.savedUser() + " ›" : "未登录，填账号密码 imei ›",
-                () -> startActivity(new android.content.Intent(this, YscLoginActivity.class))));
+                ? "已登录：" + YscLogin.savedUser() + "，点击退出登录 ›"
+                : "未登录，填账号密码 imei ›",
+                () -> {
+                    if (YscLogin.isLoggedIn()) {
+                        confirm("退出登录？账号、密码、imei 与影视车接口将清除，"
+                                        + "回首页自动检测并重新登录。",
+                                "退出登录", () -> {
+                                    YscLogin.logout();
+                                    rebuildPaneFromForm("扫码同步/推送");
+                                    setStatus("已退出登录，回首页将重新检测登录。");
+                                });
+                    } else {
+                        startActivity(new android.content.Intent(
+                                this, YscLoginActivity.class));
+                    }
+                }));
         rows.add(new Row("登录同步", "账号密码扫码同步，imei 自己填 ›",
                 () -> startActivity(new android.content.Intent(this, YscQrActivity.class)
                         .putExtra("mode", "login"))));
@@ -8398,6 +8412,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：本地脚本目录改到 Yingshiche 文件夹",
                 "更新：去掉 TMDB 页重复的扫码推送，扫码统一走扫码同步页",
                 "修复：Trakt 连接不上，扫码同步后正确显示已连接并双向同步",
+                "更新：账号登录新增退出登录，退出后回首页自动检测并重新登录",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
