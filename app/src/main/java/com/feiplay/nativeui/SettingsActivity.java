@@ -8503,6 +8503,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：豆瓣荐片详情搜索播放改全站搜索，全部站源一起搜",
                 "更新：首页连按两次返回才退出软件，第一次提示再按一次退出",
                 "修复：盘搜开关点不动，点击后正确切换并刷新状态",
+                "更新：进入主页验证接口时提示正在验证，验证成功有提示",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
