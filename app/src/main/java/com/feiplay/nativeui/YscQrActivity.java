@@ -177,8 +177,23 @@ public class YscQrActivity extends TvActivity {
                 putIf(json, "traktApiProxy", "trakt_api_proxy", "Trakt API 中转", out);
                 JSONObject trakt = json.optJSONObject("trakt");
                 if (trakt != null) {
-                    Hawk.put("trakt_tokens", trakt.toString());
-                    out.add("Trakt 登录令牌");
+                    // 手机端载荷是 {tokens:{access,refresh,expiresAt}, user:{...}}，
+                    // 必须拆开落盘；整包存进 trakt_tokens 会让状态判定读不到 access。
+                    JSONObject tokens = trakt.optJSONObject("tokens");
+                    if (tokens == null) tokens = trakt; // 兼容旧版扁平格式
+                    String access = tokens.optString("access").trim();
+                    String refresh = tokens.optString("refresh").trim();
+                    if (!access.isEmpty() && !"null".equals(access)
+                            && !refresh.isEmpty() && !"null".equals(refresh)) {
+                        Hawk.put("trakt_tokens", new JSONObject()
+                                .put("access", access).put("refresh", refresh)
+                                .put("expiresAt", tokens.optLong("expiresAt")).toString());
+                        JSONObject user = trakt.optJSONObject("user");
+                        if (user != null && !user.optString("username").trim().isEmpty()) {
+                            Hawk.put("trakt_user", user.toString());
+                        }
+                        out.add("Trakt 登录令牌");
+                    }
                 }
             } else if ("login".equals(mode)) {
                 String user = json.optString("loginUser").trim();
