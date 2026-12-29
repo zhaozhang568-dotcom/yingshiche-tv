@@ -5219,6 +5219,9 @@ public class SettingsActivity extends TvActivity {
         rows.add(new Row("LUT 调色", YscLut.label() + " ›", () ->
                 showChoice("LUT 调色（MPV 内核）", YscLut.STYLE_NAMES, curLutIdx, pick -> {
                     Hawk.put("ysc_lut_style", YscLut.STYLE_KEYS[pick]);
+                    // LUT 行没挂 choices 就地更新、强度行还随开关增减：
+                    // 标 stale 强制重建面板，否则复用缓存仍显示旧值（如选了调色还显示关闭）
+                    stalePanes.add("播放设置");
                     backToRightList();
                     setStatus("LUT 调色：" + YscLut.STYLE_NAMES[pick] + "，MPV 播放时生效");
                 })));
@@ -5233,6 +5236,7 @@ public class SettingsActivity extends TvActivity {
             rows.add(new Row("LUT 强度", lutLevelNames[lutLevelIdx] + " ›", () ->
                     showChoice("LUT 强度", lutLevelNames, curLutLevelIdx, pick -> {
                         Hawk.put("ysc_lut_intensity", lutLevels[pick]);
+                        stalePanes.add("播放设置");
                         backToRightList();
                         setStatus("LUT 强度：" + lutLevelNames[pick]);
                     })));
@@ -8488,6 +8492,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：启动视频压缩，安装包更小",
                 "更新：MPV 内核新增 LUT 调色，电影、鲜艳、暖色、冷色、黑白可选",
                 "更新：Node 项目开放四个，可同时部署四个本地服务，各用各的端口",
+                "修复：LUT 调色选了风格仍显示关闭，选完正确回显并显示强度",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
