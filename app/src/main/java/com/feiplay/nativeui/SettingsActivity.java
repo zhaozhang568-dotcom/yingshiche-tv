@@ -5790,8 +5790,8 @@ public class SettingsActivity extends TvActivity {
                     this::startTraktDeviceLogin));
             rows.add(new Row("说明",
                     "双向同步：Trakt 待看/历史/进度拉到本机，本机收藏/历史推到 Trakt。"
-                            + "也不会上传本机记录。连接需先在下方填自己注册应用的"
-                            + "客户端编号（Client ID，不内置官方应用编号）。",
+                            + "点连接后在其他设备输入设备码授权；也可以在手机扫码同步密钥里"
+                            + "把已连接的 Trakt 同步过来。",
                     null));
         } else {
             long lastSync = Prefs.longVal("trakt_last_sync", 0);
@@ -5818,7 +5818,7 @@ public class SettingsActivity extends TvActivity {
                         })));
         String clientId = Prefs.str("trakt_client_id", "");
         rows.add(new Row("Trakt 客户端编号",
-                clientId.isEmpty() ? "未填写 ›" : "已填写 ›", () ->
+                clientId.isEmpty() ? "内置 ›" : "已填写 ›", () ->
                 showForm(new String[]{"自己注册应用的客户端编号 Client ID（trakt.tv/oauth/applications）"},
                         new String[]{clientId}, new String[]{"保存", "取消"}, r -> {
                             if ("0".equals(r[0])) {
@@ -5834,10 +5834,39 @@ public class SettingsActivity extends TvActivity {
         return rows;
     }
 
+    // 与手机端同一 Trakt 应用的公开 Client ID（PKCE，无密钥）；用户填了自己的优先用自己的。
+    // 手机扫码只同步自定义编号，默认编号不下发，电视端没内置就会一直未连接/同步 401。
+    private static final String TRAKT_DEFAULT_CLIENT_ID =
+            "3OWylGMIcUjtlc-Ho8m1T4wUH3ySLcgPT3aLHsIkXn0";
+    private String traktClientId() {
+        String custom = Prefs.str("trakt_client_id", "").trim();
+        return custom.isEmpty() ? TRAKT_DEFAULT_CLIENT_ID : custom;
+    }
+
     private JSONObject traktTokens() {
         try {
             JSONObject o = new JSONObject(Prefs.str("trakt_tokens", "{}"));
-            return o.optString("access").isEmpty() ? null : o;
+            if (o.optString("access").isEmpty()) {
+                // 旧版扫码把手机整包 {tokens,user} 存进了 trakt_tokens，读时拆开迁移，
+                // 已扫过码的设备不用重扫就能恢复已连接。
+                JSONObject nested = o.optJSONObject("tokens");
+                if (nested != null && !nested.optString("access").trim().isEmpty()
+                        && !nested.optString("refresh").trim().isEmpty()) {
+                    JSONObject fixed = new JSONObject()
+                            .put("access", nested.optString("access").trim())
+                            .put("refresh", nested.optString("refresh").trim())
+                            .put("expiresAt", nested.optLong("expiresAt"));
+                    Hawk.put("trakt_tokens", fixed.toString());
+                    JSONObject user = o.optJSONObject("user");
+                    if (user != null && !user.optString("username").trim().isEmpty()
+                            && Prefs.str("trakt_user", "").isEmpty()) {
+                        Hawk.put("trakt_user", user.toString());
+                    }
+                    return fixed;
+                }
+                return null;
+            }
+            return o;
         } catch (Throwable e) {
             return null;
         }
@@ -5857,7 +5886,7 @@ public class SettingsActivity extends TvActivity {
             conn.setReadTimeout(15000);
             conn.setRequestMethod(method);
             conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("trakt-api-key", Prefs.str("trakt_client_id", ""));
+            conn.setRequestProperty("trakt-api-key", traktClientId());
             conn.setRequestProperty("trakt-api-version", "2");
             conn.setRequestProperty("User-Agent", "Koreplay/1.0 (Android)");
             if (access != null && !access.isEmpty()) {
@@ -5928,11 +5957,7 @@ public class SettingsActivity extends TvActivity {
     }
 
     private void startTraktDeviceLogin() {
-        String clientId = Prefs.str("trakt_client_id", "").trim();
-        if (clientId.isEmpty()) {
-            setStatus("先填 Trakt 客户端编号（自己注册应用的，见下方一行）。");
-            return;
-        }
+        String clientId = traktClientId();
         if (traktLoggingIn) {
             setStatus("正在等授权，在其他设备上输入设备码就行，不用重复点。");
             return;
@@ -6047,7 +6072,7 @@ public class SettingsActivity extends TvActivity {
         setStatus("已断开 Trakt，本机追更保留。");
         if (tokens != null) {
             String access = tokens.optString("access");
-            String clientId = Prefs.str("trakt_client_id", "");
+            String clientId = traktClientId();
             new Thread(() -> {
                 try {
                     traktHttp("POST", "/oauth/revoke", new JSONObject()
@@ -8372,6 +8397,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：新增 Node 项目入口，可部署本地弹幕服务",
                 "更新：本地脚本目录改到 Yingshiche 文件夹",
                 "更新：去掉 TMDB 页重复的扫码推送，扫码统一走扫码同步页",
+                "修复：Trakt 连接不上，扫码同步后正确显示已连接并双向同步",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
@@ -10483,16 +10509,16 @@ public class SettingsActivity extends TvActivity {
             if (t.equals("用设备码连接")) {
                 r.sec("Trakt").icon("码", 0xFF6366F1)
                         .subtitle("在其他设备上输入代码");
-            } else if (t.equals("立即同步")) {
+            } else if (t.equals("双向同步")) {
                 r.sec("Trakt").icon("同", C_OK);
             } else if (t.equals("断开连接")) {
                 r.sec("Trakt").icon("断", C_DANGER).danger();
             } else if (t.equals("Trakt 中转地址")) {
                 r.sec("网络").icon("转", 0xFF64748B)
                         .subtitle("留空直连 Trakt");
-            } else if (t.equals("Trakt Client ID")) {
+            } else if (t.equals("Trakt 客户端编号")) {
                 r.sec("网络").icon("钥", 0xFF64748B)
-                        .subtitle("自己注册应用的 Client ID，不内置官方应用 ID");
+                        .subtitle("留空用内置编号，也可以填自己注册应用的 Client ID");
             } else if (t.equals("说明")) {
                 continue;
             }
@@ -10502,7 +10528,7 @@ public class SettingsActivity extends TvActivity {
         groupFootnote(connected
                 ? "追更和看到哪一集以 Trakt 为准，所有设备保持一致。"
                 : "追更和看到哪一集以 Trakt 为准，所有设备保持一致。"
-                        + "连接需先填自己注册应用的 Client ID（不内置官方应用 ID）。");
+                        + "也可以用手机扫码同步密钥把 Trakt 同步过来。");
     }
 
     // ------------------------------------------------------------ 备份与同步（状态点+主按钮）
