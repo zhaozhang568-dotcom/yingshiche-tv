@@ -231,6 +231,9 @@ public class SearchActivity extends TvActivity {
     // restrictSourceKey）：Intent extra sourceKey 非空时只搜该源，无视屏蔽/只搜默认。
     private String restrictSourceKey = "";
     private String restrictSourceName = "";
+    // 全站搜索（豆瓣荐片详情「搜索播放」进来）：搜全部可搜索站源，
+    // 不受绑定源/只搜默认/屏蔽名单影响。
+    private boolean allSourcesSearch = false;
     // 离开暂停/回来续搜（照原版 A pauseSearch/resumeSearch）：pendingKeys 保留未搜完的源
     private boolean searchPaused = false;
     private final Map<String, String> searchNames = new HashMap<>();
@@ -319,6 +322,7 @@ public class SearchActivity extends TvActivity {
             if (restrictSourceKey == null) restrictSourceKey = "";
             restrictSourceName = getIntent().getStringExtra("sourceName");
             if (restrictSourceName == null) restrictSourceName = "";
+            allSourcesSearch = getIntent().getBooleanExtra("allSources", false);
             refreshScope();
         }
         String preset = getIntent() == null ? null : getIntent().getStringExtra("keyword");
@@ -615,6 +619,10 @@ public class SearchActivity extends TvActivity {
 
     private void refreshScope() {
         if (scopeTv == null) return;
+        if (allSourcesSearch) {
+            scopeTv.setText("全站搜索：全部站源");
+            return;
+        }
         if (!TextUtils.isEmpty(restrictSourceKey)) {
             String name = restrictSourceName;
             if (TextUtils.isEmpty(name)) {
@@ -1494,7 +1502,17 @@ public class SearchActivity extends TvActivity {
         SourceBean home = ApiConfig.get().getHomeSourceBean();
         String homeKey = home == null ? "" : home.getKey();
         List<SourceBean> toSearch = new ArrayList<>();
-        if (!TextUtils.isEmpty(restrictSourceKey)) {
+        if (allSourcesSearch) {
+            // 全站：全部可搜索站源都搜，首页源优先、HTTP 类先于爬虫源
+            toSearch.addAll(beans);
+            Collections.sort(toSearch, (a, b) -> {
+                int homeCmp = Boolean.compare(
+                        b.getKey() != null && b.getKey().equals(homeKey),
+                        a.getKey() != null && a.getKey().equals(homeKey));
+                if (homeCmp != 0) return homeCmp;
+                return Boolean.compare(a.getType() == 3, b.getType() == 3);
+            });
+        } else if (!TextUtils.isEmpty(restrictSourceKey)) {
             for (SourceBean b : beans) {
                 if (restrictSourceKey.equals(b.getKey())) toSearch.add(b);
             }
@@ -1583,7 +1601,9 @@ public class SearchActivity extends TvActivity {
             searching = false;
             all.loading = false;
             refreshRailRow(0);
-            statusTv.setText(!TextUtils.isEmpty(restrictSourceKey)
+            statusTv.setText(allSourcesSearch
+                    ? "没有可搜索的站源，回首页检查接口后再搜。"
+                    : !TextUtils.isEmpty(restrictSourceKey)
                     ? "限定站源不可搜索或已不存在，回首页换个站源试试。"
                     : onlyDefault
                     ? "只搜默认源已开，但首页站源不可搜索，去「指定搜索源」关掉试试。"
@@ -1592,7 +1612,8 @@ public class SearchActivity extends TvActivity {
             return;
         }
         searching = true;
-        statusTv.setText("正在搜索「" + word + "」：共 " + toSearch.size()
+        statusTv.setText((allSourcesSearch ? "全站搜索「" : "正在搜索「")
+                + word + "」：共 " + toSearch.size()
                 + " 个站源，先返回先显示，键盘右键进来源栏。");
         synchronized (waiting) {
             waiting.clear();
