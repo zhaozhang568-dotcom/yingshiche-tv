@@ -8507,6 +8507,7 @@ public class SettingsActivity extends TvActivity {
                 "修复：顶栏天气还是不显示，天气接口改走备用线路、取到后立即显示在右上角时钟旁",
                 "修复：更新日志页影视车标志和版本号不显示，左票根改顶对齐",
                 "修复：更新日志左侧影视车标志和版本号固定不动，右侧日志单独滚动",
+                "修复：豆瓣荐片点片详情加载失败为空，搜索播放改全站搜索全部站源",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
