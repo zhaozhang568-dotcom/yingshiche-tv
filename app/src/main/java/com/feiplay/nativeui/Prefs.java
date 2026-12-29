@@ -272,6 +272,7 @@ final class Prefs {
      *  目录不可读时不做破坏性变更。返回 {added, removed, total}，不可读返回 null。 */
     static int[] syncScriptDir() {
         File dir = scriptDir();
+        migrateLegacyScriptDir(dir);
         if (android.os.Build.VERSION.SDK_INT >= 30
                 && !Environment.isExternalStorageManager() && dir.exists()) {
             // Android 11+ 无所有文件权限时 listFiles 会隐藏他人文件，视为不可读
@@ -327,6 +328,30 @@ final class Prefs {
             return null;
         }
         return new int[]{added, removed, kept.length()};
+    }
+
+    /** 脚本目录由 Koreplay/peekpro_sources 改 Yingshiche/peekpro_sources：旧目录 py/js 复制过来，不丢已导入脚本。 */
+    private static void migrateLegacyScriptDir(File dir) {
+        try {
+            File legacy = new File(Environment.getExternalStorageDirectory(),
+                    "Koreplay/peekpro_sources");
+            if (!legacy.isDirectory()) return;
+            if (legacy.getCanonicalPath().equals(dir.getCanonicalPath())) return;
+            File[] files = legacy.listFiles();
+            if (files == null) return;
+            dir.mkdirs();
+            for (File f : files) {
+                String n = f.getName().toLowerCase(java.util.Locale.ROOT);
+                if (!f.isFile() || !(n.endsWith(".py") || n.endsWith(".js"))) continue;
+                File target = new File(dir, f.getName());
+                if (target.exists()) continue;
+                FileInputStream in = new FileInputStream(f);
+                FileOutputStream out = new FileOutputStream(target);
+                byte[] buf = new byte[65536]; int read;
+                while ((read = in.read(buf)) > 0) out.write(buf, 0, read);
+                in.close(); out.close();
+            }
+        } catch (Throwable ignored) {}
     }
 
     static JSONObject newScriptRecord(File file, JSONArray existing) {
