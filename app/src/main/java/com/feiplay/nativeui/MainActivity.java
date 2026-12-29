@@ -28,6 +28,7 @@ import com.github.tvbox.osc.bean.AbsXml;
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.bean.MovieSort;
 import com.github.tvbox.osc.bean.SourceBean;
+import com.github.tvbox.osc.util.ApiLinkCrypto;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.HistoryHelper;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
@@ -3844,11 +3845,13 @@ public class MainActivity extends TvActivity {
     }
 
     private String hostOf(String url) {
+        // 含账号密码的接口地址不许原样上屏，兜底名也打码
+        if (ApiLinkCrypto.isSensitive(url)) return "影视车";
         try {
             String host = android.net.Uri.parse(url).getHost();
             return TextUtils.isEmpty(host) ? url : host;
         } catch (Throwable e) {
-            return url;
+            return ApiLinkCrypto.maskForDisplay(url);
         }
     }
 
