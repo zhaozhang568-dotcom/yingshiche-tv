@@ -462,8 +462,7 @@ fun SettingsScreen(
         val tailGroups: @Composable () -> Unit = { groupOther() }
 
         if (tvMode) {
-            // TV 设置：左菜单右详情。五块面板常驻组合，切换只改可见性
-            // （透明度/层级/可聚焦），不销毁重建，各面板滚动位置保留。
+            // TV 设置：左菜单右详情。只组合当前面板，各面板滚动位置按组保留。
             // 扫码同步/推送、听书归类、赞助荣誉墙、弹幕外观（含扫码）、
             // 退出登录都在原组里；TV 无插件管理、无首页DIY入口，
             // 首页布局在「主题与外观」里。
@@ -543,29 +542,17 @@ fun SettingsScreen(
                     }
                 }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    tvPanels.forEachIndexed { index, panel ->
-                        val panelVisible = tvSettingsGroup == index
-                        Column(
-                            Modifier
-                                .fillMaxSize()
-                                .zIndex(if (panelVisible) 1f else 0f)
-                                .alpha(if (panelVisible) 1f else 0f)
-                                .focusProperties { canFocus = panelVisible }
-                                .pointerInput(panelVisible) {
-                                    awaitPointerEventScope {
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            if (!panelVisible) {
-                                                event.changes.forEach { it.consume() }
-                                            }
-                                        }
-                                    }
-                                }
-                                .verticalScroll(tvPanelScrolls[index])
-                                .padding(end = 6.dp, bottom = 18.dp),
-                        ) {
-                            panel()
-                        }
+                    // 只组合当前面板：五块常驻全组合时隐藏面板的扩展行/remember
+                    // 也全跑，启动落在设置页时组合量过大且焦点容易串到隐藏面板。
+                    // 滚动位置由 tvPanelScrolls 按组保留，切回来不丢。
+                    val panelIndex = tvSettingsGroup.coerceIn(0, tvPanels.lastIndex)
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(tvPanelScrolls[panelIndex])
+                            .padding(end = 6.dp, bottom = 18.dp),
+                    ) {
+                        tvPanels[panelIndex]()
                     }
                 }
             }
