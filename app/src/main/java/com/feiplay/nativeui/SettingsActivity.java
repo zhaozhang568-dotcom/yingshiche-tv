@@ -5193,6 +5193,33 @@ public class SettingsActivity extends TvActivity {
                     Hawk.put("ysc_player_kernel", pick == 1 ? "ijk" : (pick == 2 ? "mpv" : "exo"));
                     backToRightList();
                 })));
+        // LUT 调色（MPV 内核生效，与手机端同风格）：风格 + 强度
+        String lutStyle = YscLut.style();
+        int lutIdx = 0;
+        for (int i = 0; i < YscLut.STYLE_KEYS.length; i++)
+            if (YscLut.STYLE_KEYS[i].equals(lutStyle)) lutIdx = i;
+        final int curLutIdx = lutIdx;
+        rows.add(new Row("LUT 调色", YscLut.label() + " ›", () ->
+                showChoice("LUT 调色（MPV 内核）", YscLut.STYLE_NAMES, curLutIdx, pick -> {
+                    Hawk.put("ysc_lut_style", YscLut.STYLE_KEYS[pick]);
+                    backToRightList();
+                    setStatus("LUT 调色：" + YscLut.STYLE_NAMES[pick] + "，MPV 播放时生效");
+                })));
+        if (!"off".equals(lutStyle)) {
+            float[] lutLevels = {0.25f, 0.5f, 0.75f, 1f};
+            String[] lutLevelNames = {"25%", "50%", "75%", "100%"};
+            int lutLevelIdx = 3;
+            for (int i = 0; i < lutLevels.length; i++)
+                if (Math.abs(lutLevels[i] - YscLut.intensity()) < Math.abs(lutLevels[lutLevelIdx] - YscLut.intensity()))
+                    lutLevelIdx = i;
+            final int curLutLevelIdx = lutLevelIdx;
+            rows.add(new Row("LUT 强度", lutLevelNames[lutLevelIdx] + " ›", () ->
+                    showChoice("LUT 强度", lutLevelNames, curLutLevelIdx, pick -> {
+                        Hawk.put("ysc_lut_intensity", lutLevels[pick]);
+                        backToRightList();
+                        setStatus("LUT 强度：" + lutLevelNames[pick]);
+                    })));
+        }
         Float sp = Hawk.get(HawkConfig.PLAY_SPEED, 1f);
         float speed = sp == null ? 1f : sp;
         int speedIdx = 1;
@@ -8442,6 +8469,7 @@ public class SettingsActivity extends TvActivity {
                 "修复：接口地址含账号密码时加密保存、界面打码显示",
                 "更新：播放内核新增 MPV，EXO、IJK、MPV 手动切换",
                 "更新：启动视频压缩，安装包更小",
+                "更新：MPV 内核新增 LUT 调色，电影、鲜艳、暖色、冷色、黑白可选",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
