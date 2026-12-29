@@ -5448,6 +5448,11 @@ public class SettingsActivity extends TvActivity {
             DanmuHelper.setBold(!bold);
             rebuildKeepFocus("弹幕外观");
         }));
+        String shellBase = Prefs.str("danmaku_shell_base", "");
+        rows.add(new Row("壳子弹幕地址",
+                shellBase == null || shellBase.trim().isEmpty() ? "扫码输入 ›" : shellBase.trim() + " ›",
+                () -> startActivity(new android.content.Intent(this, YscQrActivity.class)
+                        .putExtra("mode", "danmaku_shell"))));
         JSONArray logvar = logvarSources();
         rows.add(new Row("LogVar 弹幕地址", "添加地址 ›", () -> showLogvarEdit(-1)));
         if (logvar.length() == 0) {
@@ -8361,6 +8366,7 @@ public class SettingsActivity extends TvActivity {
                 "修复：未登录时显示登录框，扫码登录自动填写账号密码",
                 "更新：更新日志只记录更新、修复和版本提升",
                 "更新：赞助荣誉墙换回原来的样式",
+                "更新：弹幕设置新增壳子弹幕地址，扫码输入",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
@@ -9991,11 +9997,12 @@ public class SettingsActivity extends TvActivity {
     private List<Row> extractLogvarRows(List<Row> rows) {
         List<Row> logvar = new ArrayList<>();
         for (int i = 0; i < rows.size(); i++) {
-            if ("LogVar 弹幕地址".equals(rows.get(i).title.trim())) {
+            if ("壳子弹幕地址".equals(rows.get(i).title.trim())) {
                 logvar.add(rows.remove(i));
-                // 紧跟其后的就是尚未添加提示或已添加地址行（标题带全角空格前缀）
+                // 紧跟其后是 LogVar 添加行、尚未添加提示或已添加地址行，整组一起走
                 while (i < rows.size()
                         && (rows.get(i).title.startsWith("　")
+                        || "LogVar 弹幕地址".equals(rows.get(i).title.trim())
                         || "尚未添加 LogVar 地址".equals(rows.get(i).title.trim()))) {
                     logvar.add(rows.remove(i));
                 }
