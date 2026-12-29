@@ -5690,7 +5690,7 @@ public class DetailActivity extends TvActivity {
         if (wsDanmaku != null) wsDanmaku.close();
         danmaku.setLiveActive(false);
         if (!DanmakuApi.canSearch()) {
-            if (!quiet) danmakuToast("接口未配置弹幕服务，开不了");
+            if (!quiet) danmakuToast("还没配置弹幕地址，扫码填壳子或 LogVar 地址就能开");
             return;
         }
         String ep = episodeName();
