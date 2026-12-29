@@ -41,6 +41,13 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
     private Runnable startWatchdog;
     private int surfaceW = 0;
     private int surfaceH = 0;
+    // 画面冻住看门狗：声音在走（进度前进）但帧号不动，自动降 vo/hwdec 阶梯
+    private int mpvStage = 0;
+    private Runnable freezeWatchdog;
+    private long lastFrame = -1;
+    private long lastPos = -1;
+    private int freezeCount = 0;
+    private boolean lutSuppressed = false;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -51,6 +58,10 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
                 : getIntent().getLongExtra("position", 0);
         title = getIntent() == null ? "" : getIntent().getStringExtra("title");
         if (title == null) title = "";
+        try {
+            Object v = Hawk.get("ysc_mpv_stage", null);
+            if (v instanceof Number) mpvStage = Math.max(0, Math.min(3, ((Number) v).intValue()));
+        } catch (Throwable ignored) {}
         try {
             String raw = getIntent() == null ? null : getIntent().getStringExtra("headers");
             if (raw != null && !raw.isEmpty()) {
@@ -119,16 +130,20 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
                             try { player.seekTo(startPosition); } catch (Throwable ignored) {}
                             startPosition = 0;
                         }
-                        // LUT 调色挂 lut3d 滤镜；起播后补挂一次防 vf 链被重置
-                        YscLut.apply(YscMpvActivity.this, player);
-                        status.postDelayed(() -> {
-                            if (player != null && prepared)
-                                YscLut.apply(YscMpvActivity.this, player);
-                        }, 800);
+                        // LUT 调色走 vo 均衡器轻量方式；降级过本会话不再挂 CPU 滤镜
+                        if (!lutSuppressed) {
+                            YscLut.apply(YscMpvActivity.this, player);
+                            status.postDelayed(() -> {
+                                if (player != null && prepared && !lutSuppressed)
+                                    YscLut.apply(YscMpvActivity.this, player);
+                            }, 800);
+                        }
+                        startFreezeWatchdog();
                     });
                 }
                 @Override public void onVideoSizeChanged(int width, int height) {}
             });
+            player.setDegradeStage(mpvStage);
             player.initPlayer();
             player.setDisplay(holder);
             player.setDataSource(url, headers);
@@ -158,7 +173,8 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
         if (w <= 0 || h <= 0 || (w == surfaceW && h == surfaceH)) return;
         surfaceW = w;
         surfaceH = h;
-        if (player != null) {
+        // 直出/embed 阶梯起播期 detach/attach 会把 vo 打冻，只 copy/软解阶梯重绑
+        if (player != null && prepared && (mpvStage == 1 || mpvStage == 3)) {
             try {
                 player.setDisplay(null);
                 player.setDisplay(holder);
@@ -167,7 +183,67 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) { release(); }
 
+    private void startFreezeWatchdog() {
+        stopFreezeWatchdog();
+        lastFrame = -1;
+        lastPos = -1;
+        freezeCount = 0;
+        freezeWatchdog = new Runnable() {
+            @Override public void run() {
+                if (player == null || !prepared) return;
+                try {
+                    Boolean pausedCache = player.mpvGetPropertyBoolean("paused-for-cache");
+                    if (!player.isPlaying() || Boolean.TRUE.equals(pausedCache)) {
+                        lastFrame = -1;
+                        lastPos = -1;
+                        freezeCount = 0;
+                    } else {
+                        Long frame = player.mpvGetPropertyLong("estimated-frame-number");
+                        long pos = player.getCurrentPosition();
+                        if (frame != null && lastFrame >= 0
+                                && frame <= lastFrame && pos - lastPos > 1500) {
+                            freezeCount++;
+                        } else {
+                            freezeCount = 0;
+                        }
+                        if (frame != null) lastFrame = frame;
+                        lastPos = pos;
+                        if (freezeCount >= 2) {
+                            freezeCount = 0;
+                            lastFrame = -1;
+                            lastPos = -1;
+                            if (mpvStage < 3) {
+                                mpvStage++;
+                                lutSuppressed = true;
+                                try { Hawk.put("ysc_mpv_stage", mpvStage); }
+                                catch (Throwable ignored) {}
+                                prepared = false;
+                                status.setVisibility(View.VISIBLE);
+                                status.setText("画面卡住，正在换解码方式…");
+                                player.applyDegradeStage(mpvStage);
+                                return; // 重载后 onPrepared 重新起看门狗
+                            }
+                            status.setVisibility(View.VISIBLE);
+                            status.setText("MPV 画面还是卡住，返回切回 EXO 内核");
+                            return;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                main.postDelayed(this, 2500);
+            }
+        };
+        main.postDelayed(freezeWatchdog, 2500);
+    }
+
+    private void stopFreezeWatchdog() {
+        if (freezeWatchdog != null) {
+            main.removeCallbacks(freezeWatchdog);
+            freezeWatchdog = null;
+        }
+    }
+
     private void release() {
+        stopFreezeWatchdog();
         if (startWatchdog != null) {
             main.removeCallbacks(startWatchdog);
             startWatchdog = null;
