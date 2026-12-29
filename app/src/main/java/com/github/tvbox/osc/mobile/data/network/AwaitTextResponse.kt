@@ -14,6 +14,6 @@ data class TextResponse(val code: Int, val body: String, val isSuccessful: Boole
 
 suspend fun Call.awaitTextResponse(): TextResponse = withContext(Dispatchers.IO) {
     execute().use { response ->
-        TextResponse(response.code, response.body?.string().orEmpty(), response.isSuccessful)
+        TextResponse(response.code(), response.body()?.string().orEmpty(), response.isSuccessful())
     }
 }
