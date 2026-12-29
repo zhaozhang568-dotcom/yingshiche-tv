@@ -8502,6 +8502,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：播放控件新增切换播放器，EXO、IJK、MPV 播放中直接切换",
                 "更新：豆瓣荐片详情搜索播放改全站搜索，全部站源一起搜",
                 "更新：首页连按两次返回才退出软件，第一次提示再按一次退出",
+                "修复：盘搜开关点不动，点击后正确切换并刷新状态",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
