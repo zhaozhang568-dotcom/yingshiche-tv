@@ -52,21 +52,31 @@ public class HistoryHelper {
     }
 
     public static void setApiHistory(String value){
+        if (value == null || value.trim().isEmpty()) return;
+        String plain = ApiLinkCrypto.decryptFromStorage(value.trim());
         ArrayList<String> history = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
-        if (!history.contains(value)) {
-            history.add(0, value);
+        // 历史里含凭证的接口地址加密落盘；存量明文顺手迁移，去重按解密后比对
+        ArrayList<String> migrated = new ArrayList<>();
+        for (String item : history) {
+            if (item == null || item.trim().isEmpty()) continue;
+            String itemUrl = getApiLineUrl(item);
+            if (plain.equals(itemUrl)) continue;
+            int split = item.indexOf(API_LINE_SPLIT);
+            migrated.add(split >= 0
+                    ? buildApiLine(item.substring(0, split), itemUrl)
+                    : ApiLinkCrypto.encryptForStorage(itemUrl));
         }
-        if (history.size() > 30) {
-            history.remove(30);
-        }
-        Hawk.put(HawkConfig.API_HISTORY, history);
+        migrated.add(0, ApiLinkCrypto.encryptForStorage(plain));
+        while (migrated.size() > 30) migrated.remove(migrated.size() - 1);
+        Hawk.put(HawkConfig.API_HISTORY, migrated);
     }
 
     public static String buildApiLine(String name, String url) {
         String lineName = name == null ? "" : name.trim();
         String lineUrl = url == null ? "" : url.trim();
-        if (lineName.isEmpty()) {
-            lineName = lineUrl;
+        if (lineName.isEmpty() || ApiLinkCrypto.isSensitive(lineName)) {
+            // 名字不能就是含凭证的地址本身，否则接口行标题会露明文
+            lineName = ApiLinkCrypto.isSensitive(lineUrl) ? "影视车" : lineUrl;
         }
         return lineName + API_LINE_SPLIT + ApiLinkCrypto.encryptForStorage(lineUrl);
     }
