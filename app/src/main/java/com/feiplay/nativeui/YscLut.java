@@ -138,6 +138,15 @@ final class YscLut {
             String style = style();
             float intensity = intensity();
             if ("off".equals(style) || intensity <= 0f) return true;
+            // lut3d是CPU逐帧滤镜且逼硬解回读拷贝，电视上4K/2K必冻帧只剩声音；
+            // 超1080p不挂LUT保流畅，1080p及以下照常调色
+            try {
+                String w = player.mpvGetPropertyString("video-params/w");
+                String h = player.mpvGetPropertyString("video-params/h");
+                int vw = w == null ? 0 : Integer.parseInt(w.trim());
+                int vh = h == null ? 0 : Integer.parseInt(h.trim());
+                if (vw > 1920 || vh > 1080) return false;
+            } catch (Throwable ignored) {}
             File cube;
             if ("custom".equals(style)) {
                 String path = Prefs.str("ysc_lut_path", "");
