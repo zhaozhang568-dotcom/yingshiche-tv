@@ -8354,14 +8354,12 @@ public class SettingsActivity extends TvActivity {
     private List<Row> changelogRows() {
         List<Row> rows = new ArrayList<>();
         rows.add(new Row("v" + appVersionName() + " 电视版", "2026-12-30", null));
+        // 更新日志清零：旧记录全部删除，从本版开始只写更新、修复、版本提升。
         String[] items = {
-                "更新：电视大屏界面，顶栏直达直播、短剧、搜索、收藏、历史、听书",
-                "更新：搜索支持键盘、热搜和语音搜索",
-                "更新：详情左播右简介、选集在底部，设置左菜单右详情",
-                "更新：手机扫码同步，推送接口、直播、视频和弹幕地址",
-                "修复：首次打开显示影视车欢迎信，未登录先显示登录框",
-                "更新：顶栏显示日期、星期和天气，听书和赞助荣誉墙可用",
-                "更新：启动视频和首次部署提示，32 位与 64 位合一包",
+                "版本提升：电视版 v" + appVersionName() + "，更新日志从本版开始记录",
+                "更新：首次打开改为影视车欢迎信",
+                "修复：未登录时显示登录框，扫码登录自动填写账号密码",
+                "更新：更新日志只记录更新、修复和版本提升",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
@@ -8393,14 +8391,12 @@ public class SettingsActivity extends TvActivity {
             if (!TextUtils.isEmpty(info.versionName)) version = info.versionName;
             code = info.versionCode;
         } catch (Throwable ignored) { /* 失败走默认值/跳过，不挡当前操作 */ }
-        rows.add(new Row("影视车", "面向电视的媒体播放器 · 基于 Koreplay / FeiPlay-TV 二次开发", null));
+        rows.add(new Row("影视车", "面向电视的媒体播放器", null));
         rows.add(new Row("版本", version + "（" + code + "）", null));
         rows.add(new Row("检查更新", "查 GitHub 最新版，有新版再决定更不更新 ›",
                 () -> checkUpdateFromHere()));
         rows.add(new Row("包名", getPackageName(), null));
-        rows.add(new Row("项目主页", "github.com/wentuo121/FeiPlay-TV/releases", null));
-        rows.add(new Row("上游项目", "github.com/ingriddaleusag-dotcom/Koreplay", null));
-        rows.add(new Row("开源协议", "AGPL-3.0", null));
+        rows.add(new Row("开源协议", "AGPL-3.0 · 基于 Koreplay / FeiPlay-TV 二次开发，署名见 LICENSE / NOTICE", null));
         rows.add(new Row("版权与来源声明", "NOTICE", null));
         rows.add(new Row("分发须知",
                 "保留版权与署名，按协议提供完整对应源码、标注修改并履行同许可义务。"
@@ -8414,7 +8410,7 @@ public class SettingsActivity extends TvActivity {
                 "追更同步使用 Trakt 的账号与观看记录接口。"
                         + "Koreplay uses Trakt but is not endorsed or certified by Trakt.",
                 null));
-        rows.add(new Row("© 2026 wentuo121", "", null));
+        rows.add(new Row("© 2026 影视车", "", null));
         return rows;
     }
 
@@ -10737,7 +10733,7 @@ public class SettingsActivity extends TvActivity {
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setGravity(Gravity.CENTER_VERTICAL);
-        // 定版右条目是 5 条短句；真实数据 7 条长句，字号行距收
+        // 条目为清零后的本版记录，字号行距收
         // 到整卡一屏装下（旧版 19 号+24 间距，卡高过右栏下边
         // 被剪、按钮贴底）。黑圆白勾+条间分隔线照定版。
         for (int i = 0; i < items.size(); i++) {
@@ -10940,10 +10936,7 @@ public class SettingsActivity extends TvActivity {
                     : "匿名统计已关：不再上报");
         }).sec("版本信息").icon("匿", 0xFF64748B)
                 .subtitle("只报版本号、32/64 位和设备型号，不报看什么、账号和接口"));
-        String[][] links = {
-                {"项目主页", "wentuo121/FeiPlay-TV · 源码、下载与更新日志", "码", "0xFF6366F1"},
-                {"上游项目", "ingriddaleusag-dotcom/Koreplay", "上", "0xFF14B8A6"},
-        };
+        String[][] links = {};
         for (String[] link : links) {
             Row src = byTitle.get(link[0]);
             if (src == null) continue;
@@ -10973,9 +10966,8 @@ public class SettingsActivity extends TvActivity {
         proto.addView(protoHead, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView protoBody = Ui.text(this,
-                "FeiPlay 基于 Koreplay 二次开发，采用 GNU Affero General Public "
-                        + "License v3.0 开源。分发修改版须保留版权与署名、提供完整对应源码"
-                        + "并以相同协议授权。", 12.5f, palette()[3]);
+                "基于 Koreplay / FeiPlay-TV 二次开发，AGPL-3.0 开源，"
+                        + "署名与协议全文见仓库 LICENSE / NOTICE。", 12.5f, palette()[3]);
         protoBody.setLineSpacing(0, 1.44f);
         LinearLayout.LayoutParams protoBodyLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -10992,7 +10984,7 @@ public class SettingsActivity extends TvActivity {
                     .icon(t.substring(0, 1), 0xFF64748B));
         }
         endGroup();
-        TextView copyright = Ui.text(this, "© wentuo121 · 基于 Koreplay 二次开发\n内容来自你自己填写的接口", 14,
+        TextView copyright = Ui.text(this, "© 2026 影视车\n内容来自你自己填写的接口", 14,
                 alphaColor(palette()[3], 179));
         copyright.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(
