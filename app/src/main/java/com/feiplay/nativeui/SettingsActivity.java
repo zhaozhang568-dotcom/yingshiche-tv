@@ -5185,10 +5185,12 @@ public class SettingsActivity extends TvActivity {
 
     private List<Row> playbackRows() {
         List<Row> rows = new ArrayList<>();
-        boolean ijkKernel = "ijk".equals(Prefs.str("ysc_player_kernel", "exo"));
-        rows.add(new Row("播放内核", ijkKernel ? "IJK ›" : "EXO ›", () ->
-                showChoice("播放内核", new String[]{"EXO", "IJK"}, ijkKernel ? 1 : 0, pick -> {
-                    Hawk.put("ysc_player_kernel", pick == 1 ? "ijk" : "exo");
+        String kernel = Prefs.str("ysc_player_kernel", "exo");
+        int kernelIdx = "ijk".equals(kernel) ? 1 : ("mpv".equals(kernel) ? 2 : 0);
+        String[] kernelNames = {"EXO", "IJK", "MPV"};
+        rows.add(new Row("播放内核", kernelNames[kernelIdx] + " ›", () ->
+                showChoice("播放内核", kernelNames, kernelIdx, pick -> {
+                    Hawk.put("ysc_player_kernel", pick == 1 ? "ijk" : (pick == 2 ? "mpv" : "exo"));
                     backToRightList();
                 })));
         Float sp = Hawk.get(HawkConfig.PLAY_SPEED, 1f);
@@ -8438,6 +8440,8 @@ public class SettingsActivity extends TvActivity {
                 "修复：弹幕提示未配置无法开启，壳子、接口自带、LogVar 任一有地址即可开启",
                 "修复：短剧换源只显示自动归类好的短剧源，没归类的不显示",
                 "修复：接口地址含账号密码时加密保存、界面打码显示",
+                "更新：播放内核新增 MPV，EXO、IJK、MPV 手动切换",
+                "更新：启动视频压缩，安装包更小",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
