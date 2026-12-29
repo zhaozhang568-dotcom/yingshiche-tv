@@ -5208,7 +5208,11 @@ public class SettingsActivity extends TvActivity {
         rows.add(new Row("播放内核", kernelNames[kernelIdx] + " ›", () ->
                 showChoice("播放内核", kernelNames, kernelIdx, pick -> {
                     Hawk.put("ysc_player_kernel", pick == 1 ? "ijk" : (pick == 2 ? "mpv" : "exo"));
+                    // 内核行没挂 choices 就地更新：标 stale 强制重建面板，
+                    // 否则复用缓存仍显示旧内核（如切了 IJK/MPV 还显示 EXO，与 LUT 同修）
+                    stalePanes.add("播放设置");
                     backToRightList();
+                    setStatus("播放内核：" + kernelNames[pick]);
                 })));
         // LUT 调色（MPV 内核生效，与手机端同风格）：风格 + 强度
         String lutStyle = YscLut.style();
@@ -8493,6 +8497,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：MPV 内核新增 LUT 调色，电影、鲜艳、暖色、冷色、黑白可选",
                 "更新：Node 项目开放四个，可同时部署四个本地服务，各用各的端口",
                 "修复：LUT 调色选了风格仍显示关闭，选完正确回显并显示强度",
+                "修复：播放内核切到 IJK、MPV 后仍显示 EXO，选完正确回显",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
