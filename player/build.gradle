@@ -48,5 +48,33 @@ dependencies {
         media3Api project(':mobile-' + module)
     }
     media3Api project(':mobile-media3-decoder-ffmpeg')
-    // dkplayer-ui 已删：手势/旋转控制层电视不用，本地只留 EXO 内核
+    // MPV 手动内核：与手机端同一 libmpv 版本，32+64 双架构随 abiFilters 打包，
+    // x86/x86_64 由 abiFilters 排除。自动换源不切 MPV，只手动选。
+    implementation 'io.github.midasvo:libmpv:1.5.1'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'
+}
+
+// libmpv 的包装库也叫 libplayer.so；IJK 预编译 libplayer.so 构建时改名
+// libijkplayer.so，两个内核同包共存（与手机端同口径）。
+def renamedJniLibsDir = layout.buildDirectory.dir('generated/renamedJniLibs')
+def prepareRenamedJniLibs = tasks.register('prepareRenamedJniLibs', Copy) {
+    from('src/main/jniLibs')
+    into(renamedJniLibsDir)
+    rename { String name -> name == 'libplayer.so' ? 'libijkplayer.so' : name }
+}
+android {
+    sourceSets {
+        main {
+            jniLibs.srcDirs = [files(renamedJniLibsDir).builtBy(prepareRenamedJniLibs)]
+        }
+    }
+}
+
+// 改名目录必须在原生库合并前就绪，否则 IJK .so 会静默丢出 APK，
+// IJK 起播 native_init 直接 UnsatisfiedLinkError。
+tasks.matching { it.name.startsWith('merge') && (it.name.endsWith('NativeLibs') || it.name.endsWith('JniLibFolders')) }.configureEach {
+    dependsOn prepareRenamedJniLibs
+}
+tasks.matching { it.name == 'preBuild' }.configureEach {
+    dependsOn prepareRenamedJniLibs
 }
