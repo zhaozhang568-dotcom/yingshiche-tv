@@ -3018,7 +3018,7 @@ public class SettingsActivity extends TvActivity {
                     if ("1".equals(r[0])) {
                         YscNodeProject.stop(msg -> { main.post(() -> {
                             backToRightList(); setStatus(msg);
-                        }); });
+                        }); return kotlin.Unit.INSTANCE; });
                         return;
                     }
                     if (!"0".equals(r[0])) { backToRightList(); return; }
@@ -3031,7 +3031,7 @@ public class SettingsActivity extends TvActivity {
                     Hawk.put("ysc_node_project_port", String.valueOf(pt));
                     backToRightList();
                     setStatus("Node 项目启动中…");
-                    YscNodeProject.start(this, p, pt, msg -> { main.post(() -> setStatus(msg)); });
+                    YscNodeProject.start(this, p, pt, msg -> { main.post(() -> setStatus(msg)); return kotlin.Unit.INSTANCE; });
                 });
     }
 
