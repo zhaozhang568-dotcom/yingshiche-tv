@@ -68,7 +68,7 @@ public class HistoryHelper {
         if (lineName.isEmpty()) {
             lineName = lineUrl;
         }
-        return lineName + API_LINE_SPLIT + lineUrl;
+        return lineName + API_LINE_SPLIT + ApiLinkCrypto.encryptForStorage(lineUrl);
     }
 
     public static String getApiLineName(String value) {
@@ -82,7 +82,7 @@ public class HistoryHelper {
         if (value == null) return "";
         int splitIndex = value.indexOf(API_LINE_SPLIT);
         String url = splitIndex >= 0 ? value.substring(splitIndex + API_LINE_SPLIT.length()) : value;
-        return url.trim();
+        return ApiLinkCrypto.decryptFromStorage(url.trim());
     }
 
     /** Importing a collection must not erase manually saved or previously imported interfaces. */
