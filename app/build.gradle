@@ -61,6 +61,9 @@ android {
             useLegacyPackaging true
             excludes += ['lib/*/libp2p.so', 'lib/*/libxl_thunder_sdk.so',
                          'lib/*/libxl_stat.so']
+            // MPV 与 EXO FFmpeg 软解同名库冲突（run11 mergeNativeLibs 失败）：
+            // 与手机端同口径 pickFirst，下方 stage 让 MPV 的 FFmpeg 胜出。
+            pickFirsts += ['lib/*/libavcodec.so', 'lib/*/libavdevice.so', 'lib/*/libavfilter.so', 'lib/*/libavformat.so', 'lib/*/libavutil.so', 'lib/*/libswresample.so', 'lib/*/libswscale.so', 'lib/*/libc++_shared.so']
             // libplayer.so 是 MPV 包装库，必须随包；IJK 的同名库已在
             // player 模块构建时改名 libijkplayer.so，两内核共存不冲突。
         }
@@ -167,3 +170,22 @@ tasks.matching { it.name.startsWith('merge') && it.name.endsWith('Assets') }
                 }
             }
         }
+
+// libmpv's FFmpeg must win over Media3's same-named libs (private avutil symbols).
+// App-module jniLibs are merged first, so stage libmpv's native libs there.
+def stageMpvNativeLibs = tasks.register('stageMpvNativeLibs', Copy) {
+    def mpvAar = configurations.detachedConfiguration(
+        dependencies.create('io.github.midasvo:libmpv:1.5.1@aar')).files.find { it.name.startsWith('libmpv') }
+    from(zipTree(mpvAar)) {
+        // 32+64 同包：两个 ABI 的 MPV 库都 stage，32 位电视也能用 MPV 内核
+        include 'jni/arm64-v8a/libav*.so', 'jni/arm64-v8a/libsw*.so', 'jni/arm64-v8a/libc++_shared.so', 'jni/arm64-v8a/libmpv.so',
+            'jni/armeabi-v7a/libav*.so', 'jni/armeabi-v7a/libsw*.so', 'jni/armeabi-v7a/libc++_shared.so', 'jni/armeabi-v7a/libmpv.so'
+        eachFile { f -> f.path = f.path.replace('jni/', '') }
+        includeEmptyDirs = false
+    }
+    into layout.buildDirectory.dir('generated/mpv-jnilibs')
+}
+android.sourceSets.main.jniLibs.srcDir layout.buildDirectory.dir('generated/mpv-jnilibs').get().asFile
+tasks.matching { it.name.startsWith('merge') && (it.name.endsWith('NativeLibs') || it.name.endsWith('JniLibFolders')) }.configureEach {
+    dependsOn stageMpvNativeLibs
+}
