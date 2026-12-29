@@ -45,12 +45,40 @@ final class YscLogin {
         return imei == null ? "" : imei.trim();
     }
 
-    /** 旧版当前接口链接加密落盘，TV 原生 ApiConfig 直读明文，启动时迁移。 */
+    /** 旧版当前接口链接加密落盘，TV 原生 ApiConfig 直读明文，启动时迁移。
+     *  接口线路表与接口历史里的含凭证地址一律加密落盘，存量明文在此迁移；
+     *  界面显示另行打码，不露账号密码。 */
     static void migrateApiUrl() {
         String raw = Hawk.get(HawkConfig.API_URL, "");
         if (raw != null && ApiLinkCrypto.isEncrypted(raw)) {
             String plain = ApiLinkCrypto.decryptFromStorage(raw);
             if (!plain.isEmpty()) Hawk.put(HawkConfig.API_URL, plain);
+        }
+        ArrayList<String> saved = Hawk.get(HawkConfig.API_LINE_LIST,
+                new ArrayList<String>());
+        if (saved != null && !saved.isEmpty()) {
+            ArrayList<String> lines = new ArrayList<>();
+            for (String line : saved) {
+                if (line == null || line.trim().isEmpty()) continue;
+                lines.add(HistoryHelper.buildApiLine(
+                        HistoryHelper.getApiLineName(line),
+                        HistoryHelper.getApiLineUrl(line)));
+            }
+            Hawk.put(HawkConfig.API_LINE_LIST, lines);
+        }
+        ArrayList<String> hist = Hawk.get(HawkConfig.API_HISTORY,
+                new ArrayList<String>());
+        if (hist != null && !hist.isEmpty()) {
+            ArrayList<String> migrated = new ArrayList<>();
+            for (String item : hist) {
+                if (item == null || item.trim().isEmpty()) continue;
+                String url = HistoryHelper.getApiLineUrl(item);
+                int split = item.indexOf('\t');
+                migrated.add(split >= 0
+                        ? HistoryHelper.buildApiLine(item.substring(0, split), url)
+                        : ApiLinkCrypto.encryptForStorage(url));
+            }
+            Hawk.put(HawkConfig.API_HISTORY, migrated);
         }
     }
 
