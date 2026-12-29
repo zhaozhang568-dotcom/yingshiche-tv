@@ -61,12 +61,14 @@ android {
             useLegacyPackaging true
             excludes += ['lib/*/libp2p.so', 'lib/*/libxl_thunder_sdk.so',
                          'lib/*/libxl_stat.so']
-            // libavcodec 预编译库依赖 libc++_shared.so，必须随包（app jniLibs
-            // 放 NDK r29 对应 ABI 一份），排掉 FFmpeg 软解整条加载失败。
-            excludes += ['lib/*/libplayer.so']
+            // libplayer.so 是 MPV 包装库，必须随包；IJK 的同名库已在
+            // player 模块构建时改名 libijkplayer.so，两内核共存不冲突。
         }
         exclude 'META-INF/DEPENDENCIES'
         exclude 'META-INF/*.kotlin_module'
+        exclude 'META-INF/*.version'
+        exclude 'META-INF/LICENSE*'
+        exclude 'META-INF/NOTICE*'
         exclude 'assets/nodejs/**'
     }
     externalNativeBuild {
@@ -150,8 +152,9 @@ dependencies {
     implementation 'com.google.zxing:core:3.3.0' // 扫码推送二维码生成（离线缓存已有）
 }
 
-// 单架构包剥另一架构 Chaquopy 资产：packaging exclude 对 assets 不生效，
-// 在 mergeAssets 后删掉另一架构的 requirements/stdlib/bootstrap-native。
+// 32+64 合一包：Chaquopy 双架构资产都保留（旧单架构逻辑删 armeabi-v7a
+// 资产会让 32 位盒子 Python 源起不来）。mergeAssets 后只删 nodejs 目录，
+// 与 packaging exclude assets/nodejs/** 双保险。
 tasks.matching { it.name.startsWith('merge') && it.name.endsWith('Assets') }
         .configureEach {
             // 切架构时 merge 产物不变会 UP-TO-DATE，doLast 不跑就残留另一架构资产
@@ -159,12 +162,6 @@ tasks.matching { it.name.startsWith('merge') && it.name.endsWith('Assets') }
             doLast {
                 outputs.files.each { dir ->
                     if (!dir.isDirectory()) return
-                    fileTree(dir) {
-                        include "chaquopy/*${otherAbi}*"
-                        include "chaquopy/bootstrap-native/${otherAbi}/**"
-                    }.each { it.delete() }
-                    def bootOther = new File(dir, "chaquopy/bootstrap-native/${otherAbi}")
-                    if (bootOther.exists()) bootOther.deleteDir()
                     def nodejs = new File(dir, 'nodejs')
                     if (nodejs.exists()) nodejs.deleteDir()
                 }
