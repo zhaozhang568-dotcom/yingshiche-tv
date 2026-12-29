@@ -581,17 +581,17 @@ public class ShortDramaActivity extends TvActivity {
         }
         List<String> labels = new ArrayList<>();
         int selected = -1;
-        // 换源只列已归类的短剧源（自动归类 + 设置里手动归类），
+        // 换源只列自动归类好的短剧源，没归类的去掉不显示，
         // 不再把接口全部站源都放进来选；默认仍是当前短剧源。
         final List<SourceBean> filtered = new ArrayList<>();
         for (SourceBean b : list) {
             if (b == null || TextUtils.isEmpty(b.getKey())
                     || TextUtils.isEmpty(b.getName())) continue;
-            if (isShortDramaSource(b)) filtered.add(b);
+            if (isAutoShortDramaSource(b)) filtered.add(b);
         }
         list = filtered;
         if (list.isEmpty()) {
-            Toast.makeText(this, "还没有归类的短剧源，去设置「短剧源归类」里加入",
+            Toast.makeText(this, "还没有自动归类的短剧源",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -741,10 +741,10 @@ public class ShortDramaActivity extends TvActivity {
         catch (Throwable ignored) {}
         if (!selected.isEmpty()) {
             for (SourceBean bean : list) {
-                // 旧版换源选过的未归类源不再默认沿用，只认已归类的短剧源
+                // 旧版换源选过的未自动归类源不再默认沿用
                 if (bean != null && selected.equals(bean.getKey())
                         && !TextUtils.isEmpty(bean.getName())
-                        && isShortDramaSource(bean)) { found = bean; break; }
+                        && isAutoShortDramaSource(bean)) { found = bean; break; }
             }
         }
         for (SourceBean bean : list) {
@@ -752,7 +752,7 @@ public class ShortDramaActivity extends TvActivity {
             // 名字为空的站源 core getSort 里 getName().length() 会空指针，直接跳过
             if (bean == null || TextUtils.isEmpty(bean.getKey())
                     || TextUtils.isEmpty(bean.getName())) continue;
-            if (isShortDramaSource(bean)) { found = bean; break; }
+            if (isAutoShortDramaSource(bean)) { found = bean; break; }
         }
         if (found != null) {
             dedicatedSource = true;
@@ -773,10 +773,14 @@ public class ShortDramaActivity extends TvActivity {
         loadSort();
     }
 
+    private boolean isAutoShortDramaSource(SourceBean bean) {
+        // 自动归类：名/key/category/genre 含短剧（与设置页 autoShort 同口径）
+        return containsShort(bean.getName()) || containsShort(bean.getKey())
+                || containsShort(bean.getCategory()) || containsShort(bean.getGenre());
+    }
+
     private boolean isShortDramaSource(SourceBean bean) {
-        // 自动归类（名/key/category/genre 含短剧）+ 设置-短剧源归类手动勾选（照现版 A）
-        if (containsShort(bean.getName()) || containsShort(bean.getKey())
-                || containsShort(bean.getCategory()) || containsShort(bean.getGenre())) return true;
+        if (isAutoShortDramaSource(bean)) return true;
         try { return Prefs.shortDramaManualKeys().contains(bean.getKey()); }
         catch (Throwable e) { return false; }
     }
