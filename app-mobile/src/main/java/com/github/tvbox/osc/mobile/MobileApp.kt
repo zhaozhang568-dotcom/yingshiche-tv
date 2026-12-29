@@ -54,8 +54,9 @@ class MobileApp : App() {
 
     override fun onCreate() {
         if (RestoreRestartActivity.isRestartProcess(this)) return
-        // 首次部署未完：其余初始化等部署完成重启进程后再走，避免用到未挂载的插件。
-        if (com.github.tvbox.osc.mobile.bootstrap.FirstDeploy.isPending()) {
+        // 首次部署未完或已失败：其余初始化等部署完成重启进程后再走，避免用到未挂载的插件。
+        // 部署在 onCreate 前就失败时也不能继续初始化，否则直接闪退、出不了部署页。
+        if (com.github.tvbox.osc.mobile.bootstrap.FirstDeploy.needsSplash()) {
             com.github.tvbox.osc.mobile.bootstrap.FirstDeploy.markAppInitSkipped()
             return
         }
