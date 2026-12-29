@@ -8505,6 +8505,7 @@ public class SettingsActivity extends TvActivity {
                 "修复：盘搜开关点不动，点击后正确切换并刷新状态",
                 "更新：进入主页验证接口时提示正在验证，验证成功有提示",
                 "修复：顶栏天气还是不显示，天气接口改走备用线路、取到后立即显示在右上角时钟旁",
+                "修复：更新日志页影视车标志和版本号不显示，左票根改顶对齐",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
@@ -10831,7 +10832,10 @@ public class SettingsActivity extends TvActivity {
         // 左票根
         LinearLayout stub = new LinearLayout(this);
         stub.setOrientation(LinearLayout.VERTICAL);
-        stub.setGravity(Gravity.CENTER_VERTICAL);
+        // 票根顶对齐：条目很多时整卡很高，垂直居中会把 logo/版本号
+        // 沉到卡片中段、首屏看不见（真机反馈左半边空白）。
+        stub.setGravity(Gravity.TOP);
+        stub.setPadding(0, Ui.dp(this, 6), 0, 0);
         // 左票根放影视车艺术字：字标是深底配色，垫深色圆角底保证
         // 在浅色票面上看得清，与顶栏/关于页同一字标。
         LinearLayout stubLogo = new LinearLayout(this);
@@ -10869,7 +10873,7 @@ public class SettingsActivity extends TvActivity {
         // 打孔线
         TextView holes = heroText("●\n●\n●\n●\n●\n●\n●\n●\n●\n●", 9, 0xFF1C1D22, false);
         holes.setLineSpacing(0, 2.1f);
-        holes.setGravity(Gravity.CENTER);
+        holes.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams holesLp = new LinearLayout.LayoutParams(
                 Ui.dp(this, 24), ViewGroup.LayoutParams.MATCH_PARENT);
         holesLp.leftMargin = Ui.dp(this, 14);
