@@ -416,6 +416,7 @@ public class MainActivity extends TvActivity {
         if (loginGateLaunched && YscLogin.isLoggedIn()) {
             // 登录框/扫码登录完成回来：切到影视车接口强制刷新首页
             loginGateLaunched = false;
+            apiVerifyNoticeDone = false; // 登录后进主页重新提示验证接口
             shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
             reloadConfig(true);
             maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
@@ -524,6 +525,9 @@ public class MainActivity extends TvActivity {
     }
 
     private boolean loginGateLaunched = false;
+    // 进入主页验证接口提示：每进程只提示一轮（正在验证/验证成功），
+    // 失败走原有状态提示；后续切接口/刷新已有各自提示不重复刷。
+    private boolean apiVerifyNoticeDone = false;
 
     /** 登录门：未登录先弹登录框（账号/密码/imei，可扫码登录）。 */
     private void showLoginGate() {
@@ -2511,7 +2515,7 @@ public class MainActivity extends TvActivity {
             return;
         }
         configLoading = true;
-        setStatus("");
+        setStatus(apiVerifyNoticeDone ? "" : "正在验证接口…");
         new Thread(() -> {
             ApiConfig.get().loadConfig(!forceRefresh, new ApiConfig.LoadConfigCallback() {
                 @Override public void success() {
@@ -2609,6 +2613,10 @@ public class MainActivity extends TvActivity {
         clearFolder();
         sourceBtn.setText(home.getName());
         updateApiLogo();
+        if (!apiVerifyNoticeDone) {
+            apiVerifyNoticeDone = true;
+            Toast.makeText(this, "接口验证成功", Toast.LENGTH_SHORT).show();
+        }
         loadSort();
         // 首页就绪后空闲预取其他接口配置，下次切换直接命中缓存。
         try {
