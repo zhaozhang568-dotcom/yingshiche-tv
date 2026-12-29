@@ -32,12 +32,15 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
     private String title = "";
     private final Map<String, String> headers = new HashMap<>();
     private boolean prepared = false;
+    private long startPosition = 0;
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         url = getIntent() == null ? "" : getIntent().getStringExtra("url");
         if (url == null) url = "";
+        startPosition = getIntent() == null ? 0
+                : getIntent().getLongExtra("position", 0);
         title = getIntent() == null ? "" : getIntent().getStringExtra("title");
         if (title == null) title = "";
         try {
@@ -93,6 +96,11 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
                     runOnUiThread(() -> {
                         prepared = true;
                         status.setVisibility(View.GONE);
+                        // 播放中切内核进来：续到切换前进度
+                        if (startPosition > 0) {
+                            try { player.seekTo(startPosition); } catch (Throwable ignored) {}
+                            startPosition = 0;
+                        }
                         // LUT 调色挂 lut3d 滤镜；起播后补挂一次防 vf 链被重置
                         YscLut.apply(YscMpvActivity.this, player);
                         status.postDelayed(() -> {
