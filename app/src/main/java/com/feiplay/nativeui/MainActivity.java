@@ -1925,7 +1925,11 @@ public class MainActivity extends TvActivity {
             openFolder(v, pos);
             return;
         }
-        startActivity(Ui.detailIntent(this, sk, v.id, v.name, v.pic));
+        String catName = folderTitle != null && !folderTitle.isEmpty()
+                ? folderTitle
+                : categoryIndex >= 0 && categoryIndex < categories.size()
+                ? categories.get(categoryIndex).name : "";
+        startActivity(Ui.detailIntent(this, sk, v.id, v.name, v.pic, catName));
     }
 
     /** 点文件夹条目：整层压栈，首页内按条目站源+id 拉下一层（照 A，不弹新界面）。 */
