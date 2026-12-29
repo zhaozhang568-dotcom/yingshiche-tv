@@ -484,7 +484,7 @@ internal fun TvDetailTheater(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    itemsIndexed(visible, key = { _, pair -> pair.first }) { pos, pair ->
+                    itemsIndexed(visible, key = { pos, pair -> pos.toString() + "-" + pair.first }) { pos, pair ->
                         val (index, episode) = pair
                         val meta = state.episodeMeta.getOrNull(index)
                         TvTheaterEpisodeCell(
@@ -518,7 +518,7 @@ internal fun TvDetailTheater(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    itemsIndexed(visible, key = { _, pair -> pair.first }) { _, pair ->
+                    itemsIndexed(visible, key = { pos, pair -> pos.toString() + "-" + pair.first }) { _, pair ->
                         val (index, episode) = pair
                         val meta = state.episodeMeta.getOrNull(index)
                         val still = episode.displayImage.ifBlank {
