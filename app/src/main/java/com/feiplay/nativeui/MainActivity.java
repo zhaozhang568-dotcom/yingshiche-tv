@@ -44,8 +44,6 @@ import java.util.List;
 public class MainActivity extends TvActivity {
     private static final int COLUMNS = 6;
     private final Handler main = new Handler(Looper.getMainLooper());
-    // 首页根状态连按两次返回才退出：记第一次返回时刻，2 秒内第二次才 finish。
-    private long lastHomeBackAt = 0L;
     private Button homeBtn;
     private final java.util.List<Button> navBtns = new ArrayList<>();
     private Button sourceBtn;
@@ -1904,12 +1902,13 @@ public class MainActivity extends TvActivity {
         lastPosterKey = (TextUtils.isEmpty(v.sourceKey) ? sourceKey : v.sourceKey)
                 + "|" + v.id;
         String sk = TextUtils.isEmpty(v.sourceKey) ? sourceKey : v.sourceKey;
-        if (Ui.isFolder(v)) {
-            openFolder(v, pos);
-            return;
-        }
+        // action 先于 folder：tag 混写（folder,action）的开关条目别被当文件夹下钻
         if (Ui.isActionItem(v, sk)) {
             Ui.handleAction(this, v, sk, this::loadCurrentCategory, focusView);
+            return;
+        }
+        if (Ui.isFolder(v)) {
+            openFolder(v, pos);
             return;
         }
         startActivity(Ui.detailIntent(this, sk, v.id, v.name, v.pic));
@@ -2734,8 +2733,17 @@ public class MainActivity extends TvActivity {
             String kb = (TextUtils.isEmpty(b.sourceKey) ? sourceKey : b.sourceKey)
                     + "|" + b.id;
             if (!ka.equals(kb)) return false;
+            // 同 id 状态会变（盘搜开关 已关闭→已开启）：名字/备注/图变了必须重绑，
+            // 只比身份会把新状态吞掉，点完开关看着没动。
+            if (!eq(a.name, b.name) || !eq(a.note, b.note)
+                    || !eq(a.pic, b.pic) || !eq(a.tag, b.tag)
+                    || !eq(a.action, b.action)) return false;
         }
         return true;
+    }
+
+    private static boolean eq(String x, String y) {
+        return x == null ? y == null : x.equals(y);
     }
 
     private void loadSort() {
@@ -3957,8 +3965,6 @@ public class MainActivity extends TvActivity {
         noteUserKey(event);
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int code = event.getKeyCode();
-            // 按了别的键就取消待退出状态，避免隔着操作误凑成两次返回。
-            if (code != KeyEvent.KEYCODE_BACK) lastHomeBackAt = 0L;
             View cur = getCurrentFocus();
             // 欢迎信焦点陷阱：只能在同意/不同意之间移动或确认，
             // 方向键不许逃到下层导航/海报，返回键不生效（照原版 A）。
@@ -4224,52 +4230,31 @@ public class MainActivity extends TvActivity {
                 hideApiPicker();
                 return true;
             }
-            if (!folderStack.isEmpty()) {
-                lastHomeBackAt = 0L;
-                closeFolder();
-                return true;
-            }
+            if (!folderStack.isEmpty()) { closeFolder(); return true; }
             View f = getCurrentFocus();
             // 导航其余项（直播/短剧/搜索/收藏/历史/设置）按返回回「首页」，不直接退应用。
             if (f != null && f != homeBtn && navBtns.contains(f)) {
-                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
             if (f == sourceBtn || f == apiLogoBtn || f == filterToggleBtn
                     || f == bannerView || sideIndexOf(f) >= 0) {
-                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
             if (f == posterGrid
                     || (f != null && f != homeBtn && isDescendant(posterGrid, f))) {
-                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
             if (f != null && isDescendant(categoryList, f)) {
-                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
             if (f != null && filterList != null && isDescendant(filterList, f)) {
-                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
-            // 已在首页根状态（焦点在「首页」或无其它可返回层级）：
-            // 第一次返回只提示，2 秒内再按一次才退出软件；长按连发不计数。
-            if (event.getRepeatCount() > 0) return true;
-            long now = android.os.SystemClock.elapsedRealtime();
-            if (lastHomeBackAt != 0L && now - lastHomeBackAt <= 2000L) {
-                lastHomeBackAt = 0L;
-                finish();
-            } else {
-                lastHomeBackAt = now;
-                Toast.makeText(this, "再按一次退出", Toast.LENGTH_SHORT).show();
-            }
-            return true;
         }
         return super.dispatchKeyEvent(event);
     }
