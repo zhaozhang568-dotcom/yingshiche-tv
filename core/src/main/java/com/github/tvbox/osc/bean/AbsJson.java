@@ -119,6 +119,8 @@ public class AbsJson implements Serializable {
         public String year;
         public String vodYear;
         public String action;
+        /** 部分源把 action 写成 vod_action，开关类条目靠它触发，不认就点不动。 */
+        public String vod_action;
         /** 结构化图文详情（blocks 数组），对象或 JSON 字符串两种写法都有源在用 */
         /** 列表项自带的展示风格（对象或字符串） */
         public Object style;
@@ -135,7 +137,8 @@ public class AbsJson implements Serializable {
             Movie.Video video = new Movie.Video();
             video.tag = vod_tag;
             video.yearText = nonNumericYearText();
-            video.action = action;
+            String act = firstNonBlank(action, vod_action);
+            video.action = act.isEmpty() ? null : act;
             video.last = vod_time;
             video.id = vod_id;
             try {
