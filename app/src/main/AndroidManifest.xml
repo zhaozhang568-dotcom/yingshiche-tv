@@ -90,11 +90,6 @@
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity
-            android:name=".YscAudioActivity"
-            android:exported="false"
-            android:screenOrientation="landscape"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
-        <activity
             android:name=".DetailActivity"
             android:exported="false"
             android:screenOrientation="landscape"
