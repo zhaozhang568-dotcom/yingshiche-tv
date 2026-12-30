@@ -3021,10 +3021,29 @@ public class SettingsActivity extends TvActivity {
         String port = Prefs.str("ysc_node_project" + (slot + 1) + "_port",
                 slot == 0 ? Prefs.str("ysc_node_project_port", String.valueOf(defPort))
                         : String.valueOf(defPort));
+        YscNodeProject.Options nodeOpts = YscNodeProject.options(slot);
+        String[] nodeOptLabels = {"服务模式", "异常后自动重启", "启动前自动安装依赖",
+                "开软件自启", "npm 兼容模式"};
+        String[] nodeOptDescs = {"等待项目开始监听；关闭后可运行 build、test 等命令",
+                "仅针对异常退出；手动停止不会自动重启",
+                "缺少依赖时先运行 npm，装完自动启动",
+                "打开应用后自动启动这个项目，适合常驻服务",
+                "跳过全部生命周期脚本，包括 postinstall"};
         showForm(new String[]{"Node 项目 " + (slot + 1) + " 目录或入口文件 /storage/emulated/0/…",
                         "端口（四个项目各用各的，默认 " + defPort + "）"},
                 new String[]{path, port},
-                new String[]{"启动项目", "导入项目", "安装依赖", "停止项目", "日志", "取消"}, r -> {
+                new String[]{"启动项目", "导入项目", "安装依赖", "停止项目", "日志", "取消"},
+                nodeOptLabels, nodeOptDescs,
+                new boolean[]{nodeOpts.serviceMode, nodeOpts.autoRestart,
+                        nodeOpts.autoInstall, nodeOpts.autoStart,
+                        nodeOpts.ignoreScripts},
+                (idx, val) -> {
+                    YscNodeProject.setOption(slot, idx, val);
+                    setStatus("Node 项目 " + (slot + 1) + " " + nodeOptLabels[idx]
+                            + (val ? "已开启" : "已关闭")
+                            + (idx == 3 ? "，下次打开软件生效。"
+                                    : "，下次启动生效。"));
+                }, r -> {
                     String p = r.length > 1 ? r[1].trim() : "";
                     int pt;
                     try { pt = Integer.parseInt(r.length > 2 ? r[2].trim() : String.valueOf(defPort)); }
@@ -3315,7 +3334,22 @@ public class SettingsActivity extends TvActivity {
         }, "node-import-uri").start();
     }
 
+    private static String toggleText(String label, String desc, boolean on) {
+        return label + "：" + (on ? "已开启" : "已关闭")
+                + (desc == null || desc.isEmpty() ? "" : " · " + desc);
+    }
+
     private void showForm(String[] hints, String[] values, String[] buttons,
+                          java.util.function.Consumer<String[]> onButton) {
+        showForm(hints, values, buttons, null, null, null, null, onButton);
+    }
+
+    /** 带开关行的表单（Node 项目运行选项）：开关遥控上下可达、确认切换，
+     *  切换即回调保存；焦点链显式串起扫码钮→输入框→开关→按钮行。 */
+    private void showForm(String[] hints, String[] values, String[] buttons,
+                          String[] toggleLabels, String[] toggleDescs,
+                          boolean[] toggleValues,
+                          java.util.function.BiConsumer<Integer, Boolean> onToggle,
                           java.util.function.Consumer<String[]> onButton) {
         int fromRow = rightRows.indexOf(getCurrentFocus());
         if (fromRow >= 0) returnRowIndex = fromRow;
@@ -3378,6 +3412,47 @@ public class SettingsActivity extends TvActivity {
             transientArea.addView(e, lp);
             formInputs.add(e);
         }
+        java.util.List<Button> toggleBtns = new ArrayList<>();
+        if (toggleLabels != null && toggleLabels.length > 0) {
+            TextView optHead = Ui.text(this,
+                    "运行选项（遥控上下选，确认切换；常用项默认开启）", 14, Ui.MUTED);
+            LinearLayout.LayoutParams ohLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            ohLp.topMargin = Ui.dp(this, 16);
+            transientArea.addView(optHead, ohLp);
+            boolean[] toggleState = toggleValues == null
+                    ? new boolean[toggleLabels.length] : toggleValues.clone();
+            for (int i = 0; i < toggleLabels.length; i++) {
+                final int ti = i;
+                Button tb = Ui.capsule(this, toggleText(toggleLabels[i],
+                        toggleDescs != null && i < toggleDescs.length
+                                ? toggleDescs[i] : "", toggleState[i]));
+                tb.setBackground(cardBg(128, 14));
+                tb.setTextColor(rowTextColor(Color.WHITE));
+                tb.setTextSize(Ui.sp(this, 14));
+                tb.setSingleLine(true);
+                tb.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                tb.setGravity(android.view.Gravity.CENTER_VERTICAL
+                        | android.view.Gravity.START);
+                tb.setPadding(Ui.dp(this, PAD_DP), 0, Ui.dp(this, PAD_DP), 0);
+                tb.setOnFocusChangeListener((v, focused) -> {
+                    if (focused) scrollRightTo(v);
+                });
+                tb.setOnClickListener(v -> {
+                    toggleState[ti] = !toggleState[ti];
+                    tb.setText(toggleText(toggleLabels[ti],
+                            toggleDescs != null && ti < toggleDescs.length
+                                    ? toggleDescs[ti] : "", toggleState[ti]));
+                    if (onToggle != null) onToggle.accept(ti, toggleState[ti]);
+                });
+                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 44));
+                tLp.topMargin = Ui.dp(this, 8);
+                transientArea.addView(tb, tLp);
+                toggleBtns.add(tb);
+            }
+        }
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < buttons.length; i++) {
@@ -3418,6 +3493,26 @@ public class SettingsActivity extends TvActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.topMargin = Ui.dp(this, 16);
         transientArea.addView(row, rlp);
+        if (!toggleBtns.isEmpty()) {
+            // 显式焦点链：扫码钮→输入框→五项开关→按钮行，遥控上下一路可达，
+            // 不靠几何猜测（输入框/开关高度不一时几何焦点容易跳过）。
+            java.util.List<View> chain = new ArrayList<>(formInputs);
+            chain.addAll(toggleBtns);
+            for (View v : chain)
+                if (v.getId() == View.NO_ID) v.setId(View.generateViewId());
+            for (Button b : formButtons)
+                if (b.getId() == View.NO_ID) b.setId(View.generateViewId());
+            for (int i = 0; i < chain.size(); i++) {
+                if (i + 1 < chain.size())
+                    chain.get(i).setNextFocusDownId(chain.get(i + 1).getId());
+                else if (!formButtons.isEmpty())
+                    chain.get(i).setNextFocusDownId(formButtons.get(0).getId());
+                if (i > 0)
+                    chain.get(i).setNextFocusUpId(chain.get(i - 1).getId());
+            }
+            for (Button b : formButtons)
+                b.setNextFocusUpId(toggleBtns.get(toggleBtns.size() - 1).getId());
+        }
         View firstInput = null;
         for (View fv : formInputs) if (fv instanceof EditText) { firstInput = fv; break; }
         if (firstInput != null) {
@@ -8787,6 +8882,7 @@ public class SettingsActivity extends TvActivity {
                 "更新：Node 项目新增导入项目，选目录登记原目录启动，可安装依赖、看项目日志",
                 "修复：Node 项目填写路径不能启动，识别 start 脚本和常见入口，失败给出具体原因",
                 "修复：Node 项目启动报缺少 libnode_runner.so，执行器与运行时文件随包补齐",
+                "更新：Node 项目新增运行选项，服务模式、异常自动重启、开软件自启默认开启，启动前自动安装依赖、npm 兼容模式可遥控开关",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
