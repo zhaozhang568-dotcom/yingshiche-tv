@@ -214,7 +214,7 @@ public class DefaultConfig {
     }
 
     private static final Pattern LOCAL_PROXY = Pattern.compile(
-            "(?i)(https?)://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::(\\d+))?/proxy(\\?.*)?");
+            "(?i)(https?)://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::(\\d+))?/proxy/?(\\?.*)?");
 
     // 端口探活缓存：活 30 秒、死 5 秒，避免每条地址都连一次
     private static final ConcurrentHashMap<Integer, long[]> LOCAL_PORT_PROBE = new ConcurrentHashMap<>();
