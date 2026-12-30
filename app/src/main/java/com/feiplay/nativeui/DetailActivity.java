@@ -7154,7 +7154,7 @@ public class DetailActivity extends TvActivity {
     private void maybePreloadNext(long pos, long dur) {
         if (player == null || episodeIndex < 0 || dur <= 0
                 || !player.isPlaying()) return;
-        if (!Prefs.bool("mobile_next_preload", false)) {
+        if (!Prefs.bool("mobile_next_preload_v2", false)) {
             if (preloadIdx >= 0 || preloadQueued) cancelPreload();
             return;
         }
