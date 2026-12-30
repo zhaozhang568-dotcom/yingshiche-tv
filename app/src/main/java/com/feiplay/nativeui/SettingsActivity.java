@@ -3500,7 +3500,7 @@ public class SettingsActivity extends TvActivity {
             chain.addAll(toggleBtns);
             for (View v : chain)
                 if (v.getId() == View.NO_ID) v.setId(View.generateViewId());
-            for (Button b : formButtons)
+            for (View b : formButtons)
                 if (b.getId() == View.NO_ID) b.setId(View.generateViewId());
             for (int i = 0; i < chain.size(); i++) {
                 if (i + 1 < chain.size())
@@ -3510,7 +3510,7 @@ public class SettingsActivity extends TvActivity {
                 if (i > 0)
                     chain.get(i).setNextFocusUpId(chain.get(i - 1).getId());
             }
-            for (Button b : formButtons)
+            for (View b : formButtons)
                 b.setNextFocusUpId(toggleBtns.get(toggleBtns.size() - 1).getId());
         }
         View firstInput = null;
