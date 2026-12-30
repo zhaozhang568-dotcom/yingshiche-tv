@@ -70,8 +70,8 @@ public final class ExoEngine {
         }
         xyz.doikki.videoplayer.exo.OkHttpDataSource.Factory okFactory =
                 new xyz.doikki.videoplayer.exo.OkHttpDataSource.Factory(httpClient())
-                        .setUserAgent(ua)
-                        .setDefaultRequestProperties(rest);
+                        .setUserAgent(ua);
+        okFactory.setDefaultRequestProperties(rest);
         return new DefaultDataSource.Factory(context, okFactory);
     }
 
