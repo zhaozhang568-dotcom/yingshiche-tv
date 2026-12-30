@@ -44,10 +44,13 @@ object YscNodeProject {
         @JvmField val hasPackageJson: Boolean,
         @JvmField val hasLockfile: Boolean,
         @JvmField val hasDependencies: Boolean = false,
+        /** 声明了却没装全的依赖名（node_modules 在但缺包/缺入口也算）。 */
+        @JvmField val missingDependencies: List<String> = emptyList(),
     )
 
-    /** 运行选项（照手机端五项）：服务模式、异常后自动重启、开软件自启
-     *  是常驻服务常用项，默认开启；自动安装依赖、npm 兼容模式默认关闭。 */
+    /** 运行选项（照手机端五项）：服务模式、异常后自动重启、启动前自动
+     *  安装依赖、开软件自启是常驻服务常用项，电视上默认开启（缺依赖
+     *  自愈，不用遥控进设置手动装）；npm 兼容模式默认关闭。 */
     class Options(
         @JvmField val serviceMode: Boolean,
         @JvmField val autoRestart: Boolean,
@@ -58,7 +61,7 @@ object YscNodeProject {
 
     private val optionSuffixes = arrayOf(
         "service", "restart", "autoinstall", "autostart", "ignorescripts")
-    private val optionDefaults = booleanArrayOf(true, true, false, true, false)
+    private val optionDefaults = booleanArrayOf(true, true, true, true, false)
 
     private fun optionKey(slot: Int, index: Int): String =
         "ysc_node_project${slot + 1}_opt_${optionSuffixes[index]}"
@@ -180,6 +183,128 @@ object YscNodeProject {
             (json.optJSONObject("devDependencies")?.length() ?: 0) > 0
     }
 
+    /** 包目录入口是否真在：package.json 在、exports/main 指的文件在。
+     *  只看 node_modules 目录在不在会漏掉「目录在、包没拷全」，
+     *  启动才报 Cannot find package .../node-fetch/index.js。 */
+    private fun packageEntryExists(dir: File): Boolean {
+        val pkg = File(dir, "package.json")
+        if (!dir.isDirectory) return false
+        if (!pkg.isFile) {
+            // 本地目录依赖可能没 package.json，有入口文件就算装上了。
+            return listOf("index.js", "index.mjs", "index.cjs")
+                .any { File(dir, it).isFile }
+        }
+        val json = runCatching {
+            JSONObject(pkg.readText(Charsets.UTF_8).removePrefix("\uFEFF"))
+        }.getOrNull() ?: return false
+        fun entryFile(relative: String): Boolean {
+            if (relative.isBlank() || relative.contains('*')) return true
+            val clean = relative.removePrefix("./")
+            return listOf(clean, "$clean.js", "$clean.mjs", "$clean.cjs",
+                "$clean/index.js", "$clean/index.mjs", "$clean/index.cjs")
+                .any { File(dir, it).isFile }
+        }
+        fun exportValue(value: Any?): Boolean? = when (value) {
+            is String -> entryFile(value)
+            is org.json.JSONArray -> (0 until value.length())
+                .any { exportValue(value.opt(it)) == true }
+            is JSONObject -> listOf("default", "import", "require", "node")
+                .firstNotNullOfOrNull { key ->
+                    if (value.has(key)) exportValue(value.opt(key)) else null
+                } ?: value.keys().asSequence()
+                    .firstNotNullOfOrNull { exportValue(value.opt(it)) }
+            else -> null
+        }
+        val exports = json.opt("exports")
+        if (exports != null) {
+            val rootExport = when (exports) {
+                is JSONObject -> if (exports.has(".")) exports.opt(".")
+                    else return exports.keys().asSequence()
+                        .filter { it.startsWith("./") }
+                        .any { exportValue(exports.opt(it)) == true }
+                else -> exports
+            }
+            return exportValue(rootExport) ?: true
+        }
+        val main = json.optString("main").takeIf { it.isNotBlank() }
+        if (main != null) return entryFile(main)
+        return listOf("index.js", "index.mjs", "index.cjs", "index.json")
+            .any { File(dir, it).isFile }
+    }
+
+    private val packageNamePattern =
+        Regex("^(@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9_][A-Za-z0-9._-]*$")
+
+    /**
+     * 没装全的依赖：package.json 声明的 dependencies 逐个核入口，
+     * 再对 package-lock.json 里非 dev、非 optional 的包核目录与
+     * package.json（传递依赖缺失也抓得到，如 node-fetch 的子依赖）。
+     */
+    private fun missingDependencies(root: File): List<String> {
+        val missing = linkedSetOf<String>()
+        val pkg = File(root, "package.json")
+        if (pkg.isFile && pkg.length() <= 2L * 1024 * 1024) {
+            val json = runCatching {
+                JSONObject(pkg.readText(Charsets.UTF_8).removePrefix("\uFEFF"))
+            }.getOrNull()
+            val deps = json?.optJSONObject("dependencies")
+            deps?.keys()?.forEach { name ->
+                if (packageNamePattern.matches(name) &&
+                    !packageEntryExists(File(root, "node_modules/$name"))
+                ) missing += name
+            }
+        }
+        val lock = File(root, "package-lock.json")
+        if (lock.isFile && lock.length() <= 8L * 1024 * 1024) {
+            val packages = runCatching {
+                JSONObject(lock.readText(Charsets.UTF_8).removePrefix("\uFEFF"))
+                    .optJSONObject("packages")
+            }.getOrNull()
+            packages?.keys()?.forEach { key ->
+                if (!key.contains("node_modules/")) return@forEach
+                val meta = packages.optJSONObject(key) ?: return@forEach
+                if (meta.optBoolean("dev") || meta.optBoolean("optional") ||
+                    meta.optBoolean("devOptional") ||
+                    meta.optBoolean("inBundle")
+                ) {
+                    return@forEach
+                }
+                val dir = File(root, key)
+                if (!dir.isDirectory ||
+                    (!File(dir, "package.json").isFile &&
+                        listOf("index.js", "index.mjs", "index.cjs")
+                            .none { File(dir, it).isFile })
+                ) {
+                    missing += key.substringAfterLast("node_modules/")
+                }
+            }
+        }
+        return missing.toList()
+    }
+
+    /** 缺依赖摘要文案：缺 node-fetch 等 3 个。 */
+    private fun missingSummary(missing: List<String>): String =
+        "缺 " + missing.take(4).joinToString("、") +
+            if (missing.size > 4) " 等 ${missing.size} 个" else ""
+
+    /** 从 Node 报错里认缺的包名；认不出返回 null。 */
+    private fun missingModuleName(text: String): String? {
+        if (!text.contains("Cannot find package") &&
+            !text.contains("Cannot find module") &&
+            !text.contains("ERR_MODULE_NOT_FOUND") &&
+            !text.contains("MODULE_NOT_FOUND")
+        ) return null
+        val quoted = Regex("Cannot find (?:package|module) '([^']+)'")
+            .find(text)?.groupValues?.get(1) ?: return "依赖"
+        val afterModules = quoted.substringAfterLast("node_modules/", "")
+        val path = if (afterModules.isNotEmpty()) afterModules else quoted
+        val parts = path.split('/').filter { it.isNotBlank() }
+        if (parts.isEmpty()) return "依赖"
+        return if (parts[0].startsWith("@") && parts.size > 1) {
+            parts[0] + "/" + parts[1]
+        } else parts[0]
+    }
+
     private val fallbackEntries = listOf(
         "index.js", "index.mjs", "index.cjs",
         "server.js", "server.mjs", "server.cjs", "app.js",
@@ -284,16 +409,20 @@ object YscNodeProject {
             }
             val dir = target.parentFile
                 ?: throw IllegalArgumentException("入口文件没有所在目录：$path")
+            val missing = missingDependencies(dir)
             return ProjectInfo(
                 name = dir.name.ifBlank { target.name },
                 directory = dir.absolutePath,
                 description = "node ${target.name}",
-                warning = "",
+                warning = if (missing.isEmpty()) "" else
+                    "依赖未装全（${missingSummary(missing)}），" +
+                        "先点「安装依赖」",
                 executable = "node",
                 arguments = listOf(target.absolutePath),
                 hasPackageJson = File(dir, "package.json").isFile,
                 hasLockfile = File(dir, "package-lock.json").isFile,
                 hasDependencies = hasDependencies(dir),
+                missingDependencies = missing,
             )
         }
         require(target.isDirectory) { "填的路径不是目录：$path" }
@@ -329,7 +458,11 @@ object YscNodeProject {
             hasDeps = (json.optJSONObject("dependencies")?.length() ?: 0) > 0 ||
                 (json.optJSONObject("devDependencies")?.length() ?: 0) > 0
         }
-        if (hasDeps && !File(root, "node_modules").isDirectory) {
+        val missing = missingDependencies(root)
+        if (missing.isNotEmpty()) {
+            warnings += "依赖未装全（${missingSummary(missing)}），" +
+                "先点「安装依赖」"
+        } else if (hasDeps && !File(root, "node_modules").isDirectory) {
             warnings += "依赖未安装（没有 node_modules），启动报缺模块时先点「安装依赖」"
         }
         val warning = warnings.joinToString("；")
@@ -351,7 +484,7 @@ object YscNodeProject {
                         name, root.absolutePath,
                         "npm start → node ${parsed[1]}", warning,
                         "node", listOf(entry.absolutePath) + parsed.drop(2),
-                        pkgFile.isFile, hasLock, hasDeps,
+                        pkgFile.isFile, hasLock, hasDeps, missing,
                     )
                 }
                 // start 指向的入口不存在时不硬失败，落到下面识别并提示。
@@ -360,6 +493,7 @@ object YscNodeProject {
             return ProjectInfo(
                 name, root.absolutePath, "npm run start", warnings.joinToString("；"),
                 "npm", listOf("run", "start"), pkgFile.isFile, hasLock, hasDeps,
+                missing,
             )
         }
         // 2) package.json main（带扩展名/目录 index 解析）。
@@ -379,6 +513,7 @@ object YscNodeProject {
         return ProjectInfo(
             name, root.absolutePath, "node $rel", warnings.joinToString("；"),
             "node", listOf(entry.absolutePath), pkgFile.isFile, hasLock, hasDeps,
+            missing,
         )
     }
 
@@ -561,16 +696,33 @@ object YscNodeProject {
                 Hawk.put("ysc_node_project${slot + 1}_name", info.name)
                 appendLog(slot, "启动 ${info.name}：${info.description}，端口 $port")
                 if (info.warning.isNotBlank()) appendLog(slot, info.warning)
+                if (info.missingDependencies.isNotEmpty() && !opts.autoInstall) {
+                    // 缺包直接启动只会报 Cannot find package 并被自动
+                    // 重启反复拉起；先说清缺什么、点哪里装。
+                    val msg = "缺少依赖（${missingSummary(info.missingDependencies)}），" +
+                        "先点「安装依赖」装完再启动，" +
+                        "或打开「启动前自动安装依赖」"
+                    state.lastError = msg
+                    appendLog(slot, msg)
+                    onStatus("$label $msg。")
+                    return@launch
+                }
                 onStatus(
                     "$label 启动中：${info.name}（${info.description}），端口 $port…" +
                         if (info.warning.isNotBlank()) " ${info.warning}。" else "")
                 state.job = scope.launch {
-                    // 启动前自动安装依赖（照手机端）：缺 node_modules 才装，
-                    // 装失败不硬启动。
+                    var runInfo = info
+                    // 启动前自动安装依赖：node_modules 在但缺包/缺入口
+                    // （如 node-fetch 没拷全）同样要装，装完复核，
+                    // 还缺就不硬启动。
                     if (opts.autoInstall && info.hasDependencies &&
-                        !File(info.directory, "node_modules").isDirectory
+                        (info.missingDependencies.isNotEmpty() ||
+                            !File(info.directory, "node_modules").isDirectory)
                     ) {
-                        appendLog(slot, "启动前自动安装依赖…")
+                        appendLog(slot, "启动前自动安装依赖…" +
+                            if (info.missingDependencies.isNotEmpty())
+                                "（${missingSummary(info.missingDependencies)}）"
+                            else "")
                         onStatus("$label 缺少依赖，正在自动安装，装完自动启动…")
                         val installed = runInstall(
                             app, slot, info, opts.ignoreScripts, onStatus, label)
@@ -583,8 +735,19 @@ object YscNodeProject {
                         if (state.manualStop || generation != state.generation) {
                             return@launch
                         }
+                        runInfo = runCatching { inspect(path) }.getOrDefault(info)
+                        if (runInfo.missingDependencies.isNotEmpty()) {
+                            val msg = "依赖装完仍不全" +
+                                "（${missingSummary(runInfo.missingDependencies)}），" +
+                                "未启动，详情看项目日志"
+                            state.lastError = msg
+                            appendLog(slot, msg)
+                            onStatus("$label $msg。")
+                            return@launch
+                        }
                     }
                     var attempts = 0
+                    var installRetried = false
                     while (true) {
                         var failure: String? = null
                         var stopped = false
@@ -594,16 +757,16 @@ object YscNodeProject {
                                 RuntimeRequest(
                                     taskId = taskId(slot),
                                     projectId = taskId(slot),
-                                    workingDirectory = info.directory,
-                                    executable = info.executable,
-                                    arguments = info.arguments,
+                                    workingDirectory = runInfo.directory,
+                                    executable = runInfo.executable,
+                                    arguments = runInfo.arguments,
                                     environment = mapOf("PORT" to port.toString()),
                                     // 服务模式关：不等监听，可跑一次性命令。
                                     serviceMode = opts.serviceMode,
                                     expectedPort = if (opts.serviceMode) port else null,
                                     startupTimeoutMs = 60_000,
                                     operation = "run",
-                                    projectDirectory = info.directory,
+                                    projectDirectory = runInfo.directory,
                                 )
                             ) { event ->
                                 when (event.kind) {
@@ -625,8 +788,17 @@ object YscNodeProject {
                                         appendLog(slot, event.message)
                                     RuntimeEventKind.ERROR -> {
                                         appendLog(slot, "出错：${event.message}")
-                                        onStatus("$label 出错：" + event.message.take(160) +
-                                            "（详情看项目日志）")
+                                        val missingName =
+                                            missingModuleName(event.message)
+                                        onStatus(
+                                            if (missingName != null) {
+                                                "$label 缺少依赖 $missingName，" +
+                                                    "先点「安装依赖」装完再启动。"
+                                            } else {
+                                                "$label 出错：" +
+                                                    event.message.take(160) +
+                                                    "（详情看项目日志）"
+                                            })
                                     }
                                     else -> {}
                                 }
@@ -655,6 +827,39 @@ object YscNodeProject {
                             onStatus("$label 已退出。")
                             break
                         }
+                        // 缺包失败重启多少次都一样：自动安装开着就装一次
+                        // 再试（传递/未声明依赖），关着就说清点哪里装，
+                        // 不进自动重启循环。
+                        val missingName = missingModuleName(failure)
+                        if (missingName != null) {
+                            if (opts.autoInstall && !installRetried &&
+                                runInfo.hasPackageJson
+                            ) {
+                                installRetried = true
+                                appendLog(slot,
+                                    "缺依赖 $missingName，自动安装后重试…")
+                                onStatus("$label 缺少依赖 $missingName，" +
+                                    "正在自动安装，装完自动启动…")
+                                val installed = runInstall(
+                                    app, slot, runInfo, opts.ignoreScripts,
+                                    onStatus, label)
+                                if (state.manualStop ||
+                                    generation != state.generation
+                                ) break
+                                if (installed) {
+                                    runInfo = runCatching { inspect(path) }
+                                        .getOrDefault(runInfo)
+                                    continue
+                                }
+                            }
+                            val msg = "缺少依赖 $missingName，" +
+                                "先点「安装依赖」装完再启动"
+                            state.lastError = msg
+                            appendLog(slot, "已退出：$failure")
+                            appendLog(slot, msg)
+                            onStatus("$label $msg。")
+                            break
+                        }
                         state.lastError = failure
                         // 异常后自动重启（照手机端）：最多 3 次，1/2/4 秒退避；
                         // 手动停止不重启（manualStop/generation 判定）。
@@ -673,7 +878,7 @@ object YscNodeProject {
                             "（$attempts/3）…")
                         delay(delayMs)
                         if (state.manualStop || generation != state.generation) break
-                        appendLog(slot, "自动重启第 $attempts 次：${info.description}")
+                        appendLog(slot, "自动重启第 $attempts 次：${runInfo.description}")
                     }
                 }
             } catch (t: Throwable) {
@@ -827,8 +1032,21 @@ object YscNodeProject {
                 state.lastError = ""
                 state.manualStop = false
                 state.job = scope.launch {
-                    runInstall(app, slot, info,
+                    val ok = runInstall(app, slot, info,
                         options(slot).ignoreScripts, onStatus, label)
+                    if (ok) {
+                        val after = runCatching { inspect(path) }.getOrNull()
+                        if (after != null &&
+                            after.missingDependencies.isNotEmpty()
+                        ) {
+                            val msg = "依赖装完仍不全" +
+                                "（${missingSummary(after.missingDependencies)}），" +
+                                "详情看项目日志"
+                            state.lastError = msg
+                            appendLog(slot, msg)
+                            onStatus("$label $msg。")
+                        }
+                    }
                 }
             } catch (t: Throwable) {
                 slots[slot].lastError = t.message ?: t.javaClass.simpleName
