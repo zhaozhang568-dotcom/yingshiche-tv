@@ -158,6 +158,15 @@ tasks.matching { it.name.startsWith('merge') && it.name.endsWith('JniLibFolders'
     dependsOn "externalNativeBuild${variantSuffix}"
 }
 
+// MPV/IJK 隔离产物在 player 模块 generated 目录，app 合并资产/原生库与
+// 收集依赖前必须先 stage，避免 Gradle 隐式依赖校验失败。
+tasks.matching { (it.name.startsWith('merge') && (it.name.endsWith('Assets')
+        || it.name.endsWith('NativeLibs') || it.name.endsWith('JniLibFolders')))
+        || (it.name.startsWith('collect') && it.name.endsWith('Dependencies')) }.configureEach {
+    dependsOn ':player:stageMpvIsolated'
+    dependsOn ':player:prepareRenamedJniLibs'
+}
+
 dependencies {
     implementation project(':core')
     // app 层只真用到 RecyclerView 与注解；其余 androidx 由 core 传递引入
