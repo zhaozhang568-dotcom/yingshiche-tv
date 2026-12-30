@@ -197,7 +197,23 @@ public class DefaultConfig {
         java.util.regex.Matcher m = Pattern.compile(
                 "^(https?://)(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?(/proxy\\?.*)$",
                 Pattern.CASE_INSENSITIVE).matcher(urlOri);
-        if (m.matches()) return address + m.group(4).substring(1);
+        if (m.matches()) {
+            // 聚合代理参数里带真地址（h=https://…/index.m3u8）时直接用真地址，
+            // 本壳代理不认 do=tencent 这类动作，绕进去只会回 500。
+            try {
+                String query = m.group(4).substring(m.group(4).indexOf('?') + 1);
+                for (String pair : query.split("&")) {
+                    int eq = pair.indexOf('=');
+                    if (eq <= 0) continue;
+                    String k = pair.substring(0, eq);
+                    if (!k.equals("h") && !k.equals("u") && !k.equals("url")) continue;
+                    String v = java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
+                    if ((v.startsWith("http://") || v.startsWith("https://"))
+                            && v.contains(".m3u8")) return v;
+                }
+            } catch (Throwable ignored) {}
+            return address + m.group(4).substring(1);
+        }
         return urlOri;
     }
 

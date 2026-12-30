@@ -7586,8 +7586,13 @@ public class DetailActivity extends TvActivity {
                         player == null ? null : player.getPlayerError();
                 String host = currentPlayUrl == null ? ""
                         : android.net.Uri.parse(currentPlayUrl).getHost();
+                String keys = "";
+                try {
+                    android.net.Uri u = android.net.Uri.parse(currentPlayUrl);
+                    keys = String.join(",", u.getQueryParameterNames());
+                } catch (Throwable ignored2) {}
                 diag = "（" + (pe == null ? "?" : pe.getErrorCodeName())
-                        + " " + (host == null ? "" : host) + "）";
+                        + " " + (host == null ? "" : host) + " " + keys + "）";
             } catch (Throwable ignored) {}
             String msg = "播放出错" + diag + "，正在恢复…";
             playErrorText = msg;
