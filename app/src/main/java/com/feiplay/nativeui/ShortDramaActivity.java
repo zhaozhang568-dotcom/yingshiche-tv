@@ -2770,7 +2770,7 @@ public class ShortDramaActivity extends TvActivity {
                     stage -> {
                         if (gen != feedGen || !feedOpen) return;
                         if ("json".equals(stage))
-                            setFeedStatus("正在网页解析「" + feedEpisodeName() + "」…");
+                            setFeedStatus("正在并发解析「" + feedEpisodeName() + "」…");
                         else if ("sniff".equals(stage))
                             setFeedStatus("正在网页嗅探「" + feedEpisodeName() + "」…");
                     },

@@ -37,17 +37,6 @@ public class YscSplashActivity extends TvActivity {
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         setContentView(root);
-        // 启动视频期间低优先级预热：迁移接口行、预解析首页快照、
-        // 预加载当前接口配置与主 JAR，主页进来直接消费。
-        // 视频解码优先，预热线程最低优先级，不抢画面。
-        Thread preheat = new Thread(() -> {
-            try { YscLogin.migrateApiUrl(); } catch (Throwable ignored) {}
-            try { MainActivity.preheatHomeCache(); } catch (Throwable ignored) {}
-            // 接线对齐原版：启动页不预热接口配置/JAR，主页按原版路径加载，
-            // 避免预热 loadConfig(true) 与主页加载竞速、JAR 未就绪就进详情解析。
-        }, "ysc-startup-preheat");
-        preheat.setPriority(Thread.MIN_PRIORITY);
-        preheat.start();
         boolean first = !Hawk.get(KEY_DEPLOYED, false);
         try {
             video = new VideoView(this);

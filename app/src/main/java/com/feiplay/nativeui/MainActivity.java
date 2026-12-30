@@ -103,7 +103,6 @@ public class MainActivity extends TvActivity {
     private int pageCount = 1;
     private boolean loadingList = false;
     private boolean configLoading = false;
-    private String loadingApiUrl = "";
     private int configGeneration = 0;
     private int listGeneration = 0;
     private String lastSortSourceKey = "";
@@ -423,7 +422,6 @@ public class MainActivity extends TvActivity {
         if (loginGateLaunched && YscLogin.isLoggedIn()) {
             // 登录框/扫码登录完成回来：切到影视车接口强制刷新首页
             loginGateLaunched = false;
-            apiVerifyNoticeDone = false; // 登录后进主页重新提示验证接口
             shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
             reloadConfig(true);
             maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
@@ -534,7 +532,6 @@ public class MainActivity extends TvActivity {
     private boolean loginGateLaunched = false;
     // 进入主页验证接口提示：每进程只提示一轮（正在验证/验证成功），
     // 失败走原有状态提示；后续切接口/刷新已有各自提示不重复刷。
-    private boolean apiVerifyNoticeDone = false;
 
     /** 登录门：未登录先弹登录框（账号/密码/imei，可扫码登录）。 */
     private void showLoginGate() {
@@ -2138,7 +2135,6 @@ public class MainActivity extends TvActivity {
         showHomeCacheFor(Hawk.get(HawkConfig.API_URL, ""));
     }
 
-    // 启动视频期间预解析首页快照：主页进来直接消费，不再现解析 JSON。
     private static class ParsedHomeCache {
         String api, sourceKey, name, catId;
         int catIndex;
@@ -2146,38 +2142,6 @@ public class MainActivity extends TvActivity {
         List<Movie.Video> videos;
         java.util.Map<String, List<Movie.Video>> feeds;
     }
-    private static final Object HOME_PREHEAT_LOCK = new Object();
-    private static String preheatHomeApi = "";
-    private static boolean preheatHomeRunning = false;
-    private static ParsedHomeCache preheatedHome = null;
-
-    /** 启动页低优先级调用：后台预解析当前接口首页快照，只做一次。 */
-    static void preheatHomeCache() {
-        String api = Hawk.get(HawkConfig.API_URL, "");
-        if (TextUtils.isEmpty(api)
-                || !Prefs.bool("kp_cache_home_instant", true)) return;
-        synchronized (HOME_PREHEAT_LOCK) {
-            if (api.equals(preheatHomeApi)
-                    && (preheatHomeRunning || preheatedHome != null)) return;
-            preheatHomeApi = api;
-            preheatHomeRunning = true;
-            preheatedHome = null;
-        }
-        Thread t = new Thread(() -> {
-            ParsedHomeCache parsed = null;
-            try { parsed = parseHomeCache(api); } catch (Throwable ignored) {}
-            synchronized (HOME_PREHEAT_LOCK) {
-                if (api.equals(preheatHomeApi)) {
-                    preheatedHome = parsed;
-                    preheatHomeRunning = false;
-                    HOME_PREHEAT_LOCK.notifyAll();
-                }
-            }
-        }, "home-cache-preheat");
-        t.setPriority(Thread.MIN_PRIORITY);
-        t.start();
-    }
-
     private static ParsedHomeCache parseHomeCache(String api) throws Exception {
         String json = Hawk.get(homeCacheKey(api), "");
         if (TextUtils.isEmpty(json)) json = Hawk.get("native_home_cache", "");
@@ -2301,7 +2265,6 @@ public class MainActivity extends TvActivity {
      * 落盘快照异步解析后提交：分类带筛选定义时 JSON 不小，旧版在
      * 主线程整段解析（冷启动首帧/切接口都卡一下）。解析在后台，
      * 提交前核代次+接口：真实数据已到/又切了接口就丢弃旧快照。
-     * 启动视频期间已预解析的直接消费，不重复解析。
      */
     private void showHomeCacheFor(String api) {
         if (TextUtils.isEmpty(api)
@@ -2309,24 +2272,7 @@ public class MainActivity extends TvActivity {
         final int gen = homeCacheGen;
         new Thread(() -> {
             try {
-                ParsedHomeCache parsed = null;
-                synchronized (HOME_PREHEAT_LOCK) {
-                    long deadline = System.currentTimeMillis() + 10_000;
-                    while (preheatHomeRunning && api.equals(preheatHomeApi)
-                            && System.currentTimeMillis() < deadline) {
-                        try { HOME_PREHEAT_LOCK.wait(500); }
-                        catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            break;
-                        }
-                    }
-                    if (preheatedHome != null && api.equals(preheatedHome.api)) {
-                        parsed = preheatedHome;
-                        preheatedHome = null;
-                        preheatHomeApi = "";
-                    }
-                }
-                if (parsed == null) parsed = parseHomeCache(api);
+                ParsedHomeCache parsed = parseHomeCache(api);
                 if (parsed == null) return;
                 final ParsedHomeCache done = parsed;
                 main.post(() -> {
@@ -2599,12 +2545,6 @@ public class MainActivity extends TvActivity {
      * 回退缓存，不会刷一次空屏。普通加载/切换保持缓存优先保速度。
      */
     private void reloadConfig(boolean forceRefresh) {
-        String requestedApi = Hawk.get(HawkConfig.API_URL, "");
-        // onCreate 与 onResume 先后排队同接口加载只跑一轮，第二次不取消
-        // 第一轮重拉；切到别的接口或真刷新不受此限。
-        if (!forceRefresh && configLoading
-                && requestedApi.equals(loadingApiUrl)) return;
-        if (forceRefresh) ApiConfig.get().clearPreheat();
         // 旧版 configLoading 时直接 return：加载中切换接口被吞掉，
         // 还把海报清了空屏等；失败时 configLoading 还不复位，后面全吞。
         // 现在每次切换都新开一代，旧回调按代次丢弃，旧请求在 ApiConfig 取消。
@@ -2624,7 +2564,6 @@ public class MainActivity extends TvActivity {
         }
         if (TextUtils.isEmpty(apiUrl)) {
             configLoading = false;
-            loadingApiUrl = "";
             setStatus("还没填接口。按遥控器右键到「设置」，填接口地址后回来。");
             sourceBtn.setText("未加载");
             // 只填了直播源、没填点播接口也要预加载直播：旧版预加载只挂
@@ -2634,8 +2573,7 @@ public class MainActivity extends TvActivity {
             return;
         }
         configLoading = true;
-        loadingApiUrl = apiUrl;
-        setStatus(apiVerifyNoticeDone ? "" : "正在验证接口…");
+        setStatus("");
         ApiConfig.LoadConfigCallback configCallback =
                 new ApiConfig.LoadConfigCallback() {
                 @Override public void success() {
@@ -2668,7 +2606,6 @@ public class MainActivity extends TvActivity {
                     main.post(() -> {
                         if (gen != configGeneration) return;
                         configLoading = false;
-                        loadingApiUrl = "";
                         if ("接口已切换".equals(msg)) return;
                         if (rollbackApiSwitch(apiUrl)) return;
                         if (keepShownHomeContent()) return;
@@ -2719,7 +2656,6 @@ public class MainActivity extends TvActivity {
     private void onConfigReady(int gen) {
         if (gen != configGeneration) return;
         configLoading = false;
-        loadingApiUrl = "";
         setStatus("");
         applySourcePrefs();
         SourceBean home = ApiConfig.get().getHomeSourceBean();
@@ -2741,10 +2677,6 @@ public class MainActivity extends TvActivity {
         clearFolder();
         sourceBtn.setText(home.getName());
         updateApiLogo();
-        if (!apiVerifyNoticeDone) {
-            apiVerifyNoticeDone = true;
-            Toast.makeText(this, "接口验证成功", Toast.LENGTH_SHORT).show();
-        }
         loadSort();
         // 首页首批内容优先：其他接口预取延后分批、低并发错开，
         // 不与分类/海报/横幅抢带宽；切接口/真刷新后旧批次作废。

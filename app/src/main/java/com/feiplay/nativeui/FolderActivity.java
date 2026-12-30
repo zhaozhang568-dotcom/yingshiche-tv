@@ -261,7 +261,7 @@ public class FolderActivity extends TvActivity {
         String sk0 = TextUtils.isEmpty(v.sourceKey) ? cur.sourceKey : v.sourceKey;
         // 豆瓣荐片 folder 伪条目先于下钻：进详情搜索播放全站搜
         if (!Ui.isActionItem(v, sk0)
-                && Ui.isDoubanRecommendItem(v, sk0, cur.title)) {
+                && Ui.isDoubanRecommend(sk0, cur.title)) {
             startActivity(Ui.doubanSearchIntent(this, v.name));
             return;
         }

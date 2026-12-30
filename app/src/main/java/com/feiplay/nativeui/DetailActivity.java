@@ -6351,8 +6351,7 @@ public class DetailActivity extends TvActivity {
             if (data == null || data.movie == null || data.movie.videoList == null
                     || data.movie.videoList.isEmpty()) {
                 // 豆瓣荐片条目详情为空是常态：直接全站搜索片名，不停在空详情
-                if ((getIntent().getBooleanExtra("doubanRecommend", false)
-                        || Ui.isDoubanRecommend(sourceKey, ""))
+                if (getIntent().getBooleanExtra("doubanRecommend", false)
                         && vodName != null && !vodName.trim().isEmpty()) {
                     openQuickSearch();
                     finish();
@@ -6914,7 +6913,7 @@ public class DetailActivity extends TvActivity {
                     stage -> {
                         if (generation != playGeneration) return;
                         if ("json".equals(stage))
-                            statusTv.setText("正在网页解析「" + ep.name + "」…");
+                            statusTv.setText("正在并发解析「" + ep.name + "」…");
                         else if ("sniff".equals(stage))
                             statusTv.setText("正在网页嗅探「" + ep.name + "」…");
                         else if ("direct".equals(stage))
