@@ -14,23 +14,54 @@ final class YscWeather {
     private static volatile String cached = "";
     private static volatile long fetchedAt = 0;
     private static volatile boolean fetching = false;
+    private static volatile boolean restored = false;
+    private static final long PROCESS_START = System.currentTimeMillis();
+
+    private static void restore() {
+        if (restored) return;
+        restored = true;
+        try {
+            cached = com.orhanobut.hawk.Hawk.get("ysc_weather_text", "");
+            Object at = com.orhanobut.hawk.Hawk.get("ysc_weather_at", null);
+            if (at instanceof Number) fetchedAt = ((Number) at).longValue();
+        } catch (Throwable ignored) {}
+    }
+
+    /** 天气是否该刷新（顶栏时钟据此决定 5 秒刷还是整分钟刷）。 */
+    static boolean needsRefresh() {
+        restore();
+        long now = System.currentTimeMillis();
+        long ttl = cached.isEmpty() ? 30_000L : 30 * 60_000L;
+        return now - fetchedAt > ttl;
+    }
 
     static String text() {
+        restore();
         long now = System.currentTimeMillis();
-        // 成功缓存 30 分钟；失败（cached 空）30 秒就重试，不再半小时没天气。
-        long ttl = cached.isEmpty() ? 30_000L : 30 * 60_000L;
-        if (now - fetchedAt > ttl && !fetching) {
+        // 上次天气先显示；冷启动前 12 秒不发天气请求，让首页首批
+        // 分类/海报先走，之后时钟 tick 会触发刷新。
+        if (needsRefresh() && !fetching
+                && now - PROCESS_START >= 12_000L) {
             fetching = true;
-            new Thread(() -> {
+            Thread t = new Thread(() -> {
                 try {
                     String got = fetch();
-                    if (got != null && !got.isEmpty()) cached = got;
+                    if (got != null && !got.isEmpty()) {
+                        cached = got;
+                        try {
+                            com.orhanobut.hawk.Hawk.put("ysc_weather_text", got);
+                            com.orhanobut.hawk.Hawk.put("ysc_weather_at",
+                                    System.currentTimeMillis());
+                        } catch (Throwable ignored) {}
+                    }
                 } catch (Throwable ignored) {
                 } finally {
                     fetchedAt = System.currentTimeMillis();
                     fetching = false;
                 }
-            }, "ysc-weather").start();
+            }, "ysc-weather");
+            t.setPriority(Thread.MIN_PRIORITY);
+            t.start();
         }
         return cached;
     }
