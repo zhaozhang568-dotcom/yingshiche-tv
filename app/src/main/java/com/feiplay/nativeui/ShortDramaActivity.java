@@ -2801,6 +2801,10 @@ public class ShortDramaActivity extends TvActivity {
                         }
                         startFeedQuality(feedQuality, feedResumePos);
                         feedResumePos = 0;
+                        if (!TextUtils.isEmpty(resolved.from))
+                            Toast.makeText(this,
+                                    "解析来自：" + resolved.from.trim(),
+                                    Toast.LENGTH_SHORT).show();
                     });
         };
         vm.playResult.observeForever(observer);
