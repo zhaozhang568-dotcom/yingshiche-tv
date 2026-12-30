@@ -60,11 +60,10 @@ final class YscLogin {
             ArrayList<String> lines = new ArrayList<>();
             for (String line : saved) {
                 if (line == null || line.trim().isEmpty()) continue;
-                lines.add(HistoryHelper.buildApiLine(
-                        HistoryHelper.getApiLineName(line),
-                        HistoryHelper.getApiLineUrl(line)));
+                lines.add(canonicalApiLine(line));
             }
-            Hawk.put(HawkConfig.API_LINE_LIST, lines);
+            // 已是规范形态（含已加密行）原样保留，不重加密、不写盘。
+            if (!lines.equals(saved)) Hawk.put(HawkConfig.API_LINE_LIST, lines);
         }
         ArrayList<String> hist = Hawk.get(HawkConfig.API_HISTORY,
                 new ArrayList<String>());
@@ -72,14 +71,35 @@ final class YscLogin {
             ArrayList<String> migrated = new ArrayList<>();
             for (String item : hist) {
                 if (item == null || item.trim().isEmpty()) continue;
-                String url = HistoryHelper.getApiLineUrl(item);
                 int split = item.indexOf('\t');
-                migrated.add(split >= 0
-                        ? HistoryHelper.buildApiLine(item.substring(0, split), url)
-                        : ApiLinkCrypto.encryptForStorage(url));
+                migrated.add(split >= 0 ? canonicalApiLine(item)
+                        : ApiLinkCrypto.isEncrypted(item.trim())
+                                ? item
+                                : ApiLinkCrypto.encryptForStorage(
+                                        HistoryHelper.getApiLineUrl(item)));
             }
-            Hawk.put(HawkConfig.API_HISTORY, migrated);
+            if (!migrated.equals(hist)) Hawk.put(HawkConfig.API_HISTORY, migrated);
         }
+    }
+
+    /** 接口行已规范（名字不露凭证、敏感地址已加密）就原样保留，
+     *  避免每次启动把敏感行重新加密一遍并整表写盘。 */
+    private static String canonicalApiLine(String line) {
+        int split = line.indexOf('\t');
+        if (split < 0) {
+            return HistoryHelper.buildApiLine(
+                    HistoryHelper.getApiLineName(line),
+                    HistoryHelper.getApiLineUrl(line));
+        }
+        String name = line.substring(0, split);
+        String stored = line.substring(split + 1).trim();
+        if (!name.trim().isEmpty() && !ApiLinkCrypto.isSensitive(name)
+                && (ApiLinkCrypto.isEncrypted(stored)
+                        || !ApiLinkCrypto.isSensitive(stored))) {
+            return line;
+        }
+        return HistoryHelper.buildApiLine(name,
+                HistoryHelper.getApiLineUrl(line));
     }
 
     static boolean isLoggedIn() {
