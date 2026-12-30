@@ -102,6 +102,9 @@ public class YscIjkActivity extends TvActivity implements SurfaceHolder.Callback
         }, title);
         controls.attachTo(root);
         setContentView(root);
+        // 进全屏先亮控件（与详情全屏一致），起播后自动隐藏；
+        // 之后点按画面/确认键再呼出，不用返回缩小再全屏。
+        controls.show();
         if (url.isEmpty()) status.setText("没有播放地址，返回换一条线路");
     }
 
