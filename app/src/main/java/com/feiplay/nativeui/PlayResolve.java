@@ -260,6 +260,7 @@ final class PlayResolve {
 
     private static void addQuality(List<Quality> out, String name, String url,
                                    Map<String, String> headers) {
+        url = normalizeUrl(url);
         for (Quality q : out) {
             if (q.name.equals(name) && q.url.equals(url)) return;
         }
@@ -393,7 +394,8 @@ final class PlayResolve {
         String url = raw == null ? "" : raw.trim();
         if (url.startsWith("video://")) url = url.substring(8);
         if (url.startsWith("//")) url = "https:" + url;
-        if (url.startsWith("proxy://")) url = DefaultConfig.checkReplaceProxy(url);
+        // proxy:// 与写死别家端口的本机 /proxy 地址都换成本壳代理
+        url = DefaultConfig.checkReplaceProxy(url);
         return url;
     }
 
@@ -548,7 +550,7 @@ final class PlayResolve {
         jsonParse(main, token, url, parserPlayUrl, (parsedUrl, parsedHeaders) -> {
             if (token.cancelled()) return;
             if (!TextUtils.isEmpty(parsedUrl)) {
-                resolved.url = parsedUrl;
+                resolved.url = normalizeUrl(parsedUrl);
                 resolved.headers = parsedHeaders == null
                         ? new HashMap<>() : parsedHeaders;
                 applyUrlAuth(resolved);
@@ -560,7 +562,7 @@ final class PlayResolve {
                     sourceKey, interactive, (sniffedUrl, sniffedHeaders, error) -> {
                         if (token.cancelled()) return;
                         if (!TextUtils.isEmpty(sniffedUrl)) {
-                            resolved.url = sniffedUrl;
+                            resolved.url = normalizeUrl(sniffedUrl);
                             resolved.headers = sniffedHeaders == null
                                     ? new HashMap<>() : sniffedHeaders;
                             applyUrlAuth(resolved);
