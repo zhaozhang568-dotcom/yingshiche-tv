@@ -59,7 +59,7 @@ object TvPlayResolver {
         // 手机端同款：当前播放站源供 ApiConfig.proxyLocal 分发兜底
         try { ApiConfig.get().setCurrentPlaySourceKey(sourceKey) } catch (_: Throwable) {}
         val parse = result.optInt("parse", 0) == 1 || result.optInt("jx", 0) == 1
-        stage?.onStage(if (parse) "sniff" else "json")
+        stage?.onStage(if (parse) "parse" else "json")
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         token.job = scope.launch {
             try {
