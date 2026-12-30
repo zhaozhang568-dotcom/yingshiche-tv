@@ -98,7 +98,7 @@ internal object ProjectRuntimeFiles {
     private fun nativeFile(context: Context, name: String): File {
         val path = CapabilityBootstrap.libraryPath(name)
         val file = if (path != null) File(path) else File(context.applicationInfo.nativeLibraryDir, System.mapLibraryName(name))
-        check(file.isFile) { "Node.js 插件缺少 ${file.name}，请安装支持项目执行的运行时插件（当前 ABI：${android.os.Build.SUPPORTED_ABIS.joinToString()}）。" }
+        check(file.isFile) { "电视版内置 Node 运行时缺少 ${file.name}，请升级到修复后的电视版再启动项目（设备 ABI：${android.os.Build.SUPPORTED_ABIS.joinToString()}）。" }
         return file
     }
 
