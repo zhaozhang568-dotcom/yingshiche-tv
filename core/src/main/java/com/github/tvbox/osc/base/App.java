@@ -82,8 +82,11 @@ public class App extends MultiDexApplication {
     private void initParams() {
         // Hawk
         Hawk.init(this).build();
-        Hawk.put(HawkConfig.DEBUG_OPEN, false);
-        Hawk.put(HawkConfig.PLAYER_IS_LIVE, false);
+        // 无变化不写盘：每次启动重复 put 会触发 Hawk 序列化写文件。
+        if (!Boolean.FALSE.equals(Hawk.get(HawkConfig.DEBUG_OPEN, null)))
+            Hawk.put(HawkConfig.DEBUG_OPEN, false);
+        if (!Boolean.FALSE.equals(Hawk.get(HawkConfig.PLAYER_IS_LIVE, null)))
+            Hawk.put(HawkConfig.PLAYER_IS_LIVE, false);
         if (!Hawk.contains(HawkConfig.PLAY_TYPE)) {
             Hawk.put(HawkConfig.PLAY_TYPE, 2);
         } else if (Hawk.get(HawkConfig.PLAY_TYPE, 2) == 0
