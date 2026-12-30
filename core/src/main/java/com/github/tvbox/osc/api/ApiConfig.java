@@ -423,22 +423,8 @@ public class ApiConfig {
             callback.error("-1");
             return;
         }
-        if (isNodeConfigUrl(apiUrl)) {
-            final Activity act = activity;
-            new Thread(() -> {
-                try {
-                    android.content.Context ctx = act != null ? act
-                            : com.github.tvbox.osc.base.App.getInstance();
-                    Class<?> bridge = Class.forName(
-                            "com.github.tvbox.osc.mobile.node.YscNodeBridge");
-                    bridge.getMethod("loadBlocking", android.content.Context.class,
-                            String.class).invoke(null, ctx, apiUrl);
-                    callback.success();
-                } catch (Throwable th) {
-                    Throwable cause = th.getCause() != null ? th.getCause() : th;
-                    callback.error("Node 接口加载失败：" + cause.getMessage());
-                }
-            }, "ysc-node-load").start();
+        if (apiUrl.trim().endsWith("index.js.md5")) {
+            callback.error("不支持猫源接口");
             return;
         }
         // The script catalog is regenerated at the same URL whenever custom sources change.
@@ -650,7 +636,6 @@ public class ApiConfig {
             callback.error("-1");
             return;
         }
-        // Node 接口的直播由 Node 配置合并，直播单独加载不拦截
         final String liveApiUrl = apiUrl;
         final boolean managedLocal = com.github.tvbox.osc.util.LocalConfigSources.isManaged(App.getInstance(), liveApiUrl);
         String liveApiConfigUrl = configUrl(liveApiUrl);
@@ -2071,10 +2056,6 @@ public class ApiConfig {
     }
 
     public Spider getCSP(SourceBean sourceBean) {
-        if (nodeSpiderFactory != null && isNodeJsSource(sourceBean)) {
-            currentPyKey = "";
-            return nodeSpiderFactory.create(sourceBean);
-        }
         if (sourceBean.getApi().endsWith(".js") || sourceBean.getApi().contains(".js?")){
             currentPyKey = "";
             return jsLoader().getSpider(sourceBean.getKey(), sourceBean.getApi(), sourceBean.getExt(), sourceBean.getJar());
@@ -2090,114 +2071,6 @@ public class ApiConfig {
         }
     }
 
-
-    public static boolean isNodeJsSource(SourceBean sourceBean) {
-        // Node 隔离：只有 Node 接口合并进来的 nodejs_ 站点才走 Node 工厂，
-        // 普通接口站点（哪怕 api 形似 /spider/）一律走原版 js/py/jar 链，
-        // Node 不劫持普通解析播放。
-        String api = sourceBean == null ? "" : sourceBean.getApi();
-        String key = sourceBean == null ? "" : sourceBean.getKey();
-        return key != null && key.startsWith("nodejs_")
-                && api != null && api.startsWith("/spider/") && !api.contains("://");
-    }
-
-    public interface NodeSpiderFactory {
-        Spider create(SourceBean sourceBean);
-    }
-
-    private volatile NodeSpiderFactory nodeSpiderFactory;
-
-    public void setNodeSpiderFactory(NodeSpiderFactory factory) {
-        this.nodeSpiderFactory = factory;
-    }
-
-    /** 应用 Node 服务 /config：video/read/comic/music/pan 五组合并替换站点。 */
-    public int applyNodeConfig(String json) {
-        if (json == null || json.trim().isEmpty()) {
-            throw new IllegalArgumentException("node 配置为空");
-        }
-        com.google.gson.JsonObject root = com.google.gson.JsonParser
-                .parseString(json).getAsJsonObject();
-        com.google.gson.JsonObject video = root.has("video")
-                && root.get("video").isJsonObject()
-                ? root.getAsJsonObject("video") : root;
-        java.util.LinkedHashMap<String, com.google.gson.JsonElement> merged =
-                new java.util.LinkedHashMap<>();
-        appendNodeSites(merged, video.get("sites"));
-        appendNodeSites(merged, groupSites(root, "read"));
-        appendNodeSites(merged, groupSites(root, "comic"));
-        appendNodeSites(merged, groupSites(root, "music"));
-        appendNodeSites(merged, groupSites(root, "pan"));
-        if (merged.isEmpty()) throw new IllegalStateException("接口返回 0 个站点");
-        com.google.gson.JsonArray sites = new com.google.gson.JsonArray();
-        for (com.google.gson.JsonElement element : merged.values()) sites.add(element);
-        com.google.gson.JsonObject normalized = new com.google.gson.JsonObject();
-        normalized.add("sites", sites);
-        for (String key : new String[]{"parses", "flags", "logo", "spider",
-                "wallpaper", "danmaku", "danmu", "danmakuApi", "rules", "ads"}) {
-            // Node 配置弹幕等字段可能在 video 分组里，根上没有就取分组的，
-            // 别合并时丢掉导致误报接口未配置弹幕
-            if (root.has(key)) normalized.add(key, root.get(key));
-            else if (video != root && video.has(key)) normalized.add(key, video.get(key));
-        }
-        synchronized (this) {
-            com.github.tvbox.osc.viewmodel.SourceViewModel.clearRuntimeCache();
-            String selected = Hawk.get(HawkConfig.HOME_API, "");
-            resetConfigData();
-            parseJson("node://local", normalized.toString());
-            String selectedKey = selected.startsWith("nodejs_")
-                    ? selected.substring(7) : selected;
-            for (SourceBean source : sourceBeanList.values()) {
-                String key = source.getKey();
-                if (!selectedKey.isEmpty() && selectedKey.equals(
-                        key.startsWith("nodejs_") ? key.substring(7) : key)) {
-                    setSourceBean(source);
-                    break;
-                }
-            }
-            if (sourceBeanList.isEmpty())
-                throw new IllegalStateException("接口站点配置不完整");
-            return sourceBeanList.size();
-        }
-    }
-
-    private static com.google.gson.JsonElement groupSites(
-            com.google.gson.JsonObject root, String group) {
-        if (!root.has(group) || !root.get(group).isJsonObject()) return null;
-        return root.getAsJsonObject(group).get("sites");
-    }
-
-    private static void appendNodeSites(
-            java.util.LinkedHashMap<String, com.google.gson.JsonElement> target,
-            com.google.gson.JsonElement sites) {
-        if (sites == null || !sites.isJsonArray()) return;
-        for (com.google.gson.JsonElement element : sites.getAsJsonArray()) {
-            if (!element.isJsonObject()) continue;
-            com.google.gson.JsonObject obj = element.getAsJsonObject();
-            String key = obj.has("key") && obj.get("key").isJsonPrimitive()
-                    ? obj.get("key").getAsString().trim() : "";
-            if (key.isEmpty() || !obj.has("type") || !obj.has("api")) continue;
-            if (!obj.get("type").isJsonPrimitive()
-                    || !obj.get("api").isJsonPrimitive()) continue;
-            target.put(key, obj);
-        }
-    }
-
-    public void clearNodeSites() {
-        synchronized (this) {
-            com.github.tvbox.osc.viewmodel.SourceViewModel.clearRuntimeCache();
-            sourceBeanList.values().removeIf(ApiConfig::isNodeJsSource);
-            if (isNodeJsSource(mHomeSource)) mHomeSource = null;
-        }
-    }
-
-    public static boolean isNodeConfigUrl(String url) {
-        if (url == null) return false;
-        String u = url.trim();
-        int q = u.indexOf('?');
-        if (q >= 0) u = u.substring(0, q);
-        return u.endsWith("index.js.md5");
-    }
 
     /** 按给定 key 顺序原地重排站点，并刷新搜索源缓存。 */
     public boolean reorderSources(List<String> orderedKeys) {
@@ -2569,7 +2442,7 @@ public class ApiConfig {
     }
 
     /**
-     * 配置可能正在后台线程解析（冷启动读缓存、Node 接口合并站点），界面线程这时来拷贝
+     * 配置可能正在后台线程解析（冷启动读缓存），界面线程这时来拷贝
      * 会撞上 ConcurrentModificationException：撞上就重拷，几次都不行先给空表，解析完界面会再取。
      */
     private List<SourceBean> copySources() {

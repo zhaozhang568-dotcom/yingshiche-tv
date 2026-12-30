@@ -44,7 +44,6 @@ android {
     }
     buildTypes {
         debug {
-            externalNativeBuild.cmake.arguments "-DNODE_RUNNER_STAGE=${layout.buildDirectory.get().asFile.absolutePath.replace('\\', '/')}/generated/node-runner/debug"
             // 交付包就是 debug 包：关可调试，防 USB 调试直读应用数据。
             // 签名不变（固定签名覆盖装不受影响），R8 按定版不开。
             debuggable false
@@ -52,7 +51,6 @@ android {
             if (keystorePath) signingConfig signingConfigs.feiplay
         }
         release {
-            externalNativeBuild.cmake.arguments "-DNODE_RUNNER_STAGE=${layout.buildDirectory.get().asFile.absolutePath.replace('\\', '/')}/generated/node-runner/release"
             debuggable false
             minifyEnabled false
             if (keystorePath) signingConfig signingConfigs.feiplay
@@ -63,26 +61,15 @@ android {
             useLegacyPackaging true
             excludes += ['lib/*/libp2p.so', 'lib/*/libxl_thunder_sdk.so',
                          'lib/*/libxl_stat.so', 'lib/*/libijkffmpeg.so', 'lib/*/libijksdl.so',
-                         'lib/*/libplayer.so']
+                         'lib/*/libplayer.so', 'lib/*/libnode.so',
+                         'lib/*/libnode_bridge.so', 'lib/*/libnode_project_bridge.so',
+                         'lib/*/libnode_runner.so']
         }
         exclude 'META-INF/DEPENDENCIES'
         exclude 'META-INF/*.kotlin_module'
         exclude 'META-INF/*.version'
         exclude 'META-INF/LICENSE*'
         exclude 'META-INF/NOTICE*'
-    }
-    externalNativeBuild {
-        cmake {
-            path file('src/main/cpp/CMakeLists.txt')
-        }
-    }
-    defaultConfig {
-        externalNativeBuild {
-            cmake {
-                cppFlags '-std=c++17'
-                arguments '-DANDROID_STL=c++_shared'
-            }
-        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_11
@@ -144,18 +131,6 @@ configurations.configureEach {
     }
 }
 
-// Node 项目执行器 staging（照手机端）：CMake 把 libnode_runner.so
-// 拷到 generated/node-runner/<buildType>/<abi>/，作为 jniLibs 随包；
-// merge 前先跑 externalNativeBuild，保证 staging 文件已生成。
-android.sourceSets {
-    debug.jniLibs.srcDir layout.buildDirectory.dir('generated/node-runner/debug').get().asFile
-    release.jniLibs.srcDir layout.buildDirectory.dir('generated/node-runner/release').get().asFile
-}
-tasks.matching { it.name.startsWith('merge') && it.name.endsWith('JniLibFolders') }.configureEach {
-    def variantSuffix = it.name.substring('merge'.length(), it.name.length() - 'JniLibFolders'.length())
-    dependsOn "externalNativeBuild${variantSuffix}"
-}
-
 dependencies {
     implementation project(':core')
     // app 层只真用到 RecyclerView 与注解；其余 androidx 由 core 传递引入
@@ -165,6 +140,5 @@ dependencies {
 }
 
 // 32+64 合一包：Chaquopy 双架构资产都保留（旧单架构逻辑删 armeabi-v7a
-// 资产会让 32 位盒子 Python 源起不来）。assets/nodejs 是 Node 接口与
-// Node 项目运行必需（run-bundle/npm/monitor），必须随包，不能删。
+// 资产会让 32 位盒子 Python 源起不来）。
 
