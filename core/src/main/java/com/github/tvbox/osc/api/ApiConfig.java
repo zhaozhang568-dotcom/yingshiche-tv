@@ -1335,7 +1335,12 @@ public class ApiConfig {
                 // 还会被 setDefaultParse 写进 Hawk 持久化。
                 ParseBean first = parseBeanList.get(0);
                 for (ParseBean pb : parseBeanList) {
-                    if (pb.getType() != 4) { first = pb; break; }
+                    if (pb.getType() == 0) { first = pb; break; }
+                }
+                if (first.getType() == 4) {
+                    for (ParseBean pb : parseBeanList) {
+                        if (pb.getType() != 4) { first = pb; break; }
+                    }
                 }
                 setDefaultParse(first);
             }
