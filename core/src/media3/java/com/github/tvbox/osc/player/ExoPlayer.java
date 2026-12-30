@@ -33,7 +33,6 @@ import java.util.Set;
 
 import xyz.doikki.videoplayer.exo.ExoMediaPlayer;
 import xyz.doikki.videoplayer.exo.ShortDramaLoadControl;
-import xyz.doikki.videoplayer.exo.MobileDecodeTrackSelector;
 
 public class ExoPlayer extends ExoMediaPlayer {
 
@@ -77,8 +76,8 @@ public class ExoPlayer extends ExoMediaPlayer {
     public void initPlayer() {
         com.github.tvbox.osc.security.ExecutionGuard.require("media3");
         setDecodeModes(Hawk.get(AUDIO_DECODE_KEY, Hawk.get(HawkConfig.EXO_FFMPEG_AUDIO, false)
-                        ? MobileDecodeTrackSelector.SOFTWARE : MobileDecodeTrackSelector.AUTO),
-                Hawk.get(VIDEO_DECODE_KEY, MobileDecodeTrackSelector.AUTO));
+                        ? 2 : 0),
+                Hawk.get(VIDEO_DECODE_KEY, 0));
         super.initPlayer();
         mInternalPlayer.setTextOffsetMs(internalSubtitleDelayUs / 1000);
         mInternalPlayer.addListener(new Player.Listener() {
@@ -178,17 +177,10 @@ public class ExoPlayer extends ExoMediaPlayer {
 
         List<Integer> rendererOrder = new ArrayList<>();
         for (int i = 0; i < mappedInfo.getRendererCount(); i++) rendererOrder.add(i);
-        MobileDecodeTrackSelector decodeSelector = trackSelector instanceof MobileDecodeTrackSelector
-                ? (MobileDecodeTrackSelector) trackSelector : null;
-        if (decodeSelector != null) rendererOrder.sort((a, b) -> Boolean.compare(
-                decodeSelector.prefersRenderer(mappedInfo.getRendererName(b), mappedInfo.getRendererType(b)),
-                decodeSelector.prefersRenderer(mappedInfo.getRendererName(a), mappedInfo.getRendererType(a))));
         Set<TrackGroup> seen = new HashSet<>();
         for (int rendererIndex : rendererOrder) {
             int type = mappedInfo.getRendererType(rendererIndex);
             if (type != C.TRACK_TYPE_AUDIO && type != C.TRACK_TYPE_VIDEO && type != C.TRACK_TYPE_TEXT) continue;
-            if (decodeSelector != null && type != C.TRACK_TYPE_TEXT
-                    && !decodeSelector.allowsRenderer(mappedInfo.getRendererName(rendererIndex), type)) continue;
 
             TrackGroupArray groups = mappedInfo.getTrackGroups(rendererIndex);
             for (int groupIndex = 0; groupIndex < groups.length; groupIndex++) {

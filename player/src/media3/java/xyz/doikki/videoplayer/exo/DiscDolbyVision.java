@@ -11,7 +11,6 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.extractor.iso.bdmv.BdmvTsExtractor.Profile7Policy;
-import xyz.doikki.videoplayer.player.PlaybackEventLog;
 
 @Keep
 final class DiscDolbyVision implements Profile7Policy {
@@ -26,7 +25,6 @@ final class DiscDolbyVision implements Profile7Policy {
     @Override
     public Mode select(Format base, int level) {
         Mode mode = chooseMode(base, level);
-        PlaybackEventLog.log("BDMV Dolby Vision P7 → " + mode);
         return mode;
     }
 
@@ -50,7 +48,6 @@ final class DiscDolbyVision implements Profile7Policy {
                 return Mode.PROFILE_81;
             }
         } catch (MediaCodecUtil.DecoderQueryException | LinkageError | RuntimeException error) {
-            PlaybackEventLog.log("P7 → HDR10: " + error.getClass().getSimpleName());
         }
         return Mode.HDR10;
     }
@@ -58,7 +55,6 @@ final class DiscDolbyVision implements Profile7Policy {
     @Override @Nullable
     public byte[] convert(byte[] enhancement) {
         byte[] result = convertRpu(enhancement);
-        if (result == null) PlaybackEventLog.log("P7 RPU 转换失败，使用 HDR10 基础层");
         return result;
     }
 

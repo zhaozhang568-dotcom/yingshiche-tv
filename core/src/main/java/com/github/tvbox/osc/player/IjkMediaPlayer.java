@@ -25,7 +25,6 @@ import tv.danmaku.ijk.media.player.IjkMediaMeta;
 import tv.danmaku.ijk.media.player.misc.IMediaFormat;
 import tv.danmaku.ijk.media.player.misc.ITrackInfo;
 import tv.danmaku.ijk.media.player.misc.IjkTrackInfo;
-import xyz.doikki.videoplayer.exo.ExoMediaSourceHelper;
 import xyz.doikki.videoplayer.ijk.IjkPlayer;
 
 public class IjkMediaPlayer extends IjkPlayer {
@@ -192,7 +191,7 @@ public class IjkMediaPlayer extends IjkPlayer {
                 if (TextUtils.isEmpty(key) || TextUtils.isEmpty(value)) {
                     continue;
                 }
-                if (ExoMediaSourceHelper.HEADER_FORMAT.equalsIgnoreCase(key)) {
+                if ("TVBox-Format".equalsIgnoreCase(key)) {
                     continue;
                 }
                 if ("User-Agent".equalsIgnoreCase(key)) {

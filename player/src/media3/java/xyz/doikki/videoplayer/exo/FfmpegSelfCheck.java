@@ -3,7 +3,6 @@ package xyz.doikki.videoplayer.exo;
 import android.util.Log;
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary;
 import androidx.media3.common.MimeTypes;
-import xyz.doikki.videoplayer.player.PlaybackEventLog;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -32,14 +31,11 @@ public final class FfmpegSelfCheck {
             System.loadLibrary("ffmpegJNI");
         } catch (UnsatisfiedLinkError error) {
             Log.e(TAG, "loadLibrary ffmpegJNI failed", error);
-            PlaybackEventLog.log("FFmpeg自检 库加载失败：" + error.getMessage()
-                    + "（" + error.getClass().getSimpleName() + "）");
             return;
         }
         boolean available = FfmpegLibrary.isAvailable();
         if (!available) {
             report.append("FFmpeg自检 库可用性 false（JNI_OnLoad 未通过或依赖缺失）");
-            PlaybackEventLog.log(report.toString());
             return;
         }
         report.append("FFmpeg自检 可用，版本 ").append(FfmpegLibrary.getVersion());
@@ -48,7 +44,6 @@ public final class FfmpegSelfCheck {
             report.append("，").append(entry.getKey()).append(entry.getValue() ? "✓" : "✗");
         }
         Log.i(TAG, report.toString());
-        PlaybackEventLog.log(report.toString());
     }
 
     /** MIME type -> FFmpeg decoder name probes covering everything getCodecName can return. */

@@ -61,9 +61,13 @@ import com.github.tvbox.osc.util.DanmuHelper;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.orhanobut.hawk.Hawk;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
-import xyz.doikki.videoplayer.exo.ExoMediaSourceHelper;
-import xyz.doikki.videoplayer.exo.MobileDecodeTrackSelector;
-import xyz.doikki.videoplayer.exo.NextEpisodeMediaCache;
+import com.yingshiche.player.ExoEngine;
+import com.yingshiche.player.ParseJob;
+import com.yingshiche.player.PlaySpec;
+import com.yingshiche.player.PlayerEngine;
+import com.yingshiche.player.PlayerManager;
+import com.yingshiche.player.Preload;
+import com.yingshiche.player.WebSniff;
 
 import org.json.JSONObject;
 
@@ -182,8 +186,8 @@ public class DetailActivity extends TvActivity {
     // 重解析按名匹配同档，找不到回第一档；旧版每集下标清零回第一档。
     private String preferredQualityName = "";
     // 共用解析的独立取消令牌：换集/退页只取消自己这一轮，不串别的请求
-    private PlayResolve.Token playResolveToken;
-    private PlayResolve.Token preloadResolveToken;
+    private ParseJob.Token playResolveToken;
+    private ParseJob.Token preloadResolveToken;
     // 失败停当前线路手动选：无自动换源/换线/切内核状态。
     private long backgroundSince = 0;
     /** 同地址瞬时错误有限重试计数（网络类同地址最多 2 次，404/403 不重试）。 */
@@ -3032,20 +3036,10 @@ public class DetailActivity extends TvActivity {
             long pos = player == null ? 0
                     : Math.max(0, player.getCurrentPosition());
             if (player != null) player.pause();
-            Intent intent = new Intent(this, idx == 1
-                    ? YscMpvActivity.class : YscIjkActivity.class);
-            intent.putExtra("url", currentPlayUrl);
-            intent.putExtra("position", pos);
-            intent.putExtra("title", vodName == null ? "" : vodName);
-            try {
-                org.json.JSONObject obj = new org.json.JSONObject();
-                if (currentPlayHeaders != null)
-                    for (Map.Entry<String, String> e
-                            : currentPlayHeaders.entrySet())
-                        obj.put(e.getKey(), e.getValue());
-                intent.putExtra("headers", obj.toString());
-            } catch (Throwable ignored) {}
-            startActivity(intent);
+            PlayerManager.launchEngine(this,
+                    idx == 1 ? PlayerEngine.Type.MPV : PlayerEngine.Type.IJK,
+                    currentPlayUrl, currentPlayHeaders, pos,
+                    vodName == null ? "" : vodName);
         }, backTo);
     }
 
@@ -3408,8 +3402,8 @@ public class DetailActivity extends TvActivity {
         showPanel(dock[11], labels, video ? videoDecodeMode() : audioDecodeMode(), idx -> {
             Hawk.put(video ? "mobile_exo_video_decode" : "mobile_exo_audio_decode", idx);
             if (!video) Hawk.put(HawkConfig.EXO_FFMPEG_AUDIO, idx == 2);
-            if (trackSelector instanceof MobileDecodeTrackSelector)
-                ((MobileDecodeTrackSelector) trackSelector)
+            if (trackSelector instanceof ExoEngine.DecodeTrackSelector)
+                ((ExoEngine.DecodeTrackSelector) trackSelector)
                         .setDecodeModes(audioDecodeMode(), videoDecodeMode());
             Toast.makeText(this, (video ? "视频" : "音频") + "解码：" + decodeName(idx),
                     Toast.LENGTH_SHORT).show();
@@ -6095,8 +6089,8 @@ public class DetailActivity extends TvActivity {
     }
 
     private void initPlayer() {
-        // 解码真消费：MobileDecodeTrackSelector 按 mobile_exo_*_decode 选系统/FFmpeg 渲染器
-        MobileDecodeTrackSelector decodeSelector = new MobileDecodeTrackSelector(this);
+        // 解码真消费：ExoEngine.DecodeTrackSelector 按 mobile_exo_*_decode 选系统/FFmpeg 渲染器
+        ExoEngine.DecodeTrackSelector decodeSelector = new ExoEngine.DecodeTrackSelector(this);
         decodeSelector.setDecodeModes(audioDecodeMode(), videoDecodeMode());
         trackSelector = decodeSelector;
         // 与 player 模块 ExoMediaPlayer 同款：扩展渲染器兜底（ffmpeg 音频等）+
@@ -6843,7 +6837,7 @@ public class DetailActivity extends TvActivity {
         }
         // 换集先取消上一集在飞的解析（独立令牌，只摘自己这一轮）
         if (playResolveToken != null) playResolveToken.cancel();
-        playResolveToken = new PlayResolve.Token();
+        playResolveToken = new ParseJob.Token();
         // 起播看门狗武装：从发出起播请求算起（含解析等待）
         startupSince = System.currentTimeMillis();
         awaitingStart = true;
@@ -6907,7 +6901,7 @@ public class DetailActivity extends TvActivity {
             externalSubs.clear();
         }
         // 画质记忆不随换集清零：preferredQualityName 留着，
-        // 解析回来按名选档（PlayResolve）。
+        // 解析回来按名选档（ParseJob）。
         lastPreloadHitSummary = preUrl != null
                 ? (precacheBytes > 0 ? String.format(java.util.Locale.US, "预缓存命中 %.1f MB", precacheBytes / (1024.0 * 1024.0)) : "地址预加载命中")
                 : "";
@@ -6951,7 +6945,7 @@ public class DetailActivity extends TvActivity {
             return;
         }
         final int generation = ++playGeneration;
-        final PlayResolve.Token token = playResolveToken;
+        final ParseJob.Token token = playResolveToken;
         SourceViewModel vm = new SourceViewModel();
         // 一次性观察者：结果回来立刻自摘，不往解绑清单里只增不减
         Observer<JSONObject>[] observerRef = new Observer[1];
@@ -6973,7 +6967,7 @@ public class DetailActivity extends TvActivity {
             }
             // 共用解析入口（与短剧/预载同一套）：请求头合并、画质按记忆名
             // 选档、网页 JSON 解析->嗅探->直连兜底，独立令牌可取消。
-            PlayResolve.resolve(this, main, token, sourceKey, result,
+            ParseJob.resolve(this, main, token, sourceKey, result,
                     preferredQualityName, true,
                     stage -> {
                         if (generation != playGeneration) return;
@@ -6999,7 +6993,7 @@ public class DetailActivity extends TvActivity {
                         }
                         qualityOptions.clear();
                         qualityOptionHeaders.clear();
-                        for (PlayResolve.Quality q : resolved.qualities) {
+                        for (PlaySpec.Quality q : resolved.qualities) {
                             qualityOptions.add(new String[]{q.name, q.url});
                             qualityOptionHeaders.add(q.headers);
                         }
@@ -7050,7 +7044,7 @@ public class DetailActivity extends TvActivity {
         playErrorText = "";
         cancelPendingSubtitle();
         currentPlayUrl = url;
-        currentPlayHeaders = PlayResolve.checkUa(headers);
+        currentPlayHeaders = PlaySpec.checkUa(headers);
         headers = currentPlayHeaders;
         watchdogNotified = false;
         lastPlayError = null;
@@ -7078,8 +7072,7 @@ public class DetailActivity extends TvActivity {
         startupSince = System.currentTimeMillis();
         // 有磁盘预缓存分片时走只读缓存消费（helper 内 hasCachedData 判定），无则直连
         androidx.media3.exoplayer.source.MediaSource source = cacheKey != null
-                ? ExoMediaSourceHelper.getInstance(this)
-                        .getPreloadedMediaSource(url, headers, cacheKey, null, null)
+                ? ExoEngine.preloadedMediaSource(this, url, headers, cacheKey)
                 : mediaSource(url, headers);
         if (startPos > 0) player.setMediaSource(source, startPos);
         else player.setMediaSource(source);
@@ -7104,12 +7097,11 @@ public class DetailActivity extends TvActivity {
     private androidx.media3.exoplayer.source.MediaSource mediaSource(
             String url, Map<String, String> headers) {
         // 统一一条 OkHttp 数据源链（30 秒超时、自家 UA 保底）：
-        // 有无外挂字幕都走 ExoMediaSourceHelper，字幕侧载进
-        // MediaItem，headers 绑 MediaItem extras，不再两条路。
-        Map<String, String> req = PlayResolve.checkUa(headers);
+        // 有无外挂字幕都走 ExoEngine，字幕侧载进 MediaItem，
+        // headers 绑 MediaItem extras，不再两条路。
+        Map<String, String> req = PlaySpec.checkUa(headers);
         if (externalSubs.isEmpty()) {
-            return ExoMediaSourceHelper.getInstance(this)
-                    .getMediaSource(url, req);
+            return ExoEngine.mediaSource(this, url, req);
         }
         List<MediaItem.SubtitleConfiguration> subs = new ArrayList<>();
         for (String[] sub : externalSubs) {
@@ -7121,8 +7113,7 @@ public class DetailActivity extends TvActivity {
                     .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                     .build());
         }
-        return ExoMediaSourceHelper.getInstance(this)
-                .getMediaSource(url, req, subs);
+        return ExoEngine.mediaSource(this, url, req, subs);
     }
 
     private String subtitleMime(String url) {
@@ -7160,7 +7151,7 @@ public class DetailActivity extends TvActivity {
     private void cancelPreload() {
         preloadGeneration++;
         if (preloadResolveToken != null) preloadResolveToken.cancel();
-        try { NextEpisodeMediaCache.get(this).stopPrecache(); } catch (Throwable ignored) {}
+        try { Preload.get(this).stopPrecache(); } catch (Throwable ignored) {}
         if (preloadQueued && player != null) {
             try {
                 // 只摘当前集之后的队列项，绝不摘正在播的这一集
@@ -7201,7 +7192,7 @@ public class DetailActivity extends TvActivity {
             boolean adaptive = preloadUrl != null && isAdaptiveStream(preloadUrl);
             cancelPreload();
             if (adaptive && oldKey != null) {
-                try { NextEpisodeMediaCache.get(this).evict(oldKey); }
+                try { Preload.get(this).evict(oldKey); }
                 catch (Throwable ignored) {}
             }
             if (preloadRefreshCount > 2) { notePreloadFailure(next); return; }
@@ -7279,9 +7270,9 @@ public class DetailActivity extends TvActivity {
                 && preloadQueueFailedFor != next
                 && l3Window && seamlessEligible(preloadUrl) && l2Ready) {
             try {
-                NextEpisodeMediaCache.get(this).stopPrecache();
-                player.addMediaSource(ExoMediaSourceHelper.getInstance(this)
-                        .getPreloadedMediaSource(preloadUrl, preloadHeaders, preloadKey, null, null));
+                Preload.get(this).stopPrecache();
+                player.addMediaSource(ExoEngine.preloadedMediaSource(
+                        this, preloadUrl, preloadHeaders, preloadKey));
                 preloadQueued = true;
             } catch (Throwable e) {
                 // 入队抛错记账停试：旧版吞掉后每拍重试入队抛错，
@@ -7332,7 +7323,7 @@ public class DetailActivity extends TvActivity {
         long maxBytes = (level == 0 ? 16L : level == 2 ? 64L : 32L) * 1024 * 1024;
         if (preloadKey == null) return;
         long existing = 0;
-        try { existing = NextEpisodeMediaCache.get(this).cachedBytesFor(preloadKey); }
+        try { existing = Preload.get(this).cachedBytesFor(preloadKey); }
         catch (Throwable ignored) {}
         precacheStartedFor = next;
         precacheFailed = false;
@@ -7340,9 +7331,9 @@ public class DetailActivity extends TvActivity {
         if (existing >= maxBytes / 2) { precacheBytes = existing; precacheDone = true; return; }
         final int generation = preloadGeneration;
         try {
-            NextEpisodeMediaCache.get(this).startPrecache(preloadKey, preloadUrl, preloadHeaders,
+            Preload.get(this).startPrecache(preloadKey, preloadUrl, preloadHeaders,
                     skipIntro > 0 ? skipIntro * 1000L : 0L, durationMs, maxBytes,
-                    new NextEpisodeMediaCache.PrecacheCallback() {
+                    new Preload.Callback() {
                         @Override public void onProgress(String key, long bytes) {
                             if (generation == preloadGeneration) {
                                 precacheBytes = bytes;
@@ -7440,7 +7431,7 @@ public class DetailActivity extends TvActivity {
         Movie.Video.UrlBean.UrlInfo.InfoBean ep = episodes().get(next);
         String flag = lines().get(lineIndex).flag;
         if (preloadResolveToken != null) preloadResolveToken.cancel();
-        final PlayResolve.Token token = new PlayResolve.Token();
+        final ParseJob.Token token = new ParseJob.Token();
         preloadResolveToken = token;
         SourceViewModel vm = new SourceViewModel();
         Observer<JSONObject>[] observerRef = new Observer[1];
@@ -7457,7 +7448,7 @@ public class DetailActivity extends TvActivity {
             if (result == null) { preloadResolving = false; notePreloadFailure(next); return; }
             // 共用解析入口（与点播/短剧同一套）：画质按记忆名选档入队，
             // 网页地址 JSON 解析->后台嗅探（不弹验证窗）->直连兜底。
-            PlayResolve.resolve(this, main, token, sourceKey, result,
+            ParseJob.resolve(this, main, token, sourceKey, result,
                     preferredQualityName, false, null,
                     (resolved, error, webPage) -> {
                         if (generation != preloadGeneration || destroyed
@@ -7470,7 +7461,7 @@ public class DetailActivity extends TvActivity {
                         }
                         preloadQualities.clear();
                         preloadQualityHeaders.clear();
-                        for (PlayResolve.Quality q : resolved.qualities) {
+                        for (PlaySpec.Quality q : resolved.qualities) {
                             preloadQualities.add(new String[]{q.name, q.url});
                             preloadQualityHeaders.add(q.headers);
                         }
@@ -7504,7 +7495,7 @@ public class DetailActivity extends TvActivity {
     }
 
     private boolean isWebPage(String url) {
-        return PlayResolve.isWebPage(url);
+        return PlaySpec.isWebPage(url);
     }
 
     // ------------------------------------------------------------ 失败停当前线路
@@ -7852,7 +7843,7 @@ public class DetailActivity extends TvActivity {
                 boolean wasResolving = playResolving || awaitingStart;
                 if (playResolveToken != null) playResolveToken.cancel();
                 if (preloadResolveToken != null) preloadResolveToken.cancel();
-                WebSniffer.cancelActive();
+                WebSniff.cancelActive();
                 awaitingStart = false;
                 playResolving = false;
                 startupSince = 0;
@@ -8415,7 +8406,7 @@ public class DetailActivity extends TvActivity {
     protected void onDestroy() {
         destroyed = true;
         if (playResolveToken != null) playResolveToken.cancel();
-        WebSniffer.cancelActive();
+        WebSniff.cancelActive();
         final String flushApi = watchApiCache != null ? watchApiCache
                 : RoomDataManger.currentHistoryApi();
         new Thread(() -> {
@@ -8433,7 +8424,7 @@ public class DetailActivity extends TvActivity {
         cancelPreload();
         final android.content.Context appCtx = getApplicationContext();
         new Thread(() -> {
-            try { NextEpisodeMediaCache.get(appCtx).evictAllUnused(); }
+            try { Preload.get(appCtx).evictAllUnused(); }
             catch (Throwable ignored) {}
         }, "cache-evict").start();
         main.removeCallbacksAndMessages(null);

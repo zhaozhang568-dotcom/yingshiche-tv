@@ -42,7 +42,6 @@ import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.dnsoverhttps.DnsOverHttps;
 import okhttp3.internal.Version;
-import xyz.doikki.videoplayer.exo.ExoMediaSourceHelper;
 
 
 public class OkGoHelper {
@@ -134,7 +133,6 @@ public class OkGoHelper {
         if (sslFallback != null) bindSslFallback(ItvClient, sslFallback);
 
         if (com.github.tvbox.osc.security.ExecutionGuard.available("media3")) {
-            ExoMediaSourceHelper.getInstance(App.getInstance()).setOkClient(ItvClient);
         }
     }
 

@@ -15,9 +15,7 @@ import tv.danmaku.ijk.media.player.IMediaPlayer;
 import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 import tv.danmaku.ijk.media.player.misc.ITrackInfo;
 import tv.danmaku.ijk.media.player.misc.IjkTrackInfo;
-import xyz.doikki.videoplayer.exo.ExoMediaSourceHelper;
 import xyz.doikki.videoplayer.player.AbstractPlayer;
-import xyz.doikki.videoplayer.player.PlaybackEventLog;
 import xyz.doikki.videoplayer.player.VideoViewManager;
 import xyz.doikki.videoplayer.util.PlayerUtils;
 
@@ -56,8 +54,6 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void setDataSource(String path, Map<String, String> headers) {
-        PlaybackEventLog.clear();
-        PlaybackEventLog.log("设置播放源（IJK 内核）");
         try {
             Uri uri = Uri.parse(path);
             if (ContentResolver.SCHEME_ANDROID_RESOURCE.equals(uri.getScheme())) {
@@ -66,7 +62,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
             } else {
                 //处理UA问题
                 if (headers != null) {
-                    headers.remove(ExoMediaSourceHelper.HEADER_FORMAT);
+                    headers.remove("TVBox-Format");
                     String userAgent = headers.get("User-Agent");
                     if (!TextUtils.isEmpty(userAgent)) {
                         mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "user_agent", userAgent);
@@ -231,7 +227,6 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public boolean onError(IMediaPlayer mp, int what, int extra) {
-        PlaybackEventLog.log("IJK 错误 what=" + what + " extra=" + extra);
         mPlayerEventListener.onError();
         return true;
     }
@@ -265,8 +260,6 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         }
         // A skipped resume is also handled: VideoView must not retry it.
         markStartPositionApplied();
-        PlaybackEventLog.log("IJK 起播就绪，音轨 " + countTracks(ITrackInfo.MEDIA_TRACK_TYPE_AUDIO)
-                + " 条，视轨 " + countTracks(ITrackInfo.MEDIA_TRACK_TYPE_VIDEO) + " 条");
         mPlayerEventListener.onPrepared();
         // 修复播放纯音频时状态出错问题
         if (!isVideo()) {

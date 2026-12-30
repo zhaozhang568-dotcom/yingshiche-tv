@@ -50,7 +50,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import xyz.doikki.videoplayer.player.AbstractPlayer;
-import xyz.doikki.videoplayer.player.PlaybackEventLog;
 import xyz.doikki.videoplayer.util.PlayerUtils;
 
 public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
@@ -68,7 +67,6 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     protected Context mAppContext;
     protected ExoPlayer mInternalPlayer;
     protected MediaSource mMediaSource;
-    protected ExoMediaSourceHelper mMediaSourceHelper;
 
     private PlaybackParameters mSpeedPlaybackParameters;
 
@@ -120,7 +118,6 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     public ExoMediaPlayer(Context context) {
         mAppContext = context.getApplicationContext();
-        mMediaSourceHelper = ExoMediaSourceHelper.getInstance(context);
     }
 
     /**
@@ -200,9 +197,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                     .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
         }
         if (mTrackSelector == null) {
-            MobileDecodeTrackSelector selector = new MobileDecodeTrackSelector(mAppContext);
-            selector.setDecodeModes(mAudioDecodeMode, mVideoDecodeMode);
-            mTrackSelector = selector;
+            mTrackSelector = new DefaultTrackSelector(mAppContext);
         }
         mInternalPlayer = new ExoPlayer.Builder(mAppContext, mRenderersFactory)
                 .setTrackSelector(mTrackSelector)
@@ -226,9 +221,6 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         mAudioDecodeMode = audioMode;
         mVideoDecodeMode = videoMode;
         mRetriedVideoSoftware = false;
-        if (mTrackSelector instanceof MobileDecodeTrackSelector) {
-            ((MobileDecodeTrackSelector) mTrackSelector).setDecodeModes(audioMode, videoMode);
-        }
     }
 
     public final Map<String, String> getPlaybackDiagnostics() { return mDiagnostics.snapshot(mInternalPlayer); }
@@ -279,8 +271,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             return true;
         }
         clearQueuedNextMediaSource();
-        MediaSource nextSource = mMediaSourceHelper.getPreloadedMediaSource(
-                uri, copyHeaders(headers), preloadKey, token, externalPgsUri);
+        MediaSource nextSource = playbackSource(uri, copyHeaders(headers));
         MediaSource unwrapped = unwrapMediaSource(nextSource);
         if (unwrapped instanceof androidx.media3.exoplayer.source.iso.IsoMediaSource) {
             return false;
@@ -292,7 +283,6 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         mQueuedExternalPgsUri = (externalPgsUri != null && !externalPgsUri.trim().isEmpty())
                 ? externalPgsUri.trim() : null;
         mInternalPlayer.addMediaSource(nextSource);
-        PlaybackEventLog.log("无缝衔播已入队 " + token);
         return true;
     }
 
@@ -402,24 +392,19 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         mActiveSeamlessToken = null;
         mAwaitingSeamlessCommit = false;
         resetRenderingState();
-        if (mTrackSelector instanceof MobileDecodeTrackSelector) {
-            ((MobileDecodeTrackSelector) mTrackSelector).resetDecisionLog();
-        }
         mIsoProbeGeneration++;
         mIsoProbePending = false;
-        mMediaSource = mMediaSourceHelper.getPlaybackSource(path, copyHeaders(currentHeaders), dolbyVisionOutputPolicy);
+        mMediaSource = playbackSource(path, copyHeaders(currentHeaders));
         mIsIsoSource = mMediaSource instanceof androidx.media3.exoplayer.source.iso.IsoMediaSource;
-        String container = mIsIsoSource ? "ISO/BDMV"
-                : mMediaSourceHelper.shouldProbeForIso(path, currentHeaders) ? "原盘签名探测中" : "常规";
-        PlaybackEventLog.log("设置播放源，容器类型 " + container);
+        String container = mIsIsoSource ? "ISO/BDMV" : "常规";
         // FFmpeg 能力自检：结果进事件流水，远程用户无需 logcat 即可反馈软解故障原因
         FfmpegSelfCheck.run();
     }
 
     /** 音频解码模式，诊断报告用 */
     public String describeAudioDecodeMode() {
-        return mAudioDecodeMode == MobileDecodeTrackSelector.SOFTWARE ? "软解"
-                : mAudioDecodeMode == MobileDecodeTrackSelector.AUTO ? "自动" : String.valueOf(mAudioDecodeMode);
+        return mAudioDecodeMode == 2 ? "软解"
+                : mAudioDecodeMode == 0 ? "自动" : String.valueOf(mAudioDecodeMode);
     }
 
     @Override
@@ -461,29 +446,27 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         }
         mIsPreparing = true;
         resetRenderingState();
-        if (currentPlayPath != null
-                && mMediaSourceHelper.shouldProbeForIso(currentPlayPath, currentHeaders)) {
+        if (false && currentPlayPath != null) {
             if (mIsoProbePending) return;
             mIsoProbePending = true;
             final long generation = ++mIsoProbeGeneration;
             final String path = currentPlayPath;
             final Map<String, String> headers = copyHeaders(currentHeaders);
             ISO_PROBE_EXECUTOR.execute(() -> {
-                boolean isIso = mMediaSourceHelper.isIsoDiscImage(path, headers);
+                boolean isIso = false;
                 mMainHandler.post(() -> {
                     if (generation != mIsoProbeGeneration || mInternalPlayer == null) return;
                     mIsoProbePending = false;
                     if (isIso) {
                         Map<String, String> isoHeaders = copyHeaders(headers);
-                        isoHeaders.put(ExoMediaSourceHelper.HEADER_FORMAT, "iso");
-                        mMediaSource = mMediaSourceHelper.getPlaybackSource(path, isoHeaders, dolbyVisionOutputPolicy);
+                        isoHeaders.put("TVBox-Format", "iso");
+                        mMediaSource = playbackSource(path, isoHeaders);
                         if (mExternalPgsUri != null) {
-                            mMediaSource = mMediaSourceHelper.withPgsSubtitle(
+                            mMediaSource = withPgsSubtitle(
                                     mMediaSource, mExternalPgsUri, copyHeaders(headers));
                         }
                     }
                     mIsIsoSource = isIso;
-                    PlaybackEventLog.log("原盘签名探测完成：" + (isIso ? "识别为 ISO/UDF" : "非 ISO，按常规容器播放"));
                     prepareResolvedSource();
                 });
             });
@@ -646,8 +629,6 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void onPlaybackStateChanged(int playbackState) {
-        PlaybackEventLog.log("播放状态 " + playbackStateName(playbackState)
-                + (mIsPreparing ? "（起播中）" : ""));
         if (mIsPreparing) {
             if (playbackState == Player.STATE_READY) {
                 mIsPreparing = false;
@@ -708,14 +689,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     }
 
     /** 轨道映射完成后的渲染器判定记录（去重，一次数据源只记一次），诊断报告用 */
-    private void logRendererDecisionsOnce() {
-        if (mRendererDecisionsLogged || !(mTrackSelector instanceof MobileDecodeTrackSelector)) return;
-        mRendererDecisionsLogged = true;
-        String decisions = ((MobileDecodeTrackSelector) mTrackSelector).describeRendererDecisions();
-        if (!decisions.isEmpty()) {
-            PlaybackEventLog.log("渲染器判定 " + decisions);
-        }
-    }
+    private void logRendererDecisionsOnce() {}
 
     private void maybeNotifyRenderingStart() {
         if (mRenderingStartSent || mIsPreparing || mInternalPlayer == null
@@ -760,7 +734,6 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         if (currentIndex > 0) {
             mInternalPlayer.removeMediaItems(0, currentIndex);
         }
-        PlaybackEventLog.log("无缝衔播生效 " + transitionedToken + " reason=" + reason);
         SeamlessTransitionListener listener = mSeamlessTransitionListener;
         if (listener != null) {
             listener.onSeamlessTransition(transitionedToken, reason);
@@ -779,7 +752,6 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                 clearQueuedNextMediaSource();
                 SeamlessTransitionListener listener = mSeamlessTransitionListener;
                 if (listener != null && listener.onSeamlessError(failedToken, error, true)) {
-                    PlaybackEventLog.log("无缝衔播过渡失败，已转实时重解析恢复");
                     return;
                 }
             }
@@ -793,7 +765,6 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             SeamlessTransitionListener listener = mSeamlessTransitionListener;
             if (nearEnd) {
                 if (listener != null && listener.onSeamlessError(failedToken, error, true)) {
-                    PlaybackEventLog.log("无缝衔播队尾预备失败，已转实时重解析恢复");
                     return;
                 }
             } else {
@@ -801,43 +772,23 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                 if (listener != null) listener.onSeamlessError(failedToken, error, false);
                 mInternalPlayer.seekTo(pos);
                 mInternalPlayer.prepare();
-                PlaybackEventLog.log("无缝衔播队列预读异常，已摘除队列并保活当前集");
                 return;
             }
         }
         if (retryVideoSoftware(error)) {
-            PlaybackEventLog.log("进入错误处理：转软解重试");
             return;
         }
         if (retryAsHls(error)) {
-            PlaybackEventLog.log("进入错误处理：转 HLS 重试");
             return;
         }
-        PlaybackEventLog.log("进入错误处理：无可用恢复，报错给用户");
         if (mPlayerEventListener != null) {
             mPlayerEventListener.onError();
         }
     }
 
     private boolean retryVideoSoftware(PlaybackException error) {
-        if (mRetriedVideoSoftware || mVideoDecodeMode != MobileDecodeTrackSelector.AUTO
-                || mInternalPlayer == null || !(mTrackSelector instanceof MobileDecodeTrackSelector)
-                || !(error instanceof ExoPlaybackException)) return false;
-        ExoPlaybackException failure = (ExoPlaybackException) error;
-        if (failure.type != ExoPlaybackException.TYPE_RENDERER || failure.rendererFormat == null
-                || !MimeTypes.isVideo(failure.rendererFormat.sampleMimeType)) return false;
-        Format format = failure.rendererFormat != null ? failure.rendererFormat : mDiagnostics.getVideoFormat();
-        if (format == null || format.cryptoType != C.CRYPTO_TYPE_NONE
-                || !FfmpegLibrary.supportsVideoOutput(format)) return false;
-        mRetriedVideoSoftware = true;
-        ((MobileDecodeTrackSelector) mTrackSelector).setDecodeModes(mAudioDecodeMode, MobileDecodeTrackSelector.SOFTWARE);
-        resetRenderingState();
-        mDiagnostics.onSoftwareRecovery();
-        if (!isLive()) {
-            mInternalPlayer.seekTo(Math.max(0, mInternalPlayer.getCurrentPosition()));
-        }
-        mInternalPlayer.prepare();
-        return true;
+        // 删自动降级：失败停当前内核报错，手动切内核
+        return false;
     }
 
     /** Adds a SUP track once; keeps the existing source headers and playback state. */
@@ -846,7 +797,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         mExternalPgsUri = uri;
         mSelectExternalPgs = true;
         long position = isLive() ? C.TIME_UNSET : Math.max(0, mInternalPlayer.getCurrentPosition());
-        mMediaSource = mMediaSourceHelper.withPgsSubtitle(mMediaSource, uri, copyHeaders(currentHeaders));
+        mMediaSource = withPgsSubtitle(mMediaSource, uri, copyHeaders(currentHeaders));
         mInternalPlayer.setMediaSource(mMediaSource, position);
         mInternalPlayer.prepare();
     }
@@ -860,12 +811,12 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         }
         MediaSource primarySource = unwrapMediaSource(mMediaSource);
         if (!(primarySource instanceof ProgressiveMediaSource)
-                || !mMediaSourceHelper.canRetryAsHls(currentPlayPath, currentHeaders)) return false;
+                || currentPlayPath.toLowerCase(java.util.Locale.ROOT).contains(".m3u8")) return false;
         mRetriedAsHls = true;
         Log.i("Tvbox-runtime", "echo-Exo retry as HLS: " + currentPlayPath);
         mDiagnostics.onHlsRetry();
-        mMediaSource = mMediaSourceHelper.getHlsMediaSource(currentPlayPath, copyHeaders(currentHeaders));
-        if (mExternalPgsUri != null) mMediaSource = mMediaSourceHelper.withPgsSubtitle(
+        mMediaSource = hlsSource(currentPlayPath, copyHeaders(currentHeaders));
+        if (mExternalPgsUri != null) mMediaSource = withPgsSubtitle(
                 mMediaSource, mExternalPgsUri, copyHeaders(currentHeaders));
         mIsPreparing = true;
         resetRenderingState();
@@ -887,13 +838,65 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         while (current != null) {
             if (current instanceof MergingMediaSource) {
                 current = ((MergingMediaSource) current).getPrimarySource();
-            } else if (current instanceof NextEpisodeMediaCache.RetainingMediaSource) {
-                current = ((NextEpisodeMediaCache.RetainingMediaSource) current).getChildSource();
             } else {
                 break;
             }
         }
         return current;
+    }
+
+
+    // 数据源：单一 OkHttp 链 30 秒，headers 一份，HLS/DASH 直喂
+    private MediaSource playbackSource(String path, Map<String, String> headers) {
+        return buildSource(path, headers, null);
+    }
+
+    private MediaSource hlsSource(String path, Map<String, String> headers) {
+        return buildSource(path, headers, MimeTypes.APPLICATION_M3U8);
+    }
+
+    private MediaSource buildSource(String path, Map<String, String> headers,
+                                    String mime) {
+        Map<String, String> req = headers == null
+                ? new HashMap<>() : new HashMap<>(headers);
+        String format = req.remove("TVBox-Format");
+        String ua = req.remove("User-Agent");
+        if (ua == null) ua = req.remove("user-agent");
+        okhttp3.OkHttpClient client = new okhttp3.OkHttpClient.Builder()
+                .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                .build();
+        OkHttpDataSource.Factory okFactory = new OkHttpDataSource.Factory(client)
+                .setUserAgent(ua == null ? "YingshicheTV/1.7.9 (Android TV)" : ua)
+                .setDefaultRequestProperties(req);
+        androidx.media3.datasource.DataSource.Factory factory =
+                new androidx.media3.datasource.DefaultDataSource.Factory(
+                        mAppContext, okFactory);
+        MediaItem.Builder item = new MediaItem.Builder().setUri(path);
+        String effectiveMime = mime;
+        if (effectiveMime == null && format != null) {
+            if (format.equalsIgnoreCase("hls"))
+                effectiveMime = MimeTypes.APPLICATION_M3U8;
+            else if (format.equalsIgnoreCase("dash"))
+                effectiveMime = MimeTypes.APPLICATION_MPD;
+        }
+        if (effectiveMime != null) item.setMimeType(effectiveMime);
+        return new DefaultMediaSourceFactory(factory,
+                new androidx.media3.extractor.DefaultExtractorsFactory())
+                .createMediaSource(item.build());
+    }
+
+    private MediaSource withPgsSubtitle(MediaSource source, String uri,
+                                        Map<String, String> headers) {
+        MediaItem.SubtitleConfiguration sub =
+                new MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(uri))
+                        .setMimeType(MimeTypes.APPLICATION_PGS)
+                        .build();
+        MediaSource subSource = new androidx.media3.exoplayer.source
+                .SingleSampleMediaSource.Factory(
+                        new androidx.media3.datasource.DefaultDataSource.Factory(mAppContext))
+                .createMediaSource(sub, C.TIME_UNSET);
+        return new MergingMediaSource(source, subSource);
     }
 
     private Map<String, String> copyHeaders(Map<String, String> headers) {

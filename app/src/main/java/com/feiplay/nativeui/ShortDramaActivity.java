@@ -34,7 +34,9 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
-import xyz.doikki.videoplayer.exo.ExoMediaSourceHelper;
+import com.yingshiche.player.ExoEngine;
+import com.yingshiche.player.ParseJob;
+import com.yingshiche.player.PlaySpec;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 
@@ -224,7 +226,7 @@ public class ShortDramaActivity extends TvActivity {
     // 画质记忆（照上游带画质名走）：换集按名匹配同档，找不到回第一档
     private String preferredFeedQuality = "";
     // 共用解析独立取消令牌：换集/关 feed 只取消自己这一轮
-    private PlayResolve.Token feedResolveToken;
+    private ParseJob.Token feedResolveToken;
     private final List<JSONObject> feedComments = new ArrayList<>();
     private int commentPage = 0;
     private boolean commentHasMore = false;
@@ -2753,7 +2755,7 @@ public class ShortDramaActivity extends TvActivity {
         setFeedStatus("正在解析「" + feedEpisodeName() + "」…");
         final int gen = ++feedGen;
         if (feedResolveToken != null) feedResolveToken.cancel();
-        final PlayResolve.Token token = new PlayResolve.Token();
+        final ParseJob.Token token = new ParseJob.Token();
         feedResolveToken = token;
         SourceViewModel vm = new SourceViewModel();
         Observer<JSONObject> observer = result -> {
@@ -2765,7 +2767,7 @@ public class ShortDramaActivity extends TvActivity {
             }
             // 共用解析入口（与点播详情同一套）：请求头合并、画质按记忆名
             // 选档、网页 JSON 解析->嗅探->直连兜底，独立令牌可取消。
-            PlayResolve.resolve(this, main, token, src, result,
+            ParseJob.resolve(this, main, token, src, result,
                     preferredFeedQuality, true,
                     stage -> {
                         if (gen != feedGen || !feedOpen) return;
@@ -2787,7 +2789,7 @@ public class ShortDramaActivity extends TvActivity {
                         feedQualities.clear();
                         feedQualityHeaders.clear();
                         if (resolved.qualities.size() > 1) {
-                            for (PlayResolve.Quality q : resolved.qualities) {
+                            for (PlaySpec.Quality q : resolved.qualities) {
                                 feedQualities.add(new String[]{q.name, q.url});
                                 feedQualityHeaders.add(q.headers);
                             }
@@ -2818,13 +2820,12 @@ public class ShortDramaActivity extends TvActivity {
         String url = feedQualities.get(idx)[1];
         Map<String, String> headers = feedQualityHeaders.get(idx);
         // 统一 OkHttp 数据源链 + 自家 UA 保底，headers 绑 MediaItem
-        Map<String, String> reqHeaders = PlayResolve.checkUa(headers);
+        Map<String, String> reqHeaders = PlaySpec.checkUa(headers);
         if (feedQualities.size() > 1)
             preferredFeedQuality = feedQualities.get(idx)[0];
         // 续播落点随起播请求带起始位置，不等准备好再 seek 闪开头
         androidx.media3.exoplayer.source.MediaSource source =
-                ExoMediaSourceHelper.getInstance(this)
-                        .getMediaSource(url, reqHeaders);
+                ExoEngine.mediaSource(this, url, reqHeaders);
         if (pos > 0) feedPlayer.setMediaSource(source, pos);
         else feedPlayer.setMediaSource(source);
         feedPlayer.prepare();
