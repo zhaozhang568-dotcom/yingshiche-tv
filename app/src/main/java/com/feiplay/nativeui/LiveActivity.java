@@ -2722,22 +2722,6 @@ public class LiveActivity extends TvActivity {
 
     /** 返回 true=已 prepare 起播，false=地址打不开（回看换线靠它判失败，审计 17）。 */
     private boolean startMedia(String url, Map<String, String> headers, String format) {
-        String kernel = Prefs.str("ysc_player_kernel", "exo");
-        if ("ijk".equals(kernel) || "mpv".equals(kernel)) {
-            try {
-                org.json.JSONObject hj = new org.json.JSONObject();
-                if (headers != null) for (Map.Entry<String, String> e : headers.entrySet())
-                    if (e.getKey() != null && e.getValue() != null) hj.put(e.getKey(), e.getValue());
-                // 清旧回切标记：只有本次在原生页控件里切 EXO 才续播
-                hawkPut("ysc_native_switch_exo_at", 0L);
-                startActivity(new android.content.Intent(this,
-                        "mpv".equals(kernel) ? YscMpvActivity.class : YscIjkActivity.class)
-                        .putExtra("url", url)
-                        .putExtra("title", "直播")
-                        .putExtra("headers", hj.toString()));
-                return true;
-            } catch (Throwable ignored) {}
-        }
         if (player == null) {
             setStatus("播放器还没准备好，返回首页后重新进直播试试。");
             return false;
@@ -3876,28 +3860,16 @@ public class LiveActivity extends TvActivity {
             applySurfaceScale();
             rebuildSettingsKeepingFocus(0, idx);
         });
-        String kernel = Prefs.str("ysc_player_kernel", "exo");
-        int kernelIdx = "ijk".equals(kernel) ? 1 : ("mpv".equals(kernel) ? 2 : 0);
-        addSettingRow("切换播放器", new String[]{"EXO", "IJK", "MPV"}, kernelIdx, idx -> {
-            hawkPut("ysc_player_kernel",
-                    idx == 1 ? "ijk" : (idx == 2 ? "mpv" : "exo"));
-            rebuildSettingsKeepingFocus(1, idx);
-            // 与设置页同一偏好键；选了别的内核就用当前频道地址重起播，
-            // startMedia 按偏好分流 EXO/IJK/MPV，同内核不重复起播
-            if (idx != kernelIdx && !TextUtils.isEmpty(curPlayUrl)) {
-                startMedia(curPlayUrl, curPlayHeaders, curPlayFormat);
-            }
-        });
         String[] timeoutLabels = {"5s", "10s", "15s", "20s", "25s", "30s"};
         int timeoutIdx = Math.max(0, Math.min(5,
                 Prefs.integer(HawkConfig.LIVE_CONNECT_TIMEOUT, 1)));
         addSettingRow("超时换源（连接超过自动切下一条线路）", timeoutLabels, timeoutIdx, idx -> {
             hawkPut(HawkConfig.LIVE_CONNECT_TIMEOUT, idx);
-            rebuildSettingsKeepingFocus(2, idx);
+            rebuildSettingsKeepingFocus(1, idx);
         });
         addSettingRow("台标底色", new String[]{"白底", "黑底"}, darkLogo ? 1 : 0, idx -> {
             if ((idx == 1) != darkLogo) toggleDarkLogo();
-            rebuildSettingsKeepingFocus(3, idx);
+            rebuildSettingsKeepingFocus(2, idx);
         });
         String[] speedLabels = {"0.75x", "1x", "1.25x", "1.5x", "2x"};
         float[] speeds = {0.75f, 1f, 1.25f, 1.5f, 2f};
@@ -3909,7 +3881,7 @@ public class LiveActivity extends TvActivity {
                     if (replayProgram != null && player != null) {
                         player.setPlaybackSpeed(replaySpeed);
                     }
-                    rebuildSettingsKeepingFocus(4, idx);
+                    rebuildSettingsKeepingFocus(3, idx);
                 });
         boolean fav = playingGroup >= 0 && isFavorite(playingGroup, playingChannel);
         addSettingRow("当前频道", new String[]{fav ? "♥ 已收藏（点按取消）" : "收藏当前频道"},
@@ -3917,7 +3889,7 @@ public class LiveActivity extends TvActivity {
                     if (playingGroup >= 0 && playingChannel >= 0) {
                         toggleFavorite(playingGroup, playingChannel);
                     }
-                    rebuildSettingsKeepingFocus(5, 0);
+                    rebuildSettingsKeepingFocus(4, 0);
                 });
     }
 
@@ -4654,31 +4626,6 @@ public class LiveActivity extends TvActivity {
             }
             loadLive();
             return;
-        }
-        // 原生页控件里切回 EXO：用原生页带回的当前频道地址直接
-        // EXO 起播（直播起播进原生页时 curPlayUrl 没记，不能靠它）。
-        long switchExoAt = Prefs.longVal("ysc_native_switch_exo_at", 0);
-        if (switchExoAt > 0) {
-            hawkPut("ysc_native_switch_exo_at", 0L);
-            String switchUrl = Prefs.str("ysc_native_switch_exo_url", "");
-            if (System.currentTimeMillis() - switchExoAt < 600_000
-                    && "exo".equals(Prefs.str("ysc_player_kernel", "exo"))
-                    && !TextUtils.isEmpty(switchUrl)) {
-                Map<String, String> switchHeaders = new HashMap<>();
-                try {
-                    org.json.JSONObject hj = new org.json.JSONObject(
-                            Prefs.str("ysc_native_switch_exo_headers", ""));
-                    java.util.Iterator<String> keys = hj.keys();
-                    while (keys.hasNext()) {
-                        String k = keys.next();
-                        switchHeaders.put(k, hj.optString(k));
-                    }
-                } catch (Throwable ignored) {}
-                wasPlayingBeforePause = false;
-                startMedia(switchUrl, switchHeaders, "");
-                syncFsBar();
-                return;
-            }
         }
         // 后台挂起的恢复回前台执行（审计 12）
         if (pendingReplayEnded) {

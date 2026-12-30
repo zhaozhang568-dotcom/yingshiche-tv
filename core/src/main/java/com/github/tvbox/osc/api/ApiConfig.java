@@ -2370,14 +2370,12 @@ public class ApiConfig {
 
                 result = proxyDirect(param);
                 if (result != null) return result;
+
+                return null;
             } catch (Throwable th) {
                 LOG.e("echo-proxy siteKey error: " + th.getMessage());
+                return null;
             }
-            // 站源爬虫没处理/抛错不许直接 404：落 jar 全局处理器再试
-            // （do=tencent 等动作的处理器在 jar 里），还不行才直连兜底
-            Object[] fallback = jarLoader().proxyInvoke(param);
-            if (fallback != null) return fallback;
-            return proxyDirect(param);
         }
 
         if (isJs) {
@@ -2401,20 +2399,7 @@ public class ApiConfig {
         }
 
         if (isApiPy) {
-            // 首页源是 py 不代表 do=tencent/qiyi/youku 归 py 处理：
-            // 这类动作的处理器在 jar 全局 Proxy，先 jar 后 py，
-            // 旧版直接丢 py 拿不到结果就是本地代理 404 全线失败
-            if (!isPy && !isJs) {
-                Object[] result = jarLoader().proxyInvoke(param);
-                if (result != null) return result;
-            }
             return pyLoader().proxyInvoke(param, getCurrentPyKey());
-        }
-
-        if (isApiJs && !isJs && !isPy) {
-            Object[] result = jarLoader().proxyInvoke(param);
-            if (result != null) return result;
-            return jsLoader().proxyInvoke(param);
         }
 
         return jarLoader().proxyInvoke(param);

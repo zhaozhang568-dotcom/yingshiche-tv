@@ -191,7 +191,7 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
                     //ff4
                     libLoader.loadLibrary("ijkffmpeg");
                     libLoader.loadLibrary("ijksdl");
-                    libLoader.loadLibrary("ijkplayer");
+                    libLoader.loadLibrary("player");
 
                     //ff5
 //                    libLoader.loadLibrary("ffmpeg");

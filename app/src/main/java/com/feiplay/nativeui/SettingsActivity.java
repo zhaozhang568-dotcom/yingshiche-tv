@@ -5568,49 +5568,6 @@ public class SettingsActivity extends TvActivity {
 
     private List<Row> playbackRows() {
         List<Row> rows = new ArrayList<>();
-        String kernel = Prefs.str("ysc_player_kernel", "exo");
-        int kernelIdx = "ijk".equals(kernel) ? 1 : ("mpv".equals(kernel) ? 2 : 0);
-        String[] kernelNames = {"EXO", "IJK", "MPV"};
-        rows.add(new Row("播放内核", kernelNames[kernelIdx] + " ›", () ->
-                showChoice("播放内核", kernelNames, kernelIdx, pick -> {
-                    Hawk.put("ysc_player_kernel", pick == 1 ? "ijk" : (pick == 2 ? "mpv" : "exo"));
-                    // 内核行没挂 choices 就地更新：标 stale 强制重建面板，
-                    // 否则复用缓存仍显示旧内核（如切了 IJK/MPV 还显示 EXO，与 LUT 同修）
-                    stalePanes.add("播放设置");
-                    backToRightList();
-                    setStatus("播放内核：" + kernelNames[pick]);
-                })));
-        // LUT 调色（MPV 内核生效，与手机端同风格）：风格 + 强度
-        String lutStyle = YscLut.style();
-        int lutIdx = 0;
-        for (int i = 0; i < YscLut.STYLE_KEYS.length; i++)
-            if (YscLut.STYLE_KEYS[i].equals(lutStyle)) lutIdx = i;
-        final int curLutIdx = lutIdx;
-        rows.add(new Row("LUT 调色", YscLut.label() + " ›", () ->
-                showChoice("LUT 调色（MPV 内核）", YscLut.STYLE_NAMES, curLutIdx, pick -> {
-                    Hawk.put("ysc_lut_style", YscLut.STYLE_KEYS[pick]);
-                    // LUT 行没挂 choices 就地更新、强度行还随开关增减：
-                    // 标 stale 强制重建面板，否则复用缓存仍显示旧值（如选了调色还显示关闭）
-                    stalePanes.add("播放设置");
-                    backToRightList();
-                    setStatus("LUT 调色：" + YscLut.STYLE_NAMES[pick] + "，MPV 播放时生效");
-                })));
-        if (!"off".equals(lutStyle)) {
-            float[] lutLevels = {0.25f, 0.5f, 0.75f, 1f};
-            String[] lutLevelNames = {"25%", "50%", "75%", "100%"};
-            int lutLevelIdx = 3;
-            for (int i = 0; i < lutLevels.length; i++)
-                if (Math.abs(lutLevels[i] - YscLut.intensity()) < Math.abs(lutLevels[lutLevelIdx] - YscLut.intensity()))
-                    lutLevelIdx = i;
-            final int curLutLevelIdx = lutLevelIdx;
-            rows.add(new Row("LUT 强度", lutLevelNames[lutLevelIdx] + " ›", () ->
-                    showChoice("LUT 强度", lutLevelNames, curLutLevelIdx, pick -> {
-                        Hawk.put("ysc_lut_intensity", lutLevels[pick]);
-                        stalePanes.add("播放设置");
-                        backToRightList();
-                        setStatus("LUT 强度：" + lutLevelNames[pick]);
-                    })));
-        }
         Float sp = Hawk.get(HawkConfig.PLAY_SPEED, 1f);
         float speed = sp == null ? 1f : sp;
         int speedIdx = 1;
@@ -8843,7 +8800,6 @@ public class SettingsActivity extends TvActivity {
         // 更新日志清零：旧记录全部删除，从本版开始只写更新、修复、版本提升。
         String[] items = {
                 "版本提升：电视版 v1.7.9",
-                "更新：解析成功提示解析来自哪个解析器，和手机端一致",
                 "更新：扫码推送新增接收文件，手机可推送 APK 安装包和压缩包到电视，安装包自动打开系统安装器，压缩包保存到下载目录",
                 "版本提升：电视版 v" + appVersionName() + "，更新日志从本版开始记录",
                 "更新：首次打开改为影视车欢迎信",
@@ -8861,14 +8817,9 @@ public class SettingsActivity extends TvActivity {
                 "修复：弹幕提示未配置无法开启，壳子、接口自带、LogVar 任一有地址即可开启",
                 "修复：短剧换源只显示自动归类好的短剧源，没归类的不显示",
                 "修复：接口地址含账号密码时加密保存、界面打码显示",
-                "更新：播放内核新增 MPV，EXO、IJK、MPV 手动切换",
                 "更新：启动视频压缩，安装包更小",
-                "更新：MPV 内核新增 LUT 调色，电影、鲜艳、暖色、冷色、黑白可选",
                 "更新：Node 项目开放四个，可同时部署四个本地服务，各用各的端口",
-                "修复：LUT 调色选了风格仍显示关闭，选完正确回显并显示强度",
-                "修复：播放内核切到 IJK、MPV 后仍显示 EXO，选完正确回显",
                 "修复：顶栏天气不显示，定位多源兜底、失败自动重试",
-                "更新：播放控件新增切换播放器，EXO、IJK、MPV 播放中直接切换",
                 "更新：豆瓣荐片详情搜索播放改全站搜索，全部站源一起搜",
                 "更新：首页连按两次返回才退出软件，第一次提示再按一次退出",
                 "修复：盘搜开关点不动，点击后正确切换并刷新状态",
@@ -8877,9 +8828,6 @@ public class SettingsActivity extends TvActivity {
                 "修复：更新日志页影视车标志和版本号不显示，左票根改顶对齐",
                 "修复：更新日志左侧影视车标志和版本号固定不动，右侧日志单独滚动",
                 "修复：豆瓣荐片点片详情加载失败为空，搜索播放改全站搜索全部站源",
-                "修复：播放出错恢复不了自动切 MPV 内核，切内核后详情不再后台抢地址",
-                "修复：MPV 有声音画面卡住，硬解改直出、弱机型关高级 GPU 特性，高清片不挂 LUT 保流畅",
-                "修复：MPV 还是有声音画面卡住，调色改轻量方式，画面冻住自动换解码方式",
                 "修复：播放地址写死别家本地代理端口时换成本壳代理，解析线路能正常播放",
                 "版本提升：电视版 v1.7.6",
                 "更新：Node 项目新增导入项目，选目录登记原目录启动，可安装依赖、看项目日志",
@@ -8889,12 +8837,7 @@ public class SettingsActivity extends TvActivity {
                 "修复：Node 项目依赖没装全时启动报缺包，启动前逐个核对依赖，缺包自动安装或提示先安装依赖，不再反复重启",
             "修复：本地代理地址原端口有服务在监听时不再误换成本机代理，恢复这类线路播放；只有原端口连不上时才自动换",
             "修复：Node 项目填写端口后项目不认、一直启动中，自动识别项目自己的端口设置并传入；选子目录时自动认项目根目录，端口被占用时直接提示不再反复重启",
-                "修复：MPV 有声音画面卡住检测更准，画面真冻住自动换解码方式，暂停、缓冲、快进时不误判",
-                "修复：MPV 画面尺寸变化后正确适配全屏，不再小窗或冻住",
-                "修复：MPV 解码方式只记住验证能播的，高清大画面优先硬解直出",
                 "版本提升：电视版 v1.7.7",
-                "修复：MPV、IJK 内核播放中按确认键呼出控件，可暂停、快进退和切换播放器，不用返回再进入",
-                "修复：MPV、IJK 全屏点按画面呼出和收起控件，进全屏先显示控件，不用返回缩小再全屏",
                 "更新：启动视频期间后台预热首页和接口，进主页更快出内容",
                 "更新：首页其他接口、直播、天气和横幅素材延后分批加载，首批海报优先",
                 "更新：Node 项目开软件自启延后错开，缺依赖稍后自动安装，不抢首页加载",
@@ -8912,7 +8855,7 @@ public class SettingsActivity extends TvActivity {
                 {"自己人", "欢迎第一次打开影视车。能在这里遇见你，说明咱们都是自己人。"},
                 {"电视版", "影视车是基于 Koreplay 二次开发的原生媒体播放器，电视版把观影做得简单板正：影视、短剧、直播都在顶栏，搜索有键盘、热搜和语音，详情左播右简介、底下选集，遥控方向键一路走得通。"},
                 {"先登录", "第一次用先登录：填账号、密码和 imei（5 位数字），影视车接口会自动生成并设为当前使用；也可以扫码登录，用手机影视车扫一扫同步账号密码，再在电视上填 imei。"},
-                {"上手提示", "接口、站源、弹幕地址都填你自己的，填好之后播放页会自动匹配。播放卡顿先换线路、换站源或换播放内核，多数问题这样就能解决；设置里每一项都写了说明，慢慢逛，不着急。"},
+                {"上手提示", "接口、站源、弹幕地址都填你自己的，填好之后播放页会自动匹配。播放卡顿先换线路、换站源，多数问题这样就能解决；设置里每一项都写了说明，慢慢逛，不着急。"},
                 {"提醒一句", "本应用不提供影视内容或影视源，只是一个播放器壳子。请合法使用内容，谨慎添加第三方接口与扩展，不要把自己的账号、密码、Key 随便发给别人，保护好账号和隐私。"},
                 {"郑重提示", "本软件仅供内部使用，禁止外传，不要泛滥传播；发现有人外传，直接踢群，没得商量。内置免费 Key 且用且珍惜，大家共用、很稳定，正常用足够了，别频繁刷、别折腾坏了，折腾坏了大家都没得用。"},
         };

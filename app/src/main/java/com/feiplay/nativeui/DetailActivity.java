@@ -202,21 +202,12 @@ public class DetailActivity extends TvActivity {
     private boolean keepErrorStage = false; // 内部重解析/换源起播不重置阶梯
     private long playingStableSince = 0;
     private Runnable errorRecoverRunnable;
-    // EXO 出错恢复阶梯走完自动切 MPV 一次（同集同地址不重复切，防来回循环）
-    private String mpvFallbackKey = "";
-    // 已拉起 IJK/MPV 独立播放页：详情 EXO 必须停住，回前台不许自己续播抢地址
-    private boolean nativeKernelLaunched = false;
     // 失败过的站源/线路记账（10 分钟内不再重复试，防换源循环）
     private final java.util.Map<String, Long> failedSourceAt = new HashMap<>();
     private final java.util.Map<String, Long> failedLineAt = new HashMap<>();
     private final List<String[]> externalSubs = new ArrayList<>(); // {标签, url}
     private String currentPlayUrl = "";
     private Map<String, String> currentPlayHeaders = null;
-    // 本集当前地址来自哪个解析器 + 已播失败过的解析器/地址记账：
-    // 重解析排除它们换下一家，不反复拿同一死地址起播
-    private String currentParseFrom = "";
-    private final java.util.Set<String> failedParsers = new java.util.HashSet<>();
-    private final java.util.Set<String> failedPlayUrls = new java.util.HashSet<>();
     // 智能片头片尾段落 {kind, startMs, endMs, auto}（照 A SegmentRepository/SegmentRules）
     private final List<Object[]> smartSegments = new ArrayList<>();
     private String segmentLoadedKey = "";
@@ -327,7 +318,6 @@ public class DetailActivity extends TvActivity {
     private int preloadIdx = -1;          // 已预载的目标集下标
     private int preloadForIdx = -1;       // 预载是为哪一集准备的（换集即失效）
     private String preloadUrl = null;
-    private String preloadFrom = ""; // 预载集解析来自，接力起播时才提示
     private String preloadDanmakuUrl = "";
     private Map<String, String> preloadHeaders = null;
     private boolean preloadResolving = false;
@@ -2925,16 +2915,14 @@ public class DetailActivity extends TvActivity {
 
         // —— 音视频 ——
         int a0 = labels.size();
-        add.accept("切换播放器  " + kernelName(),
-                () -> showKernelSwitch(backRow.apply(a0)));
-        add.accept("播放与解码", () -> showDecodeMenu(backRow.apply(a0 + 1)));
+        add.accept("播放与解码", () -> showDecodeMenu(backRow.apply(a0)));
         add.accept("音轨  " + audioTrackCount + " 条",
-                () -> showAudioTracks(dock[11], backRow.apply(a0 + 2)));
+                () -> showAudioTracks(dock[11], backRow.apply(a0 + 1)));
         add.accept("字幕  " + (subtitleOn ? "已开启" : "关闭")
                         + (externalSubs.isEmpty() ? "" : " · 外挂" + externalSubs.size() + "条"),
-                () -> showSubtitles(dock[11], backRow.apply(a0 + 3)));
+                () -> showSubtitles(dock[11], backRow.apply(a0 + 2)));
         add.accept("字幕设置  字号、时间轴",
-                () -> showSubtitleSettings(backRow.apply(a0 + 4)));
+                () -> showSubtitleSettings(backRow.apply(a0 + 3)));
 
         // —— 信息 ——
         int i0 = labels.size();
@@ -3011,61 +2999,6 @@ public class DetailActivity extends TvActivity {
             applyControlStyle();
             Toast.makeText(this, "控件样式：" + labels.get(idx) + "，即时生效",
                     Toast.LENGTH_SHORT).show();
-        }, backTo);
-    }
-
-    private int kernelIdx() {
-        String kernel = Prefs.str("ysc_player_kernel", "exo");
-        return "ijk".equals(kernel) ? 1 : ("mpv".equals(kernel) ? 2 : 0);
-    }
-
-    private String kernelName() {
-        return new String[]{"EXO", "IJK", "MPV"}[kernelIdx()];
-    }
-
-    /** 播放控件里切内核：保存偏好（与设置页同一键），IJK/MPV 带当前
-     *  地址和进度直接进对应播放页，EXO 留在当前页；自动换源不走原生内核。 */
-    private void showKernelSwitch(Runnable backTo) {
-        List<String> labels = new ArrayList<>();
-        labels.add("EXO");
-        labels.add("IJK");
-        labels.add("MPV");
-        int prevKernel = kernelIdx();
-        showPanel(dock[11], labels, prevKernel, idx -> {
-            Hawk.put("ysc_player_kernel",
-                    idx == 1 ? "ijk" : (idx == 2 ? "mpv" : "exo"));
-            if (idx == 0) {
-                Toast.makeText(this, "播放器：EXO", Toast.LENGTH_SHORT).show();
-                // 切回 EXO 必须自动重新播放：详情 EXO 已停住/出错，
-                // 带当前地址和进度真起播，不能只改偏好留黑屏等下次。
-                // 从原生页切回时偏好可能已是 EXO，prevKernel==0 也要重播。
-                if (currentPlayUrl != null && !currentPlayUrl.isEmpty()
-                        && (prevKernel != 0 || player == null
-                        || !player.isPlaying()
-                        || player.getPlayerError() != null)) {
-                    if (player != null && player.getCurrentPosition() > 0) {
-                        resumePos = player.getCurrentPosition();
-                        resumeForEpisode = episodeIndex;
-                    }
-                    Movie.Video.UrlBean.UrlInfo.InfoBean ep =
-                            episodeIndex >= 0 && episodeIndex < episodes().size()
-                                    ? episodes().get(episodeIndex) : null;
-                    startPlayback(currentPlayUrl, currentPlayHeaders, ep);
-                }
-                return;
-            }
-            if (currentPlayUrl == null || currentPlayUrl.isEmpty()) {
-                Toast.makeText(this, "播放器：" + labels.get(idx) + "，下次起播生效",
-                        Toast.LENGTH_SHORT).show();
-                return;
-            }
-            resumePos = player == null ? 0 : player.getCurrentPosition();
-            resumeForEpisode = episodeIndex;
-            Movie.Video.UrlBean.UrlInfo.InfoBean ep =
-                    episodeIndex >= 0 && episodeIndex < episodes().size()
-                            ? episodes().get(episodeIndex) : null;
-            Toast.makeText(this, "播放器：" + labels.get(idx), Toast.LENGTH_SHORT).show();
-            startPlayback(currentPlayUrl, currentPlayHeaders, ep);
         }, backTo);
     }
 
@@ -6257,14 +6190,11 @@ public class DetailActivity extends TvActivity {
                     externalSubs.clear();
                     externalSubs.addAll(preloadSubs);
                     episodeDanmakuUrl = preloadDanmakuUrl;
-                    String adoptedFrom = preloadFrom;
-                    currentParseFrom = adoptedFrom == null ? "" : adoptedFrom;
                     lastPreloadHitSummary = precacheBytes > 0
                             ? String.format(java.util.Locale.US, "无缝衔播 · 预缓 %.1f MB", precacheBytes / (1024.0 * 1024.0))
                             : "无缝衔播";
                     clearPreloadState();
                     showSeamlessTip();
-                    showParseFrom(adoptedFrom);
                     if (prev >= 0 && prev < episodes().size())
                         episodeAdapter.notifyItemChanged(dramaMode ? prev : dispPos(prev));
                     if (episodeIndex < episodes().size())
@@ -6839,13 +6769,10 @@ public class DetailActivity extends TvActivity {
         if (!keepErrorStage) {
             cancelAutoSwitch();
             errorStage = 0;
-            mpvFallbackKey = "";
             // 手动换集/刷新：失败记账清零（照上游 resetFallback），
             // 自动换线路/换源的内部起播带 keepErrorStage，不清账防循环。
             failedSourceAt.clear();
             failedLineAt.clear();
-            failedParsers.clear();
-            failedPlayUrls.clear();
         }
         keepErrorStage = false;
         // 换集先取消上一集在飞的解析（独立令牌，只摘自己这一轮）
@@ -6895,7 +6822,6 @@ public class DetailActivity extends TvActivity {
         }
         // 预载了地址但没入队（无缝关/不兼容）：用预解析地址直接起播，省解析等待
         String preUrl = (!refresh && idx == preloadIdx && !preloadExpired()) ? preloadUrl : null;
-        String preFrom = preUrl != null ? preloadFrom : "";
         Map<String, String> preHeaders = preUrl != null ? preloadHeaders : null;
         String preKey = preUrl != null ? preloadKey : null;
         if (preUrl != null) {
@@ -6955,9 +6881,7 @@ public class DetailActivity extends TvActivity {
         if (preUrl != null) {
             ++playGeneration;
             // 起始位置（续播/跳片头）随起播请求带上，不再起播后 seek 闪开头
-            currentParseFrom = preFrom == null ? "" : preFrom;
             startPlayback(preUrl, preHeaders, ep, preKey);
-            showParseFrom(preFrom);
             return;
         }
         final int generation = ++playGeneration;
@@ -6988,10 +6912,8 @@ public class DetailActivity extends TvActivity {
             }
             // 共用解析入口（与短剧/预载同一套）：请求头合并、画质按记忆名
             // 选档、网页 JSON 解析->嗅探->直连兜底，独立令牌可取消。
-            PlayResolve.resolve(this, main, token, sourceKey, result, flag,
+            PlayResolve.resolve(this, main, token, sourceKey, result,
                     preferredQualityName, true,
-                    new java.util.HashSet<>(failedParsers),
-                    new java.util.HashSet<>(failedPlayUrls),
                     stage -> {
                         if (generation != playGeneration) return;
                         if ("json".equals(stage))
@@ -7031,10 +6953,7 @@ public class DetailActivity extends TvActivity {
                         externalSubs.clear();
                         externalSubs.addAll(resolved.subs);
                         episodeDanmakuUrl = resolved.danmakuUrl;
-                        currentParseFrom = resolved.from == null
-                                ? "" : resolved.from;
                         startPlayback(resolved.url, resolved.headers, ep);
-                        showParseFrom(resolved.from);
                     });
         };
         observerRef[0] = observer;
@@ -7060,55 +6979,6 @@ public class DetailActivity extends TvActivity {
         }
     }
 
-    /** 拉起 IJK/MPV 独立播放页。拉起前先停详情 EXO：缓冲/出错中的
-     *  EXO 若只靠 onPause 的 isPlaying 判定不会停，会在后台继续抢
-     *  同一签名地址和带宽，MPV 那边只剩 1KB/s 甚至开流失败，
-     *  详情顶栏还挂着「播放出错，正在恢复」。 */
-    private boolean launchNativeKernel(String kernel, String url,
-            Map<String, String> headers,
-            Movie.Video.UrlBean.UrlInfo.InfoBean ep, long position) {
-        try {
-            org.json.JSONObject hj = new org.json.JSONObject();
-            if (headers != null) for (Map.Entry<String, String> e : headers.entrySet())
-                if (e.getKey() != null && e.getValue() != null)
-                    hj.put(e.getKey(), e.getValue());
-            currentPlayUrl = url;
-            currentPlayHeaders = headers;
-            cancelAutoSwitch();
-            awaitingStart = false;
-            startupSince = 0;
-            bufferingSince = 0;
-            clearPlayError();
-            playErrorText = "";
-            if (player != null) {
-                try { player.pause(); } catch (Throwable ignored) {}
-            }
-            nativeKernelLaunched = true;
-            // 清旧回切标记：只有本次在原生页控件里切 EXO 才续播
-            try { Hawk.put("ysc_native_switch_exo_at", 0L); }
-            catch (Throwable ignored) {}
-            startActivity(new android.content.Intent(this,
-                    "mpv".equals(kernel) ? YscMpvActivity.class : YscIjkActivity.class)
-                    .putExtra("url", url)
-                    .putExtra("title", ep == null ? "" : ep.name)
-                    .putExtra("position", Math.max(0, position))
-                    .putExtra("headers", hj.toString()));
-            saveHistory();
-            return true;
-        } catch (Throwable t) {
-            nativeKernelLaunched = false;
-            return false;
-        }
-    }
-
-    /** 解析来自提示（与手机端同口径）：解析器名非空才弹，
-     *  直连/裸页面嗅探不弹；预载解析时不弹，接力起播时才弹。 */
-    private void showParseFrom(String from) {
-        if (TextUtils.isEmpty(from) || destroyed) return;
-        Toast.makeText(this, "解析来自：" + from.trim(),
-                Toast.LENGTH_SHORT).show();
-    }
-
     /** 起播一集（直链+请求头），普通解析与预载消费共用。 */
     private void startPlayback(String url, Map<String, String> headers,
                                Movie.Video.UrlBean.UrlInfo.InfoBean ep) {
@@ -7117,14 +6987,6 @@ public class DetailActivity extends TvActivity {
 
     private void startPlayback(String url, Map<String, String> headers,
                                Movie.Video.UrlBean.UrlInfo.InfoBean ep, String cacheKey) {
-        String kernel = Prefs.str("ysc_player_kernel", "exo");
-        if ("ijk".equals(kernel) || "mpv".equals(kernel)) {
-            if (launchNativeKernel(kernel, url, headers, ep,
-                    resumeForEpisode == episodeIndex ? resumePos : 0)) return;
-            // 拉起失败不静默吞：提示后落回 EXO 起播，不留黑屏假装已切
-            Toast.makeText(this, "原生内核拉起失败，先用 EXO 播放",
-                    Toast.LENGTH_SHORT).show();
-        }
         // setMediaSource 会冲掉无缝队列：预载状态一并作废，之后重新预载入队
         // （换画质直调 startPlayback 时旧版队列标志残留，接力永久失灵）
         cancelPreload();
@@ -7244,7 +7106,6 @@ public class DetailActivity extends TvActivity {
         preloadIdx = -1;
         preloadForIdx = -1;
         preloadUrl = null;
-        preloadFrom = "";
         preloadHeaders = null;
         preloadResolving = false;
         preloadQueued = false;
@@ -7562,7 +7423,7 @@ public class DetailActivity extends TvActivity {
             if (result == null) { preloadResolving = false; notePreloadFailure(next); return; }
             // 共用解析入口（与点播/短剧同一套）：画质按记忆名选档入队，
             // 网页地址 JSON 解析->后台嗅探（不弹验证窗）->直连兜底。
-            PlayResolve.resolve(this, main, token, sourceKey, result, flag,
+            PlayResolve.resolve(this, main, token, sourceKey, result,
                     preferredQualityName, false, null,
                     (resolved, error, webPage) -> {
                         if (generation != preloadGeneration || destroyed
@@ -7584,7 +7445,6 @@ public class DetailActivity extends TvActivity {
                         preloadSubs.addAll(resolved.subs);
                         preloadIdx = next;
                         preloadUrl = resolved.url;
-                        preloadFrom = resolved.from == null ? "" : resolved.from;
                         preloadDanmakuUrl = resolved.danmakuUrl;
                         preloadHeaders = resolved.headers;
                         preloadKey = stableCacheKey(flag, ep.url);
@@ -7677,8 +7537,7 @@ public class DetailActivity extends TvActivity {
             bufferingSince = 0;
             if (playingStableSince == 0) playingStableSince = now;
             else if (now - playingStableSince > 10_000) {
-                errorStage = 0; mpvFallbackKey = "";
-                failedParsers.clear(); failedPlayUrls.clear();
+                errorStage = 0;
             }
         } else {
             playingStableSince = 0;
@@ -7770,14 +7629,8 @@ public class DetailActivity extends TvActivity {
             main.postDelayed(errorRecoverRunnable, 1500); // 照上游等 1.5 秒自恢复
             return;
         }
-        if (errorStage >= 1 && errorStage <= 3) {
-            // 重解析前记账：刚失败的解析器与地址下一轮排除，换下一家
-            // 解析器/嗅探候选，不许同一竞速赢家拿同一死地址反复起播
-            if (!TextUtils.isEmpty(currentParseFrom))
-                failedParsers.add(currentParseFrom.trim());
-            if (!TextUtils.isEmpty(currentPlayUrl))
-                failedPlayUrls.add(currentPlayUrl);
-            errorStage++;
+        if (errorStage == 1) {
+            errorStage = 2;
             String msg = "播放出错，正在重新解析…";
             playErrorText = msg;
             if (statusTv != null) statusTv.setText(msg);
@@ -7786,27 +7639,6 @@ public class DetailActivity extends TvActivity {
             keepErrorStage = true;
             playEpisode(epIdx, true);
             return;
-        }
-        // 自恢复+重解析都救不回：自动切 MPV 内核试同一地址一次
-        // （不改手动内核偏好，IJK 不自动切防原生崩）。MPV 也失败
-        // 返回详情时 EXO 已停住、mpvFallbackKey 已记账，不来回循环；
-        // 用户手动刷新/换集清账后可再试。不是上来就换播放器：
-        // 自恢复和重解析都走完才轮到它，恢复秒播版原样阶梯。
-        String fbKey = epIdx + "|" + (currentPlayUrl == null ? "" : currentPlayUrl);
-        if (currentPlayUrl != null && !currentPlayUrl.isEmpty()
-                && !fbKey.equals(mpvFallbackKey)) {
-            mpvFallbackKey = fbKey;
-            Movie.Video.UrlBean.UrlInfo.InfoBean ep =
-                    epIdx >= 0 && epIdx < episodes().size()
-                            ? episodes().get(epIdx) : null;
-            String msg = "播放出错，切换 MPV 内核…";
-            playErrorText = msg;
-            if (statusTv != null) statusTv.setText(msg);
-            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
-            resumePos = resumeAt;
-            resumeForEpisode = epIdx;
-            if (launchNativeKernel("mpv", currentPlayUrl,
-                    currentPlayHeaders, ep, resumeAt)) return;
         }
         if (autoSwitchEnabled() && !autoSwitching) {
             startAutoSwitch("播放出错");
@@ -8876,9 +8708,8 @@ public class DetailActivity extends TvActivity {
         saveHistory();
         // 退后台无条件暂停（照直播页审计12）：只暂停「正在播」时，
         // 缓冲/出错恢复中的 EXO（playWhenReady 真、isPlaying 假）
-        // 会在后台继续加载抢地址，切 MPV 后两边互抢只剩 1KB/s。
-        // 记播放意图回前台续播；已拉起原生内核则不续 EXO。
-        wasPlayingBeforePause = !nativeKernelLaunched && player != null
+        // 会在后台继续加载抢地址。记播放意图回前台续播。
+        wasPlayingBeforePause = player != null
                 && player.getPlayWhenReady();
         if (player != null) {
             try { player.pause(); } catch (Throwable ignored) {}
@@ -8904,79 +8735,10 @@ public class DetailActivity extends TvActivity {
         main.post(tick);
         main.removeCallbacks(watchTick);
         main.post(watchTick);
-        // 回前台续播：只续退后台前有播放意图的，用户自己暂停的不许
-        // 擅自起播；刚从 IJK/MPV 页返回不续 EXO（内核偏好还在原生
-        // 内核，EXO 自己播起来会与用户选择打架），等用户切回 EXO
-        // 或手动播放。
-        boolean fromNative = nativeKernelLaunched;
-        nativeKernelLaunched = false;
-        if (!fromNative && wasPlayingBeforePause && player != null
+        // 回前台续播：只续退后台前有播放意图的，用户自己暂停的不许擅自起播。
+        if (wasPlayingBeforePause && player != null
                 && episodeIndex >= 0 && !player.isPlaying()) player.play();
         wasPlayingBeforePause = false;
-        // MPV 出错返回详情：内核偏好是 EXO（自动切 MPV 兜底）时
-        // 自动重新用 EXO 播放，不停在黑屏等手动；手动 MPV 偏好
-        // 不擅自改，控件里切回 EXO 时由切换逻辑重播。记账防循环：
-        // mpvFallbackKey 已记同集同地址，EXO 再出错走换源不回 MPV。
-        if (fromNative) {
-            // 原生页控件里切回 EXO：带原生页当前进度直接用 EXO 续播，
-            // 不再停在详情等用户手动再选一次内核。
-            long switchExoAt = Prefs.longVal("ysc_native_switch_exo_at", 0);
-            if (switchExoAt > 0) {
-                try { Hawk.put("ysc_native_switch_exo_at", 0L); }
-                catch (Throwable ignored) {}
-                String switchUrl = Prefs.str("ysc_native_switch_exo_url", "");
-                if (System.currentTimeMillis() - switchExoAt < 600_000
-                        && "exo".equals(Prefs.str("ysc_player_kernel", "exo"))
-                        && switchUrl != null && !switchUrl.isEmpty()
-                        && episodeIndex >= 0) {
-                    resumePos = Math.max(0,
-                            Prefs.longVal("ysc_native_switch_exo_pos", 0));
-                    resumeForEpisode = episodeIndex;
-                    Map<String, String> switchHeaders = new HashMap<>();
-                    try {
-                        org.json.JSONObject hj = new org.json.JSONObject(
-                                Prefs.str("ysc_native_switch_exo_headers", ""));
-                        java.util.Iterator<String> keys = hj.keys();
-                        while (keys.hasNext()) {
-                            String k = keys.next();
-                            switchHeaders.put(k, hj.optString(k));
-                        }
-                    } catch (Throwable ignored) {}
-                    Movie.Video.UrlBean.UrlInfo.InfoBean ep =
-                            episodeIndex < episodes().size()
-                                    ? episodes().get(episodeIndex) : null;
-                    Toast.makeText(this, "播放器：EXO",
-                            Toast.LENGTH_SHORT).show();
-                    main.postDelayed(() -> {
-                        if (resumed && !destroyed)
-                            startPlayback(switchUrl, switchHeaders, ep);
-                    }, 300);
-                }
-            }
-            long nativeErrAt = Prefs.longVal("ysc_native_kernel_error", 0);
-            if (nativeErrAt > 0) {
-                Hawk.put("ysc_native_kernel_error", 0L);
-                if (System.currentTimeMillis() - nativeErrAt < 600_000
-                        && "exo".equals(Prefs.str("ysc_player_kernel", "exo"))
-                        && currentPlayUrl != null && !currentPlayUrl.isEmpty()
-                        && episodeIndex >= 0) {
-                    if (player != null && player.getCurrentPosition() > 0) {
-                        resumePos = player.getCurrentPosition();
-                        resumeForEpisode = episodeIndex;
-                    }
-                    Movie.Video.UrlBean.UrlInfo.InfoBean ep =
-                            episodeIndex < episodes().size()
-                                    ? episodes().get(episodeIndex) : null;
-                    Toast.makeText(this, "MPV 播放出错，切回 EXO 重新播放",
-                            Toast.LENGTH_SHORT).show();
-                    main.postDelayed(() -> {
-                        if (resumed && !destroyed)
-                            startPlayback(currentPlayUrl,
-                                    currentPlayHeaders, ep);
-                    }, 300);
-                }
-            }
-        }
         // 挂起的自动换源回前台接着换；已经播起来了就作废不打扰
         if (pendingAutoSwitchReason != null) {
             String reason = pendingAutoSwitchReason;

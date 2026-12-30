@@ -2765,7 +2765,7 @@ public class ShortDramaActivity extends TvActivity {
             }
             // 共用解析入口（与点播详情同一套）：请求头合并、画质按记忆名
             // 选档、网页 JSON 解析->嗅探->直连兜底，独立令牌可取消。
-            PlayResolve.resolve(this, main, token, src, result, flag,
+            PlayResolve.resolve(this, main, token, src, result,
                     preferredFeedQuality, true,
                     stage -> {
                         if (gen != feedGen || !feedOpen) return;
@@ -2801,10 +2801,6 @@ public class ShortDramaActivity extends TvActivity {
                         }
                         startFeedQuality(feedQuality, feedResumePos);
                         feedResumePos = 0;
-                        if (!TextUtils.isEmpty(resolved.from))
-                            Toast.makeText(this,
-                                    "解析来自：" + resolved.from.trim(),
-                                    Toast.LENGTH_SHORT).show();
                     });
         };
         vm.playResult.observeForever(observer);
