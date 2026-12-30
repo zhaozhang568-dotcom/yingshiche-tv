@@ -20,9 +20,12 @@ import java.util.Locale;
 /**
  * MPV/IJK 独立播放页共用控件层。
  * 根因：独立页此前只有左右快进退/确认暂停/返回，没有任何控件视图，
- * 切内核必须返回详情再选。现与详情全屏同键位：确认/菜单/上下呼出，
- * 左右仍快进退；控件显示时左右移焦点、返回/菜单收起、6 秒自动隐藏
- * （暂停时不隐藏）。媒体播放/暂停键任何时候直达暂停/播放。
+ * 切内核必须返回详情再选。现与详情全屏同口径：确认/菜单/上下呼出，
+ * 触屏点按画面呼出/收起（详情 EXO 全屏就是点按切换，独立页此前
+ * 只有遥控按键、没挂任何触摸监听，触屏全屏点画面毫无反应，只能
+ * 返回缩小再全屏），左右仍快进退；控件显示时左右移焦点、返回/菜单
+ * 收起、6 秒自动隐藏（暂停时不隐藏）。进页先亮控件，起播后自动
+ * 隐藏。媒体播放/暂停键任何时候直达暂停/播放。
  */
 class YscNativeControls {
     interface Host {
@@ -49,12 +52,20 @@ class YscNativeControls {
     private static final String[] KERNEL_NAMES = {"EXO", "IJK", "MPV"};
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean visible = false;
+    private boolean hideScheduled = false;
 
     private final Runnable hideRunnable = this::hide;
     private final Runnable tickRunnable = new Runnable() {
         @Override public void run() {
             if (!visible) return;
             refresh();
+            // 进页亮控件时还在起播、没排自动隐藏：真播起来后补排，
+            // 不然控件一直挂在画面上。已排的不重复顺延。
+            if (!hideScheduled) {
+                try {
+                    if (host.isPlaying()) poke();
+                } catch (Throwable ignored) {}
+            }
             main.postDelayed(this, 500);
         }
     };
@@ -131,7 +142,7 @@ class YscNativeControls {
         addButton(row, "返回", v -> host.exit());
 
         TextView hint = Ui.text(activity,
-                "左右快进退 10 秒 · 确认呼出控件 · 控件显示时左右选按钮，返回收起",
+                "点按画面/确认呼出控件 · 左右快进退 10 秒 · 控件显示时左右选按钮，返回收起",
                 12, Color.argb(200, 255, 255, 255));
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -159,6 +170,16 @@ class YscNativeControls {
                 FrameLayout.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.BOTTOM;
         root.addView(bar, lp);
+        // 触屏点按画面切换控件，与详情 EXO 全屏 playerFrame 点按同口径。
+        // SurfaceView/状态文字都不消费触摸，点按落到根布局；控件栏
+        // 自己消费，点栏内空白不误收起，按钮照常点。根布局不抢遥控焦点。
+        bar.setClickable(true);
+        root.setOnClickListener(v -> toggle());
+        root.setFocusable(false);
+    }
+
+    void toggle() {
+        if (visible) hide(); else show();
     }
 
     private int kernelIndex() {
@@ -184,6 +205,7 @@ class YscNativeControls {
 
     void hide() {
         visible = false;
+        hideScheduled = false;
         main.removeCallbacks(hideRunnable);
         main.removeCallbacks(tickRunnable);
         View f = activity.getCurrentFocus();
@@ -192,6 +214,7 @@ class YscNativeControls {
     }
 
     void dispose() {
+        hideScheduled = false;
         main.removeCallbacks(hideRunnable);
         main.removeCallbacks(tickRunnable);
     }
@@ -199,13 +222,17 @@ class YscNativeControls {
     /** 有操作就顺延自动隐藏；暂停时常驻，免得找不到播放钮。 */
     private void poke() {
         main.removeCallbacks(hideRunnable);
+        hideScheduled = false;
         boolean playing;
         try {
             playing = host.isPlaying();
         } catch (Throwable t) {
             playing = false;
         }
-        if (visible && playing) main.postDelayed(hideRunnable, 6000);
+        if (visible && playing) {
+            main.postDelayed(hideRunnable, 6000);
+            hideScheduled = true;
+        }
     }
 
     private void refresh() {
