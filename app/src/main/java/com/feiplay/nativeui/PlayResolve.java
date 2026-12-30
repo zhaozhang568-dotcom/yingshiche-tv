@@ -473,6 +473,20 @@ final class PlayResolve {
                         String sourceKey, JSONObject result, String lineFlag,
                         String wantQualityName, boolean interactive,
                         StageListener stage, Callback cb) {
+        resolve(activity, main, token, sourceKey, result, lineFlag,
+                wantQualityName, interactive, null, null, stage, cb);
+    }
+
+    /** excludeParsers/excludeUrls：本集已播失败过的解析器名与地址。
+     *  重解析时跳过它们换下一家，不许同一竞速赢家反复拿同一死地址
+     *  起播（EXO 失败、重解析同赢家、MPV 同地址 404、最后换源）。
+     *  首次解析两集合为空，走法与原来完全一致，不加探活不改顺序。 */
+    static void resolve(Activity activity, Handler main, Token token,
+                        String sourceKey, JSONObject result, String lineFlag,
+                        String wantQualityName, boolean interactive,
+                        java.util.Set<String> excludeParsers,
+                        java.util.Set<String> excludeUrls,
+                        StageListener stage, Callback cb) {
         if (result == null) {
             cb.onDone(null, "解析失败", false);
             return;
@@ -513,9 +527,11 @@ final class PlayResolve {
         // 解析判定恢复秒播版原样：只看结果自己的 jx/flag/parse，
         // 线路名不参与判定。拿线路名强制解析会把蜘蛛已给的直链/
         // 本地代理地址再送去解析，赢家变坏地址直接播放失败换源。
-        if (!needsWebParse(result, rawUrl)) {
+        String directUrl = attachSiteKey(normalizeUrl(playUrl + url), sourceKey);
+        if (!needsWebParse(result, rawUrl)
+                && (excludeUrls == null || !excludeUrls.contains(directUrl))) {
             // parse=0 + 普通 playUrl 前缀：真地址 = 前缀 + 地址（照原版）
-            resolved.url = attachSiteKey(normalizeUrl(playUrl + url), sourceKey);
+            resolved.url = directUrl;
             resolved.headers = urlHeaders == null ? new HashMap<>() : urlHeaders;
             applyUrlAuth(resolved);
             cb.onDone(resolved, null, false);
@@ -545,6 +561,7 @@ final class PlayResolve {
                 final ParseBean only = named;
                 if (stage != null) stage.onStage("json");
                 jsonParse(main, token, pageUrl, "", only, result.optString("flag", ""),
+                        excludeParsers, excludeUrls,
                         (parsedUrl, parsedHeaders, parsedFrom) -> {
                             if (token.cancelled()) return;
                             if (!TextUtils.isEmpty(parsedUrl)) {
@@ -570,6 +587,7 @@ final class PlayResolve {
         final String sniffFirstName = TextUtils.isEmpty(specifiedName)
                 ? "源解析" : specifiedName;
         jsonParse(main, token, url, parserPlayUrl, null, "",
+                excludeParsers, excludeUrls,
                 (parsedUrl, parsedHeaders, parsedFrom) -> {
             if (token.cancelled()) return;
             if (!TextUtils.isEmpty(parsedUrl)) {
@@ -590,7 +608,7 @@ final class PlayResolve {
             startSniff(activity, main, token, resolved,
                     pageUrl, parserPlayUrl, mainHeaders, click,
                     sourceKey, interactive, stage, urlHeaders,
-                    sniffFirstName, cb);
+                    sniffFirstName, excludeParsers, excludeUrls, cb);
         });
     }
 
@@ -602,12 +620,23 @@ final class PlayResolve {
                                    String sourceKey, boolean interactive,
                                    StageListener stage,
                                    Map<String, String> urlHeaders,
-                                   String sniffFirstName, Callback cb) {
+                                   String sniffFirstName,
+                                   java.util.Set<String> excludeParsers,
+                                   java.util.Set<String> excludeUrls,
+                                   Callback cb) {
             if (stage != null) stage.onStage("sniff");
             webSniff(activity, token, pageUrl, parserPlayUrl, mainHeaders, click,
-                    sourceKey, interactive, sniffFirstName,
+                    sourceKey, interactive, sniffFirstName, excludeParsers,
                     (sniffedUrl, sniffedHeaders, sniffedFrom, error) -> {
                         if (token.cancelled()) return;
+                        if (!TextUtils.isEmpty(sniffedUrl)
+                                && excludeUrls != null
+                                && excludeUrls.contains(
+                                        normalizeUrl(sniffedUrl))) {
+                            // 嗅探又嗅回已失败地址：不重复起播，直接失败换源
+                            cb.onDone(null, "播放地址已失效，换线路试试", true);
+                            return;
+                        }
                         if (!TextUtils.isEmpty(sniffedUrl)) {
                             resolved.from = sniffedFrom == null
                                     ? "" : sniffedFrom;
@@ -682,7 +711,7 @@ final class PlayResolve {
 
     private static void jsonParse(Handler main, Token token, String pageUrl,
                                   String playUrl, JsonCallback cb) {
-        jsonParse(main, token, pageUrl, playUrl, null, "", cb);
+        jsonParse(main, token, pageUrl, playUrl, null, "", null, null, cb);
     }
 
     /**
@@ -693,6 +722,8 @@ final class PlayResolve {
      */
     private static void jsonParse(Handler main, Token token, String pageUrl,
                                   String playUrl, ParseBean only, String flag,
+                                  java.util.Set<String> excludeParsers,
+                                  java.util.Set<String> excludeUrls,
                                   JsonCallback cb) {
         LinkedHashMap<String, String> jx = new LinkedHashMap<>();
         List<ParseBean> extBeans = new ArrayList<>();
@@ -707,12 +738,17 @@ final class PlayResolve {
                 collectSuperParse(jx, extBeans, flag);
             }
         } else {
-            if (!TextUtils.isEmpty(playUrl) && playUrl.startsWith("http"))
+            if (!TextUtils.isEmpty(playUrl) && playUrl.startsWith("http")
+                    && (excludeParsers == null
+                    || !excludeParsers.contains("源解析")))
                 jx.put("源解析", playUrl);
             try {
                 List<ParseBean> beans = ApiConfig.get().getParseBeanList();
                 if (beans != null) for (ParseBean bean : beans) {
                     if (bean == null) continue;
+                    if (excludeParsers != null
+                            && excludeParsers.contains(bean.getName()))
+                        continue;
                     if (bean.getType() == 1) {
                         String u = bean.getUrl();
                         if (TextUtils.isEmpty(u) || !u.startsWith("http")) continue;
@@ -739,10 +775,14 @@ final class PlayResolve {
                     if (r != null) {
                         String u = r.optString("url", "");
                         if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)) {
-                            parsedUrl = normalizeUrl(
+                            String cand = normalizeUrl(
                                     r.optString("playUrl", "") + normalizeUrl(u));
-                            parsedHeaders = headers(r);
-                            parsedFrom = r.optString("jxFrom", "");
+                            if (excludeUrls == null
+                                    || !excludeUrls.contains(cand)) {
+                                parsedUrl = cand;
+                                parsedHeaders = headers(r);
+                                parsedFrom = r.optString("jxFrom", "");
+                            }
                         }
                     }
                 }
@@ -758,11 +798,16 @@ final class PlayResolve {
                             ? r : (data != null ? data : r);
                     String u = payload.optString("url", "");
                     if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)) {
-                        parsedUrl = normalizeUrl(payload.optString("playUrl",
+                        String cand = normalizeUrl(payload.optString("playUrl",
                                 r.optString("playUrl", "")) + normalizeUrl(u));
-                        parsedHeaders = headers(payload);
-                        if (parsedHeaders.isEmpty()) parsedHeaders = headers(r);
-                        parsedFrom = bean.getName();
+                        if (excludeUrls == null
+                                || !excludeUrls.contains(cand)) {
+                            parsedUrl = cand;
+                            parsedHeaders = headers(payload);
+                            if (parsedHeaders.isEmpty())
+                                parsedHeaders = headers(r);
+                            parsedFrom = bean.getName();
+                        }
                     }
                 }
             } catch (Throwable ignored) {}
@@ -849,10 +894,13 @@ final class PlayResolve {
                                  String playUrl, Map<String, String> headers,
                                  String click, String sourceKey,
                                  boolean interactive, String firstName,
+                                 java.util.Set<String> excludeParsers,
                                  WebSniffer.Callback cb) {
         List<WebSniffer.Candidate> candidates = new ArrayList<>();
         if (!TextUtils.isEmpty(playUrl) && playUrl.startsWith("http")
-                && !playUrl.startsWith("json:") && !playUrl.startsWith("parse:"))
+                && !playUrl.startsWith("json:") && !playUrl.startsWith("parse:")
+                && (excludeParsers == null
+                || !excludeParsers.contains(firstName)))
             candidates.add(new WebSniffer.Candidate(playUrl + pageUrl, headers,
                     click, firstName));
         try {
@@ -866,6 +914,9 @@ final class PlayResolve {
                     ordered.add(bean);
             }
             for (ParseBean bean : ordered) {
+                if (excludeParsers != null
+                        && excludeParsers.contains(bean.getName()))
+                    continue;
                 String prefix = bean.getUrl();
                 if (prefix == null) prefix = "";
                 Map<String, String> beanHeaders = parseBeanHeaders(bean);
