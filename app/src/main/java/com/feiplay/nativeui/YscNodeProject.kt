@@ -46,6 +46,8 @@ object YscNodeProject {
         @JvmField val hasDependencies: Boolean = false,
         /** 声明了却没装全的依赖名（node_modules 在但缺包/缺入口也算）。 */
         @JvmField val missingDependencies: List<String> = emptyList(),
+        /** 项目认的监听端口环境变量名（如 PORT、DANMU_API_PORT）。 */
+        @JvmField val portEnvNames: List<String> = listOf("PORT"),
     )
 
     /** 运行选项（照手机端五项）：服务模式、异常后自动重启、启动前自动
@@ -305,6 +307,108 @@ object YscNodeProject {
         } else parts[0]
     }
 
+
+    /** 是不是监听端口环境变量：代理/数据库等别的端口不能跟着改。 */
+    private fun isListenPortEnv(name: String): Boolean {
+        if (name == "PORT") return true
+        if (!name.endsWith("_PORT")) return false
+        val bad = listOf(
+            "PROXY", "REDIS", "DATABASE", "_DB_", "MYSQL", "POSTGRES",
+            "MONGO", "ELASTIC", "RABBIT", "KAFKA", "SMTP", "MAIL",
+            "UPSTREAM", "REMOTE", "TARGET",
+        )
+        return bad.none { name.contains(it) }
+    }
+
+    /**
+     * 扫项目认的端口环境变量名。不少项目不认通用的 PORT，如弹幕服务
+     * 认 DANMU_API_PORT：只传 PORT 时它还去听默认 9321，被别的项目
+     * 占着就一直启动不了。只取变量名，绝不读 .env 的值。
+     */
+    private fun scanPortEnvNames(root: File, entry: File?): List<String> {
+        val names = linkedSetOf("PORT")
+        val files = linkedSetOf<File>()
+        fun add(f: File?) {
+            if (f != null && f.isFile && f.length() in 1..512L * 1024) files += f
+        }
+        add(File(root, "package.json"))
+        add(entry)
+        listOf(".env.example", ".env.sample",
+            "config/.env.example", "config/.env.sample")
+            .forEach { add(File(root, it)) }
+        listOfNotNull(root, entry?.parentFile).distinct().forEach { dir ->
+            dir.listFiles()
+                ?.filter { f ->
+                    f.isFile && entryExtensions.any { e ->
+                        f.name.lowercase().endsWith(e)
+                    }
+                }
+                ?.sortedBy { it.name }?.take(40)?.forEach { add(it) }
+        }
+        val envDot = Regex("""process\.env\.([A-Z][A-Z0-9_]*PORT)\b""")
+        val envBracket =
+            Regex("""process\.env\[\s*['"]([A-Z][A-Z0-9_]*PORT)['"]\s*\]""")
+        val envDestructure = Regex("""\{([^}]{0,300})\}\s*=\s*process\.env\b""")
+        val envAssign = Regex("""(?m)^\s*(?:export\s+)?([A-Z][A-Z0-9_]*PORT)\s*=""")
+        val namePattern = Regex("""[A-Z][A-Z0-9_]*PORT\b""")
+        for (f in files.take(80)) {
+            val text = runCatching { f.readText(Charsets.UTF_8) }
+                .getOrNull() ?: continue
+            envDot.findAll(text).forEach {
+                if (isListenPortEnv(it.groupValues[1])) names += it.groupValues[1]
+            }
+            envBracket.findAll(text).forEach {
+                if (isListenPortEnv(it.groupValues[1])) names += it.groupValues[1]
+            }
+            envAssign.findAll(text).forEach {
+                if (isListenPortEnv(it.groupValues[1])) names += it.groupValues[1]
+            }
+            envDestructure.findAll(text).forEach { m ->
+                namePattern.findAll(m.groupValues[1]).forEach {
+                    if (isListenPortEnv(it.value)) names += it.value
+                }
+            }
+        }
+        return names.toList()
+    }
+
+    /**
+     * 选的是项目子目录时认回项目根：所选目录没有 package.json，但上层
+     * package.json 的 start/main 入口正指向所选目录里（如弹幕项目根的
+     * start 是 node ./danmu_api/server.js，用户选了内层 danmu_api）。
+     * 不认回根目录的话依赖、配置、.env 都按子目录找，启动对不上。
+     */
+    private fun parentProjectRoot(target: File): File? {
+        val parent = target.parentFile?.canonicalFile ?: return null
+        val pkg = File(parent, "package.json")
+        if (!pkg.isFile || pkg.length() > 2L * 1024 * 1024) return null
+        val json = runCatching {
+            JSONObject(pkg.readText(Charsets.UTF_8).removePrefix("\uFEFF"))
+        }.getOrNull() ?: return null
+        val targetPath = target.canonicalFile.path
+        fun inside(entry: File?): Boolean {
+            val path = entry?.canonicalFile?.path ?: return false
+            return path == targetPath ||
+                path.startsWith(targetPath + File.separator)
+        }
+        val candidates = mutableListOf<File?>()
+        json.optString("main").takeIf { it.isNotBlank() }
+            ?.let { candidates += resolveMain(parent, it) }
+        val start = json.optJSONObject("scripts")
+            ?.optString("start").orEmpty()
+        if (start.isNotBlank()) {
+            tokenizeSimple(start)?.let { args ->
+                if (args.size >= 2 && args[0] == "node" &&
+                    !args[1].startsWith("-")
+                ) candidates += resolveMain(parent, args[1])
+            }
+            Regex("""[^\s'"]+\.(?:js|mjs|cjs)""").findAll(start).forEach {
+                candidates += resolveMain(parent, it.value.removePrefix("./"))
+            }
+        }
+        return if (candidates.any { inside(it) }) parent else null
+    }
+
     private val fallbackEntries = listOf(
         "index.js", "index.mjs", "index.cjs",
         "server.js", "server.mjs", "server.cjs", "app.js",
@@ -409,20 +513,23 @@ object YscNodeProject {
             }
             val dir = target.parentFile
                 ?: throw IllegalArgumentException("入口文件没有所在目录：$path")
-            val missing = missingDependencies(dir)
+            // 入口在子目录、package.json 在上层时按项目根目录跑。
+            val rootDir = parentProjectRoot(dir) ?: dir
+            val missing = missingDependencies(rootDir)
             return ProjectInfo(
-                name = dir.name.ifBlank { target.name },
-                directory = dir.absolutePath,
+                name = rootDir.name.ifBlank { target.name },
+                directory = rootDir.absolutePath,
                 description = "node ${target.name}",
                 warning = if (missing.isEmpty()) "" else
                     "依赖未装全（${missingSummary(missing)}），" +
                         "先点「安装依赖」",
                 executable = "node",
                 arguments = listOf(target.absolutePath),
-                hasPackageJson = File(dir, "package.json").isFile,
-                hasLockfile = File(dir, "package-lock.json").isFile,
-                hasDependencies = hasDependencies(dir),
+                hasPackageJson = File(rootDir, "package.json").isFile,
+                hasLockfile = File(rootDir, "package-lock.json").isFile,
+                hasDependencies = hasDependencies(rootDir),
                 missingDependencies = missing,
+                portEnvNames = scanPortEnvNames(rootDir, target),
             )
         }
         require(target.isDirectory) { "填的路径不是目录：$path" }
@@ -430,7 +537,10 @@ object YscNodeProject {
             "应用无法直接读取所选目录：$path。" +
                 "请到「存储与缓存」开启文件访问权限后重试。"
         }
-        val root = target.canonicalFile
+        val selected = target.canonicalFile
+        // 选了子目录（如内层 danmu_api）时认回带 package.json 的项目根。
+        val root = if (File(selected, "package.json").isFile) selected
+            else parentProjectRoot(selected) ?: selected
         val pkgFile = File(root, "package.json")
         var name = root.name.ifBlank { "未命名项目" }
         var scripts = emptyMap<String, String>()
@@ -459,6 +569,9 @@ object YscNodeProject {
                 (json.optJSONObject("devDependencies")?.length() ?: 0) > 0
         }
         val missing = missingDependencies(root)
+        if (root != selected) {
+            warnings += "所选是子目录，已按项目根目录识别：${root.absolutePath}"
+        }
         if (missing.isNotEmpty()) {
             warnings += "依赖未装全（${missingSummary(missing)}），" +
                 "先点「安装依赖」"
@@ -485,6 +598,7 @@ object YscNodeProject {
                         "npm start → node ${parsed[1]}", warning,
                         "node", listOf(entry.absolutePath) + parsed.drop(2),
                         pkgFile.isFile, hasLock, hasDeps, missing,
+                        scanPortEnvNames(root, entry),
                     )
                 }
                 // start 指向的入口不存在时不硬失败，落到下面识别并提示。
@@ -493,7 +607,7 @@ object YscNodeProject {
             return ProjectInfo(
                 name, root.absolutePath, "npm run start", warnings.joinToString("；"),
                 "npm", listOf("run", "start"), pkgFile.isFile, hasLock, hasDeps,
-                missing,
+                missing, scanPortEnvNames(root, null),
             )
         }
         // 2) package.json main（带扩展名/目录 index 解析）。
@@ -513,7 +627,7 @@ object YscNodeProject {
         return ProjectInfo(
             name, root.absolutePath, "node $rel", warnings.joinToString("；"),
             "node", listOf(entry.absolutePath), pkgFile.isFile, hasLock, hasDeps,
-            missing,
+            missing, scanPortEnvNames(root, entry),
         )
     }
 
@@ -746,11 +860,17 @@ object YscNodeProject {
                             return@launch
                         }
                     }
+                    if (runInfo.portEnvNames.any { it != "PORT" }) {
+                        appendLog(slot, "端口 $port 通过环境变量 " +
+                            runInfo.portEnvNames.joinToString("、") +
+                            " 传给项目")
+                    }
                     var attempts = 0
                     var installRetried = false
                     while (true) {
                         var failure: String? = null
                         var stopped = false
+                        val listenedPorts = linkedSetOf<Int>()
                         try {
                             val result = NodeProjectRuntime.get().execute(
                                 app,
@@ -760,7 +880,9 @@ object YscNodeProject {
                                     workingDirectory = runInfo.directory,
                                     executable = runInfo.executable,
                                     arguments = runInfo.arguments,
-                                    environment = mapOf("PORT" to port.toString()),
+                                    environment = runInfo.portEnvNames
+                                        .ifEmpty { listOf("PORT") }
+                                        .associateWith { port.toString() },
                                     // 服务模式关：不等监听，可跑一次性命令。
                                     serviceMode = opts.serviceMode,
                                     expectedPort = if (opts.serviceMode) port else null,
@@ -770,6 +892,15 @@ object YscNodeProject {
                                 )
                             ) { event ->
                                 when (event.kind) {
+                                    RuntimeEventKind.PORT -> {
+                                        event.port?.let { p ->
+                                            listenedPorts += p
+                                            appendLog(slot, "项目已监听端口 $p" +
+                                                if (opts.serviceMode && p != port)
+                                                    "（填写的是 $port，继续等 $port）"
+                                                else "")
+                                        }
+                                    }
                                     RuntimeEventKind.READY -> {
                                         state.runningPort = event.port ?: port
                                         appendLog(slot, "已监听端口 ${state.runningPort}")
@@ -794,6 +925,14 @@ object YscNodeProject {
                                             if (missingName != null) {
                                                 "$label 缺少依赖 $missingName，" +
                                                     "先点「安装依赖」装完再启动。"
+                                            } else if (event.message.contains(
+                                                    "EADDRINUSE") ||
+                                                event.message.contains(
+                                                    "address already in use",
+                                                    ignoreCase = true)
+                                            ) {
+                                                "$label 端口已被占用，" +
+                                                    "详情看项目日志。"
                                             } else {
                                                 "$label 出错：" +
                                                     event.message.take(160) +
@@ -825,6 +964,58 @@ object YscNodeProject {
                             state.lastError = ""
                             appendLog(slot, "已退出（退出码 0）")
                             onStatus("$label 已退出。")
+                            break
+                        }
+                        // 端口被占用重启多少次都一样：说清谁占着、项目
+                        // 实际要听哪个口，不进自动重启循环干等。
+                        if (failure.contains("EADDRINUSE") ||
+                            failure.contains("address already in use",
+                                ignoreCase = true)
+                        ) {
+                            val occupied = Regex("(?::|port\s+)(\d{2,5})\b")
+                                .findAll(failure)
+                                .map { it.groupValues[1].toInt() }
+                                .firstOrNull { it in 1..65535 }
+                            val occupant = occupied?.let { op ->
+                                slots.withIndex().firstOrNull { (i, s) ->
+                                    i != slot && s.job?.isActive == true &&
+                                        (s.runningPort == op ||
+                                            s.requestedPort == op)
+                                }
+                            }
+                            val msg = buildString {
+                                append("端口 ${occupied ?: port} 已被占用")
+                                if (occupant != null) {
+                                    append("（Node 项目 " +
+                                        "${occupant.index + 1} 正在用）")
+                                }
+                                if (occupied != null && occupied != port) {
+                                    append("，项目实际要监听 $occupied、" +
+                                        "不是填写的 $port，可能写死了端口" +
+                                        "或不认端口设置")
+                                }
+                                append("，先停占用它的项目或换个端口再启动")
+                            }
+                            state.lastError = msg
+                            appendLog(slot, "已退出：$failure")
+                            appendLog(slot, msg)
+                            onStatus("$label $msg。")
+                            break
+                        }
+                        // 听了别的口却一直不听填写的口：写死端口的项目
+                        // 重启也一样，直接说清实际端口，不干等超时循环。
+                        if (opts.serviceMode && listenedPorts.isNotEmpty() &&
+                            port !in listenedPorts
+                        ) {
+                            val msg = "项目实际监听端口 " +
+                                listenedPorts.joinToString("、") +
+                                "，没有监听填写的 $port，可能写死了端口" +
+                                "或不认端口设置；把填写端口改成实际端口，" +
+                                "或改项目配置后再启动"
+                            state.lastError = msg
+                            appendLog(slot, "已退出：$failure")
+                            appendLog(slot, msg)
+                            onStatus("$label $msg。")
                             break
                         }
                         // 缺包失败重启多少次都一样：自动安装开着就装一次
