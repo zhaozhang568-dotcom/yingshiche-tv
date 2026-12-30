@@ -50,7 +50,7 @@ dependencies {
     media3Api project(':mobile-media3-decoder-ffmpeg')
     // MPV 手动内核类：只取 AAR 的 classes.jar（stageMpvIsolated 抽取），
     // AAR 原生库绝不走 implementation 合并，避免 libav* 与 EXO 同名抢库。
-    api files(layout.buildDirectory.file('generated/mpv-isolated/classes.jar'))
+    api files(layout.buildDirectory.file('generated/mpv-isolated/classes.jar')).builtBy('stageMpvIsolated')
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'
 }
 
