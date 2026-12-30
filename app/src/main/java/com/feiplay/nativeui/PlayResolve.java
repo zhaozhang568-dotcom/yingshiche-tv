@@ -564,6 +564,73 @@ final class PlayResolve {
                 return;
             }
         }
+        // 接口要解析列表（jx=1 / VIP flag，如腾讯视频线）时照手机端：
+        // 只先跑默认解析器（如 4K解析），不让 JSON 并发抢答先拿一个
+        // 本地代理坏地址就起播、默认解析器根本轮不到。默认失败再落
+        // 后面的并发/嗅探兜底。指定解析器（parse:名字）已在上面处理，
+        // playUrl 非空的源解析前缀不走这条。
+        boolean userJxList = result.optInt("jx", 0) == 1
+                || (playUrl.isEmpty()
+                        && isVipFlag(result.optString("flag", "")));
+        if (userJxList && specifiedName.isEmpty() && playUrl.isEmpty()) {
+            ParseBean def = null;
+            try { def = ApiConfig.get().getDefaultParse(); }
+            catch (Throwable ignored) {}
+            if (def != null && def.getType() == 0
+                    && !TextUtils.isEmpty(def.getUrl())) {
+                startSniff(activity, main, token, resolved,
+                        pageUrl, def.getUrl(), mainHeaders,
+                        TextUtils.isEmpty(click) ? def.getClick() : click,
+                        sourceKey, interactive, stage, urlHeaders,
+                        def.getName(), cb);
+                return;
+            }
+            if (def != null && def.getType() != 0) {
+                final ParseBean only = def;
+                final String fallbackPlayUrl = playUrl;
+                if (stage != null) stage.onStage("json");
+                jsonParse(main, token, pageUrl, "", only,
+                        result.optString("flag", ""),
+                        (parsedUrl, parsedHeaders, parsedFrom) -> {
+                            if (token.cancelled()) return;
+                            if (!TextUtils.isEmpty(parsedUrl)) {
+                                String candidate = attachSiteKey(
+                                        normalizeUrl(parsedUrl), sourceKey);
+                                Map<String, String> candidateHeaders =
+                                        parsedHeaders == null
+                                                ? new HashMap<>()
+                                                : parsedHeaders;
+                                probeLoopback(main, token, candidate,
+                                        candidateHeaders, ok -> {
+                                    if (token.cancelled()) return;
+                                    if (ok) {
+                                        resolved.from = TextUtils.isEmpty(
+                                                parsedFrom)
+                                                ? only.getName()
+                                                : parsedFrom;
+                                        resolved.url = candidate;
+                                        resolved.headers = candidateHeaders;
+                                        applyUrlAuth(resolved);
+                                        cb.onDone(resolved, null, false);
+                                    } else {
+                                        startSniff(activity, main, token,
+                                                resolved, pageUrl, fallbackPlayUrl,
+                                                mainHeaders, click,
+                                                sourceKey, interactive,
+                                                stage, urlHeaders,
+                                                "源解析", cb);
+                                    }
+                                });
+                            } else {
+                                startSniff(activity, main, token, resolved,
+                                        pageUrl, fallbackPlayUrl, mainHeaders,
+                                        click, sourceKey, interactive,
+                                        stage, urlHeaders, "源解析", cb);
+                            }
+                        });
+                return;
+            }
+        }
         if (stage != null) stage.onStage("json");
         final String parserPlayUrl = playUrl;
         // 指定 type0 解析器的前缀在 JSON 段叫「源解析」、嗅探段是首候选，
@@ -717,10 +784,23 @@ final class PlayResolve {
                     int code = conn.getResponseCode();
                     ok = code >= 200 && code < 400;
                     if (ok) {
+                        // 状态码 200 也可能是代理回的纯文本错误页：
+                        // m3u8 地址必须真回播放列表才算活，否则落嗅探
+                        // 用默认解析器兜底，不拿错误页去起播换源。
+                        boolean wantM3u8 = url.contains("kind=m3u8")
+                                || url.contains(".m3u8");
                         try (InputStream in = conn.getInputStream()) {
-                            byte[] buf = new byte[256];
-                            in.read(buf);
-                        } catch (Throwable ignored) {}
+                            byte[] buf = new byte[512];
+                            int n = in.read(buf);
+                            if (wantM3u8) {
+                                String head = n > 0
+                                        ? new String(buf, 0, n, "UTF-8")
+                                        : "";
+                                ok = head.contains("#EXTM3U");
+                            }
+                        } catch (Throwable ignored) {
+                            if (wantM3u8) ok = false;
+                        }
                     }
                 } catch (Throwable e) {
                     // 连不上本地代理 = 地址是死的，落嗅探兜底
@@ -980,6 +1060,9 @@ final class PlayResolve {
         authTmp.headers = sniffHeaders;
         applyUrlAuth(authTmp);
         candidates.add(new WebSniffer.Candidate(authTmp.url, sniffHeaders, click));
+        // 默认解析器先行时首候选与默认候选会重复，同一地址只嗅一次
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        candidates.removeIf(c -> !seen.add(c.url));
         Runnable cancel = WebSniffer.sniffCandidates(
                 activity, candidates, sourceKey, interactive, cb);
         token.setCancelAction(cancel);
