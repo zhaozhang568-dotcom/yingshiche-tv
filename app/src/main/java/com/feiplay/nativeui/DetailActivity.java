@@ -483,6 +483,9 @@ public class DetailActivity extends TvActivity {
         getWindow().setBackgroundDrawable(
                 new android.graphics.drawable.ColorDrawable(Ui.BG));
         sourceKey = getIntent().getStringExtra("sourceKey");
+        // 本地代理按当前站源分发（do=tencent 等）：不登记当前源，
+        // proxyLocal 拿不到 siteKey 只能盲走 jar，聚合代理直接 404。
+        try { ApiConfig.get().setCurrentPlaySourceKey(sourceKey); } catch (Throwable ignored) {}
         vodId = getIntent().getStringExtra("vodId");
         // 工具名数据入口清：种子名是站源工具条目（摸鱼弹幕搜索）直接丢，
         // 不进 vodName，后面标题/历史/搜索全链都拿不到它。
@@ -7577,7 +7580,16 @@ public class DetailActivity extends TvActivity {
         final long resumeAt = pos;
         if (errorStage == 0) {
             errorStage = 1;
-            String msg = "播放出错，正在恢复…";
+            String diag = "";
+            try {
+                androidx.media3.common.PlaybackException pe =
+                        player == null ? null : player.getPlayerError();
+                String host = currentPlayUrl == null ? ""
+                        : android.net.Uri.parse(currentPlayUrl).getHost();
+                diag = "（" + (pe == null ? "?" : pe.getErrorCodeName())
+                        + " " + (host == null ? "" : host) + "）";
+            } catch (Throwable ignored) {}
+            String msg = "播放出错" + diag + "，正在恢复…";
             playErrorText = msg;
             if (statusTv != null) statusTv.setText(msg);
             if (errorRecoverRunnable != null)
@@ -7911,6 +7923,7 @@ public class DetailActivity extends TvActivity {
             return;
         }
         sourceKey = bean.getKey();
+        try { ApiConfig.get().setCurrentPlaySourceKey(sourceKey); } catch (Throwable ignored) {}
         vodId = found.id;
         detail = newDetail;
         if (!TextUtils.isEmpty(cleanDisplayName(detail.name)))
