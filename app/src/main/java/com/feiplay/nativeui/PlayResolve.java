@@ -435,12 +435,17 @@ final class PlayResolve {
      * 真地址 = playUrl + url（代理前缀，resolve 里拼）。
      */
     static boolean needsWebParse(JSONObject result, String url) {
+        return needsWebParse(result, url, result.optString("flag", ""));
+    }
+
+    static boolean needsWebParse(JSONObject result, String url,
+                                 String effectiveFlag) {
         if (TextUtils.isEmpty(url)) return false;
         String playUrl = result.optString("playUrl", "").trim();
         if (url.startsWith("video://")) return true;
         if (playUrl.startsWith("json:") || playUrl.startsWith("parse:")) return true;
         if (result.optInt("jx", 0) == 1) return true;
-        if (playUrl.isEmpty() && isVipFlag(result.optString("flag", ""))) return true;
+        if (playUrl.isEmpty() && isVipFlag(effectiveFlag)) return true;
         boolean parse = result.has("parse")
                 ? result.optInt("parse", 0) == 1
                 : !(playUrl.isEmpty() && (hasMediaExtension(url)
@@ -470,11 +475,24 @@ final class PlayResolve {
                         String sourceKey, JSONObject result,
                         String wantQualityName, boolean interactive,
                         StageListener stage, Callback cb) {
+        resolve(activity, main, token, sourceKey, result, "",
+                wantQualityName, interactive, stage, cb);
+    }
+
+    static void resolve(Activity activity, Handler main, Token token,
+                        String sourceKey, JSONObject result, String lineFlag,
+                        String wantQualityName, boolean interactive,
+                        StageListener stage, Callback cb) {
         if (result == null) {
             cb.onDone(null, "解析失败", false);
             return;
         }
         Resolved resolved = new Resolved();
+        // 照手机端：线路 flag 由详情页传入，蜘蛛 playerContent 不回
+        // flag 时也不能丢。丢了 VIP 判定失效，腾讯线不走默认解析，
+        // 落 JSON 抢答拿坏地址就播放失败换源。
+        String effectiveFlag = result.optString("flag", "");
+        if (TextUtils.isEmpty(effectiveFlag)) effectiveFlag = lineFlag == null ? "" : lineFlag;
         // 本地代理 do=tencent 这类地址靠当前播放站源找爬虫处理器：
         // 不记 sourceKey 时 proxyLocal 只能落首页源，首页源不是当前源
         // 的盒子上处理器找不到，本地代理直接 404（EXO/MPV 都一样）。
@@ -514,7 +532,7 @@ final class PlayResolve {
         String rawUrl = url;
         url = normalizeUrl(url);
         String playUrl = result.optString("playUrl", "").trim();
-        if (!needsWebParse(result, rawUrl)) {
+        if (!needsWebParse(result, rawUrl, effectiveFlag)) {
             // parse=0 + 普通 playUrl 前缀：真地址 = 前缀 + 地址（照原版）
             resolved.url = attachSiteKey(normalizeUrl(playUrl + url), sourceKey);
             resolved.headers = urlHeaders == null ? new HashMap<>() : urlHeaders;
@@ -545,7 +563,7 @@ final class PlayResolve {
                 // JSON/插件/聚合指定解析器：走 jsonParse 的指定通道
                 final ParseBean only = named;
                 if (stage != null) stage.onStage("json");
-                jsonParse(main, token, pageUrl, "", only, result.optString("flag", ""),
+                jsonParse(main, token, pageUrl, "", only, effectiveFlag,
                         (parsedUrl, parsedHeaders, parsedFrom) -> {
                             if (token.cancelled()) return;
                             if (!TextUtils.isEmpty(parsedUrl)) {
@@ -571,7 +589,7 @@ final class PlayResolve {
         // playUrl 非空的源解析前缀不走这条。
         boolean userJxList = result.optInt("jx", 0) == 1
                 || (playUrl.isEmpty()
-                        && isVipFlag(result.optString("flag", "")));
+                        && isVipFlag(effectiveFlag));
         if (userJxList && specifiedName.isEmpty() && playUrl.isEmpty()) {
             ParseBean def = null;
             try {
@@ -579,7 +597,7 @@ final class PlayResolve {
                 // 解析器 ext 里声明了处理这个 flag（如腾讯视频）的
                 // type0 优先（如手机端提示的 4K官解）：TV 默认解析
                 // 是自动选的，不一定就是它，按 flag 对上才算调用对。
-                String flag = result.optString("flag", "");
+                String flag = effectiveFlag;
                 List<ParseBean> beans =
                         ApiConfig.get().getParseBeanList();
                 if (beans != null) for (ParseBean b : beans) {
@@ -593,8 +611,10 @@ final class PlayResolve {
             } catch (Throwable ignored) {}
             if (def != null && def.getType() == 0
                     && !TextUtils.isEmpty(def.getUrl())) {
+                Map<String, String> defHeaders = parseBeanHeaders(def);
                 startSniff(activity, main, token, resolved,
-                        pageUrl, def.getUrl(), mainHeaders,
+                        pageUrl, def.getUrl(),
+                        defHeaders.isEmpty() ? mainHeaders : defHeaders,
                         TextUtils.isEmpty(click) ? def.getClick() : click,
                         sourceKey, interactive, stage, urlHeaders,
                         def.getName(), cb);
@@ -605,7 +625,7 @@ final class PlayResolve {
                 final String fallbackPlayUrl = playUrl;
                 if (stage != null) stage.onStage("json");
                 jsonParse(main, token, pageUrl, "", only,
-                        result.optString("flag", ""),
+                        effectiveFlag,
                         (parsedUrl, parsedHeaders, parsedFrom) -> {
                             if (token.cancelled()) return;
                             if (!TextUtils.isEmpty(parsedUrl)) {
@@ -997,8 +1017,19 @@ final class PlayResolve {
             JSONObject ext = new JSONObject(bean.getExt() == null ? "" : bean.getExt());
             JSONArray flags = ext.optJSONArray("flag");
             if (flags == null) return false;
-            for (int i = 0; i < flags.length(); i++)
-                if (flag.equals(flags.optString(i))) return true;
+            for (int i = 0; i < flags.length(); i++) {
+                String f = flags.optString(i);
+                if (flag.equals(f) || flag.contains(f) || f.contains(flag))
+                    return true;
+                // ext 里常写 qq/qiyi/youku/mgtv，线路 flag 是中文名
+                String[][] alias = {{"qq", "腾讯"}, {"qiyi", "爱奇艺"},
+                        {"youku", "优酷"}, {"mgtv", "芒果"},
+                        {"bilibili", "哔哩"}, {"bili", "哔哩"}};
+                for (String[] a : alias)
+                    if ((a[0].equalsIgnoreCase(f) && flag.contains(a[1]))
+                            || (a[1].equals(f) && flag.toLowerCase(Locale.ROOT).contains(a[0])))
+                        return true;
+            }
         } catch (Throwable ignored) {}
         return false;
     }
