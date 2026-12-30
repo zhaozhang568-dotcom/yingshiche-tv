@@ -1323,27 +1323,11 @@ public class ApiConfig {
             String defaultParse = Hawk.get(HawkConfig.DEFAULT_PARSE, "");
             if (!TextUtils.isEmpty(defaultParse))
                 for (ParseBean pb : parseBeanList) {
-                    // 超级解析是旧版自动默认写进 Hawk 的，不是用户选的：
-                    // 存量安装按未选处理，下面重新选第一个真解析器。
-                    if (pb.getType() != 4
-                            && pb.getName().equals(defaultParse))
+                    if (pb.getName().equals(defaultParse))
                         setDefaultParse(pb);
                 }
-            if (mDefaultParse == null) {
-                // 自动默认跳过超级解析（type4 聚合）：它占默认位会让
-                // 腾讯等 VIP 线路的默认解析器（如 4K解析）永远轮不到，
-                // 还会被 setDefaultParse 写进 Hawk 持久化。
-                ParseBean first = parseBeanList.get(0);
-                for (ParseBean pb : parseBeanList) {
-                    if (pb.getType() == 0) { first = pb; break; }
-                }
-                if (first.getType() == 4) {
-                    for (ParseBean pb : parseBeanList) {
-                        if (pb.getType() != 4) { first = pb; break; }
-                    }
-                }
-                setDefaultParse(first);
-            }
+            if (mDefaultParse == null)
+                setDefaultParse(parseBeanList.get(0));
         }
 
         // 直播源
