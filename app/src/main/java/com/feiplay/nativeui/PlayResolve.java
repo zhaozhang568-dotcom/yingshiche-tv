@@ -90,9 +90,11 @@ final class PlayResolve {
         }
     }
 
-    /** 解析结果：起播地址+请求头、整份画质清单、选中档、外挂字幕、源弹幕。 */
+    /** 解析结果：起播地址+请求头、整份画质清单、选中档、外挂字幕、源弹幕、
+     *  解析来自（解析器名，直连/裸页面嗅探为空，起播时提示用）。 */
     static final class Resolved {
         String url = "";
+        String from = "";
         Map<String, String> headers = new HashMap<>();
         final List<Quality> qualities = new ArrayList<>();
         int qualityIndex = 0;
@@ -522,6 +524,7 @@ final class PlayResolve {
         }
         String click = result.optString("click", "");
         final String pageUrl = url;
+        String specifiedName = "";
         // 指定解析器：json:<地址> 只跑这一条 JSON 解析；parse:<名字> 只跑同名解析器
         if (playUrl.startsWith("json:")) playUrl = playUrl.substring(5);
         else if (playUrl.startsWith("parse:")) {
@@ -536,15 +539,18 @@ final class PlayResolve {
                 cb.onDone(null, "未找到指定解析器：" + want, false);
                 return;
             }
+            if (named.getType() == 0) specifiedName = named.getName();
             playUrl = named.getType() == 0 ? named.getUrl() : playUrl;
             if (named.getType() != 0) {
                 // JSON/插件/聚合指定解析器：走 jsonParse 的指定通道
                 final ParseBean only = named;
                 if (stage != null) stage.onStage("json");
                 jsonParse(main, token, pageUrl, "", only, result.optString("flag", ""),
-                        (parsedUrl, parsedHeaders) -> {
+                        (parsedUrl, parsedHeaders, parsedFrom) -> {
                             if (token.cancelled()) return;
                             if (!TextUtils.isEmpty(parsedUrl)) {
+                                resolved.from = TextUtils.isEmpty(parsedFrom)
+                                        ? only.getName() : parsedFrom;
                                 resolved.url = attachSiteKey(
                                         normalizeUrl(parsedUrl), sourceKey);
                                 resolved.headers = parsedHeaders == null
@@ -560,7 +566,12 @@ final class PlayResolve {
         }
         if (stage != null) stage.onStage("json");
         final String parserPlayUrl = playUrl;
-        jsonParse(main, token, url, parserPlayUrl, (parsedUrl, parsedHeaders) -> {
+        // 指定 type0 解析器的前缀在 JSON 段叫「源解析」、嗅探段是首候选，
+        // 两段成功都记指定解析器名，不记「源解析」。
+        final String sniffFirstName = TextUtils.isEmpty(specifiedName)
+                ? "源解析" : specifiedName;
+        jsonParse(main, token, url, parserPlayUrl,
+                (parsedUrl, parsedHeaders, parsedFrom) -> {
             if (token.cancelled()) return;
             if (!TextUtils.isEmpty(parsedUrl)) {
                 String candidate = attachSiteKey(
@@ -576,6 +587,10 @@ final class PlayResolve {
                 probeLoopback(main, token, candidate, candidateHeaders, ok -> {
                     if (token.cancelled()) return;
                     if (ok) {
+                        resolved.from = "源解析".equals(parsedFrom)
+                                && !"源解析".equals(sniffFirstName)
+                                ? sniffFirstName
+                                : (parsedFrom == null ? "" : parsedFrom);
                         resolved.url = candidate;
                         resolved.headers = candidateHeaders;
                         applyUrlAuth(resolved);
@@ -583,14 +598,16 @@ final class PlayResolve {
                     } else {
                         startSniff(activity, main, token, resolved,
                                 pageUrl, parserPlayUrl, mainHeaders, click,
-                                sourceKey, interactive, stage, urlHeaders, cb);
+                                sourceKey, interactive, stage, urlHeaders,
+                                sniffFirstName, cb);
                     }
                 });
                 return;
             }
             startSniff(activity, main, token, resolved,
                     pageUrl, parserPlayUrl, mainHeaders, click,
-                    sourceKey, interactive, stage, urlHeaders, cb);
+                    sourceKey, interactive, stage, urlHeaders,
+                    sniffFirstName, cb);
         });
     }
 
@@ -601,12 +618,16 @@ final class PlayResolve {
                                    Map<String, String> mainHeaders, String click,
                                    String sourceKey, boolean interactive,
                                    StageListener stage,
-                                   Map<String, String> urlHeaders, Callback cb) {
+                                   Map<String, String> urlHeaders,
+                                   String sniffFirstName, Callback cb) {
             if (stage != null) stage.onStage("sniff");
             webSniff(activity, token, pageUrl, parserPlayUrl, mainHeaders, click,
-                    sourceKey, interactive, (sniffedUrl, sniffedHeaders, error) -> {
+                    sourceKey, interactive, sniffFirstName,
+                    (sniffedUrl, sniffedHeaders, sniffedFrom, error) -> {
                         if (token.cancelled()) return;
                         if (!TextUtils.isEmpty(sniffedUrl)) {
+                            resolved.from = sniffedFrom == null
+                                    ? "" : sniffedFrom;
                             resolved.url = attachSiteKey(
                                     normalizeUrl(sniffedUrl), sourceKey);
                             resolved.headers = sniffedHeaders == null
@@ -752,7 +773,7 @@ final class PlayResolve {
     }
 
     private interface JsonCallback {
-        void onResult(String url, Map<String, String> headers);
+        void onResult(String url, Map<String, String> headers, String from);
     }
 
     private static void jsonParse(Handler main, Token token, String pageUrl,
@@ -800,11 +821,12 @@ final class PlayResolve {
                 }
             } catch (Throwable ignored) {}
         }
-        if (jx.isEmpty() && extBeans.isEmpty()) { cb.onResult(null, null); return; }
+        if (jx.isEmpty() && extBeans.isEmpty()) { cb.onResult(null, null, null); return; }
         try {
         PARSE_POOL.execute(() -> {
             String parsedUrl = null;
             Map<String, String> parsedHeaders = null;
+            String parsedFrom = null;
             // 两段各自兜错：JSON 并发解析抛错不许连带插件解析器一起跳过
             // （旧版一个 try 包两段，第一段抛了第二段永远轮不到）。
             try {
@@ -816,6 +838,7 @@ final class PlayResolve {
                             parsedUrl = normalizeUrl(
                                     r.optString("playUrl", "") + normalizeUrl(u));
                             parsedHeaders = headers(r);
+                            parsedFrom = r.optString("jxFrom", "");
                         }
                     }
                 }
@@ -835,16 +858,18 @@ final class PlayResolve {
                                 r.optString("playUrl", "")) + normalizeUrl(u));
                         parsedHeaders = headers(payload);
                         if (parsedHeaders.isEmpty()) parsedHeaders = headers(r);
+                        parsedFrom = bean.getName();
                     }
                 }
             } catch (Throwable ignored) {}
             String fu = parsedUrl;
             Map<String, String> fh = parsedHeaders;
-            main.post(() -> { if (!token.cancelled()) cb.onResult(fu, fh); });
+            String ff = parsedFrom;
+            main.post(() -> { if (!token.cancelled()) cb.onResult(fu, fh, ff); });
         });
         } catch (java.util.concurrent.RejectedExecutionException e) {
             // 解析池满：回失败让调用方走嗅探/直连，不无限排队等
-            main.post(() -> { if (!token.cancelled()) cb.onResult(null, null); });
+            main.post(() -> { if (!token.cancelled()) cb.onResult(null, null, null); });
         }
     }
 
@@ -919,11 +944,13 @@ final class PlayResolve {
     private static void webSniff(Activity activity, Token token, String pageUrl,
                                  String playUrl, Map<String, String> headers,
                                  String click, String sourceKey,
-                                 boolean interactive, WebSniffer.Callback cb) {
+                                 boolean interactive, String firstName,
+                                 WebSniffer.Callback cb) {
         List<WebSniffer.Candidate> candidates = new ArrayList<>();
         if (!TextUtils.isEmpty(playUrl) && playUrl.startsWith("http")
                 && !playUrl.startsWith("json:") && !playUrl.startsWith("parse:"))
-            candidates.add(new WebSniffer.Candidate(playUrl + pageUrl, headers, click));
+            candidates.add(new WebSniffer.Candidate(playUrl + pageUrl, headers,
+                    click, firstName));
         try {
             List<ParseBean> beans = ApiConfig.get().getParseBeanList();
             ParseBean def = null;
@@ -940,7 +967,8 @@ final class PlayResolve {
                 Map<String, String> beanHeaders = parseBeanHeaders(bean);
                 candidates.add(new WebSniffer.Candidate(prefix + pageUrl,
                         beanHeaders.isEmpty() ? headers : beanHeaders,
-                        TextUtils.isEmpty(click) ? bean.getClick() : click));
+                        TextUtils.isEmpty(click) ? bean.getClick() : click,
+                        bean.getName()));
             }
         } catch (Throwable ignored) {}
         // 嗅探输入带账号：地址自带 user:pass 或与接口同域名时转 Authorization 头，
