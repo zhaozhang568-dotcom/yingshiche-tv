@@ -7579,8 +7579,8 @@ public class DetailActivity extends TvActivity {
     // （cancelPreload + playEpisode 正常起播，后续预载按新源重新入队）。
 
     private boolean autoSwitchEnabled() {
-        // 与上游同键：mobile_auto_fallback，Koh 定默认开
-        return Prefs.bool("mobile_auto_fallback", true);
+        // 自动跳已删：设置行已移除，旧存值/默认开不许再触发自动换源
+        return false;
     }
 
     /** 等待档位与上游同键同值（mobile_fallback_wait 存档位名）：
@@ -7733,8 +7733,8 @@ public class DetailActivity extends TvActivity {
         // 返回详情时 EXO 已停住、mpvFallbackKey 已记账，不来回循环；
         // 用户手动刷新/换集清账后可再试。
         String fbKey = epIdx + "|" + (currentPlayUrl == null ? "" : currentPlayUrl);
-        if (currentPlayUrl != null && !currentPlayUrl.isEmpty()
-                && !fbKey.equals(mpvFallbackKey)) {
+        if (false && currentPlayUrl != null && !currentPlayUrl.isEmpty()
+                && !fbKey.equals(mpvFallbackKey)) { // 自动跳 MPV 已删，失败停当前线路
             mpvFallbackKey = fbKey;
             Movie.Video.UrlBean.UrlInfo.InfoBean ep =
                     epIdx >= 0 && epIdx < episodes().size()
