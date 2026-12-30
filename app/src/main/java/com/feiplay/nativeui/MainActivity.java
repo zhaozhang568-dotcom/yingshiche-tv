@@ -2660,11 +2660,8 @@ public class MainActivity extends TvActivity {
                         }
                         @Override public void notice(String msg) {}
                     };
-                    // 启动视频期间已预热 JAR 就消费，不重复下载加载。
-                    if (forceRefresh || !ApiConfig.get()
-                            .consumePreheatJar(spider, jarCallback)) {
-                        ApiConfig.get().loadJar(!forceRefresh, spider, jarCallback);
-                    }
+                    // 接线对齐原版：JAR 按原版路径加载，不消费预热结果。
+                    ApiConfig.get().loadJar(!forceRefresh, spider, jarCallback);
                     if (!needsJar) main.post(() -> onConfigReady(gen));
                 }
                 @Override public void error(String msg) {
@@ -2684,12 +2681,10 @@ public class MainActivity extends TvActivity {
                     });
                 }
                 };
-        // 启动视频期间预热的配置直接消费；没有预热才现加载。
-        if (forceRefresh || !ApiConfig.get().consumePreheat(apiUrl, configCallback)) {
-            new Thread(() -> ApiConfig.get().loadConfig(
-                    !forceRefresh, configCallback, MainActivity.this),
-                    "load-config").start();
-        }
+        // 接线对齐原版：配置按原版路径加载，不消费预热结果。
+        new Thread(() -> ApiConfig.get().loadConfig(
+                !forceRefresh, configCallback, MainActivity.this),
+                "load-config").start();
     }
 
     /** 切换失败回滚：新地址已先落盘，不回滚重启还会加载坏接口。

@@ -5591,6 +5591,16 @@ public class SettingsActivity extends TvActivity {
             Hawk.put("mobile_auto_next", !autoNext);
             rebuildKeepFocus("播放设置");
         }));
+        // 播放失败自动换源开关（原版有此行）：此前删行后残留默认开且无法关，
+        // 失败就自动查其他站源。恢复单行，用户可关，失败停当前线路。
+        boolean autoSwitch = Prefs.bool("mobile_auto_fallback", true);
+        rows.add(new Row("播放失败自动换源", onOff(autoSwitch), () -> {
+            Hawk.put("mobile_auto_fallback", !autoSwitch);
+            rebuildKeepFocus("播放设置");
+            setStatus("播放失败自动换源" + (!autoSwitch
+                    ? "已开：先切换线路，再向其他可搜索站源查询同名影片并续播"
+                    : "已关：失败停当前线路"));
+        }));
         boolean nextPreload = Prefs.bool("mobile_next_preload_v2", false);
         rows.add(new Row("下一集预加载", onOff(nextPreload), () -> {
             Hawk.put("mobile_next_preload_v2", !nextPreload);

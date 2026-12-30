@@ -43,9 +43,8 @@ public class YscSplashActivity extends TvActivity {
         Thread preheat = new Thread(() -> {
             try { YscLogin.migrateApiUrl(); } catch (Throwable ignored) {}
             try { MainActivity.preheatHomeCache(); } catch (Throwable ignored) {}
-            try {
-                com.github.tvbox.osc.api.ApiConfig.get().preheatCurrentConfig();
-            } catch (Throwable ignored) {}
+            // 接线对齐原版：启动页不预热接口配置/JAR，主页按原版路径加载，
+            // 避免预热 loadConfig(true) 与主页加载竞速、JAR 未就绪就进详情解析。
         }, "ysc-startup-preheat");
         preheat.setPriority(Thread.MIN_PRIORITY);
         preheat.start();
