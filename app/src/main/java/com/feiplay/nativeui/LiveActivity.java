@@ -2728,8 +2728,6 @@ public class LiveActivity extends TvActivity {
                 org.json.JSONObject hj = new org.json.JSONObject();
                 if (headers != null) for (Map.Entry<String, String> e : headers.entrySet())
                     if (e.getKey() != null && e.getValue() != null) hj.put(e.getKey(), e.getValue());
-                // 清旧回切标记：只有本次在原生页控件里切 EXO 才续播
-                hawkPut("ysc_native_switch_exo_at", 0L);
                 startActivity(new android.content.Intent(this,
                         "mpv".equals(kernel) ? YscMpvActivity.class : YscIjkActivity.class)
                         .putExtra("url", url)
@@ -4654,31 +4652,6 @@ public class LiveActivity extends TvActivity {
             }
             loadLive();
             return;
-        }
-        // 原生页控件里切回 EXO：用原生页带回的当前频道地址直接
-        // EXO 起播（直播起播进原生页时 curPlayUrl 没记，不能靠它）。
-        long switchExoAt = Prefs.longVal("ysc_native_switch_exo_at", 0);
-        if (switchExoAt > 0) {
-            hawkPut("ysc_native_switch_exo_at", 0L);
-            String switchUrl = Prefs.str("ysc_native_switch_exo_url", "");
-            if (System.currentTimeMillis() - switchExoAt < 600_000
-                    && "exo".equals(Prefs.str("ysc_player_kernel", "exo"))
-                    && !TextUtils.isEmpty(switchUrl)) {
-                Map<String, String> switchHeaders = new HashMap<>();
-                try {
-                    org.json.JSONObject hj = new org.json.JSONObject(
-                            Prefs.str("ysc_native_switch_exo_headers", ""));
-                    java.util.Iterator<String> keys = hj.keys();
-                    while (keys.hasNext()) {
-                        String k = keys.next();
-                        switchHeaders.put(k, hj.optString(k));
-                    }
-                } catch (Throwable ignored) {}
-                wasPlayingBeforePause = false;
-                startMedia(switchUrl, switchHeaders, "");
-                syncFsBar();
-                return;
-            }
         }
         // 后台挂起的恢复回前台执行（审计 12）
         if (pendingReplayEnded) {
