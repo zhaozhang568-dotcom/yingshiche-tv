@@ -7,6 +7,7 @@ import com.github.tvbox.osc.util.DefaultConfig
 import com.github.tvbox.osc.util.OkGoHelper
 import java.io.IOException
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -19,7 +20,10 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
 
 /** 点播、TMDB 与短剧共用的播放结果解析；每次请求独立取消，不取消其他播放器的任务。 */
@@ -84,6 +88,9 @@ object MobilePlayResolver {
         ): Result = sniff(url, headers, timeoutMs, sourceKey, click)
         suspend fun json(url: String, headers: Map<String, String>): JSONObject
         suspend fun extension(parser: Parser, parsers: List<Parser>, flag: String, url: String): JSONObject?
+        /** Winner liveness probe. Only a definitive dead stream returns false;
+         *  inconclusive results fail open so a playable winner is never rejected. */
+        suspend fun probeAlive(url: String, headers: Map<String, String>): Boolean = true
     }
 
     suspend fun resolve(
@@ -207,6 +214,8 @@ object MobilePlayResolver {
 
     private data class ResponseValue<T>(val value: T)
 
+    private class DeadStreamException(message: String) : IOException(message)
+
     /** HTTP/JAR 阶段限时；WebView 自己计时，网页验证期间不被外层定时器关闭。 */
     private suspend fun <T> request(timeoutMs: Long, block: suspend () -> T): T {
         val response = withTimeoutOrNull(timeoutMs) { ResponseValue(block()) }
@@ -236,15 +245,28 @@ object MobilePlayResolver {
         // super-parse look like serial web sniffing and EXO got sniff results).
         // JSON gate 4, sniff gate 2; retry rounds unchanged.
         var failure: Throwable? = null
+        // TV run56: first success used to win unchecked, so a parser returning
+        // a dead stream (HTTP 404) beat slower live parsers and EXO stopped on
+        // it. Probe the winner before delivering: definitive 404/410 (or an
+        // HLS address whose body is not a playlist) excludes that parser and
+        // the race continues with the rest. Inconclusive probes fail open.
+        // No kernel/source auto-switch and no re-parse loop: all dead stops here.
+        val deadParsers = ConcurrentHashMap.newKeySet<String>()
         repeat(3) { round ->
+            val active = candidates.filterNot { deadParsers.contains(it.name + "|" + it.url) }
+            if (active.isEmpty()) return@repeat
             if (round > 0) delay(800L * round)
             val jsonGate = Semaphore(4)
             val sniffGate = Semaphore(2)
             val results = Channel<kotlin.Result<Result>>(Channel.UNLIMITED)
-            val jobs = candidates.map { parser -> launch {
+            val jobs = active.map { parser -> launch {
                 try {
                     val result = (if (parser.type == 1) jsonGate else sniffGate).withPermit {
                         resolveParser(parser, input, headers, sourceKey, flag, click.ifBlank { parser.click }, timeoutMs, configuration, backend, allowInteractiveChallenge)
+                    }
+                    if (!backend.probeAlive(result.url, result.headers)) {
+                        deadParsers.add(parser.name + "|" + parser.url)
+                        throw DeadStreamException("流地址已失效")
                     }
                     results.send(kotlin.Result.success(result))
                 } catch (error: CancellationException) {
@@ -254,7 +276,7 @@ object MobilePlayResolver {
                 }
             } }
             try {
-                repeat(candidates.size) {
+                repeat(active.size) {
                     val result = results.receive()
                     result.getOrNull()?.let { return@coroutineScope it }
                     failure = result.exceptionOrNull()
@@ -369,6 +391,82 @@ object MobilePlayResolver {
             val response = (OkGoHelper.getDefaultClient() ?: fallbackClient).newCall(request.build()).awaitTextResponse()
             if (!response.isSuccessful) throw IOException("解析器请求失败：HTTP ${response.code}")
             return jsonObject(response.body) ?: throw IOException("解析器没有返回有效 JSON")
+        }
+
+        private val probeClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .readTimeout(4, TimeUnit.SECONDS)
+                .callTimeout(6, TimeUnit.SECONDS)
+                .build()
+        }
+
+        override suspend fun probeAlive(url: String, headers: Map<String, String>): Boolean {
+            val target = url.trim()
+            if (!target.startsWith("http://") && !target.startsWith("https://")) return true
+            // Mirror EXO headers, including the browser-UA fallback from
+            // TvPlaySpec.checkUa, or the probe judges a different request.
+            val probeHeaders = LinkedHashMap<String, String>()
+            MobileWebSniffRules.safeHeaders(headers).forEach { (name, value) ->
+                if (!name.equals("TVBox-Format", true) && !name.equals("Range", true)) probeHeaders[name] = value
+            }
+            if (probeHeaders.keys.none { it.equals("User-Agent", true) }) {
+                probeHeaders["User-Agent"] =
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            }
+            val format = headers.entries.firstOrNull { it.key.equals("TVBox-Format", true) }?.value.orEmpty()
+            val path = target.substringBefore('?').lowercase()
+            val hls = path.endsWith(".m3u8") || format.equals("m3u8", true) ||
+                format.contains("mpegurl", true)
+            fun request(head: Boolean): Request {
+                val builder = Request.Builder().url(target)
+                probeHeaders.forEach { (name, value) -> builder.header(name, value) }
+                if (head) builder.head() else builder.header("Range", "bytes=0-4095")
+                return builder.build()
+            }
+            suspend fun execute(req: Request): Pair<Int, String>? =
+                suspendCancellableCoroutine { continuation ->
+                    val call = probeClient.newCall(req)
+                    continuation.invokeOnCancellation { call.cancel() }
+                    call.enqueue(object : Callback {
+                        override fun onFailure(call: Call, e: IOException) {
+                            if (continuation.isActive) continuation.resumeWith(kotlin.Result.success(null))
+                        }
+                        override fun onResponse(call: Call, response: Response) {
+                            val body = try {
+                                if (!hls) "" else {
+                                    val stream = response.body?.byteStream()
+                                    if (stream == null) "" else {
+                                        val buffer = ByteArray(4096)
+                                        var total = 0
+                                        while (total < buffer.size) {
+                                            val read = stream.read(buffer, total, buffer.size - total)
+                                            if (read < 0) break
+                                            total += read
+                                        }
+                                        String(buffer, 0, total, Charsets.UTF_8)
+                                    }
+                                }
+                            } catch (_: Exception) { "" }
+                            val code = response.code
+                            response.close()
+                            if (continuation.isActive) {
+                                continuation.resumeWith(kotlin.Result.success(code to body))
+                            }
+                        }
+                    })
+                }
+            if (!hls) {
+                val head = execute(request(head = true)) ?: return true
+                if (head.first == 404 || head.first == 410) return false
+                if (head.first != 405 && head.first != 501) return true
+            }
+            val get = execute(request(head = false)) ?: return true
+            if (get.first == 404 || get.first == 410) return false
+            if (hls && (get.first == 200 || get.first == 206) &&
+                !get.second.contains("#EXTM3U")) return false
+            return true
         }
 
         override suspend fun extension(parser: Parser, parsers: List<Parser>, flag: String, url: String): JSONObject? =
