@@ -2619,7 +2619,7 @@ public class LiveActivity extends TvActivity {
         });
     }
 
-    /** 超时换源（照 A：LIVE_CONNECT_TIMEOUT 0..5 → 5s..30s，默认 10s）。 */
+    /** 连接超时提示（照 A：LIVE_CONNECT_TIMEOUT 0..5 → 5s..30s，默认 10s）。 */
     private long connectTimeoutMs() {
         int idx = Math.max(0, Math.min(5, Prefs.integer(HawkConfig.LIVE_CONNECT_TIMEOUT, 1)));
         return (idx + 1) * 5000L;
@@ -2743,9 +2743,7 @@ public class LiveActivity extends TvActivity {
                 if (e.getKey().equalsIgnoreCase("User-Agent")) hasUa = true;
             }
         }
-        if (!hasUa) reqHeaders.put("User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                        + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+        if (!hasUa) reqHeaders.put("User-Agent", PlayResolve.OWN_UA);
         String fmt = format;
         if (TextUtils.isEmpty(fmt) && url.contains("/proxy?")
                 && (url.contains("type=live") || url.contains("type=play")
@@ -3122,9 +3120,7 @@ public class LiveActivity extends TvActivity {
                 if (e.getKey().equalsIgnoreCase("User-Agent")) hasUa = true;
             }
         }
-        if (!hasUa) rb.header("User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                        + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+        if (!hasUa) rb.header("User-Agent", PlayResolve.OWN_UA);
     }
 
     private String fetchPrefetchText(okhttp3.OkHttpClient client, String url,
@@ -3215,11 +3211,14 @@ public class LiveActivity extends TvActivity {
         }
     }
 
+    /**
+     * 直播线路出错：自动跳已删，停当前线路明确报错。
+     * 不自动切备线、不自动重连、不自动换回看线路；
+     * 手动选线路入口保留（长按频道/线路按钮）。
+     */
     private void onLineError(String codeName) {
         disarmStallWatchdog();
         disarmFirstFrameWatchdog();
-        // 后台不自动切线/重连拉起声音（审计 12）：挂起原因，
-        // 回前台 onResume 再走恢复；播放器保持暂停不出声
         if (!activityResumed) {
             pendingLineError = codeName;
             if (player != null) {
@@ -3236,82 +3235,22 @@ public class LiveActivity extends TvActivity {
         List<String> urls = item.getChannelUrls();
         int total = urls == null ? 0 : urls.size();
         String name = channelName(item, playingChannel);
+        statusNotice = true;
+        String msg;
         if (replayProgram != null) {
-            // 回看地址挂了：换下一条线路的回看地址再试，轮完明说。
-            // 审计 17：playReplay 换线可能直接失败（下一条线不支持
-            // 回看/生成地址失败/地址打不开），旧版返回值被吞、状态
-            // 卡在「换第X条线路回看…」不动。现逐线试到能起播为止，
-            // 全轮完把最后原因明说并指路返回直播。
-            LiveEpgNative.Program program = replayProgram;
-            String lastReason = null;
-            while (total > 1 && replayTriedLines < total) {
-                int nextLine = (playingLine + 1) % total;
-                playingLine = nextLine;
-                item.setSourceIndex(nextLine);
-                if (lineBtn != null) lineBtn.setText("线路 " + (nextLine + 1) + "/" + total);
-                int triedBefore = replayTriedLines;
-                String reason = playReplay(program, true);
-                if (reason == null) {
-                    // 已起播：换线提示暂显，READY/首帧成功后状态接管
-                    // （statusNotice 不置位，免得「正在回看」被挡住卡死）
-                    if (stripSub != null) stripSub.setText("回看地址播放失败（" + codeName
-                            + "），换第 " + (nextLine + 1) + " 条线路回看…");
-                    showFsInfo(stripSub == null ? "" : stripSub.getText().toString());
-                    return;
-                }
-                lastReason = reason;
-                // playReplay 早退失败没计这条线才补计，防死循环/跳线
-                if (replayTriedLines == triedBefore) replayTriedLines++;
-            }
-            statusNotice = true;
-            if (stripSub != null) stripSub.setText("回看播放失败（" + codeName + "）"
-                    + (lastReason == null ? "" : "：" + lastReason)
-                    + "，按「返回直播」回到实时节目。");
-            showFsInfo(stripSub == null ? "" : stripSub.getText().toString());
-            return;
-        }
-        if (total > 1 && triedLines < total) {
-            int failedLine = playingLine;
-            if (failedLine >= 0 && failedLine < total && urls.get(failedLine) != null)
-                deadLineKeys.add(name + "|" + urls.get(failedLine).trim());
-            // 自动切备线跳过本会话已证死的线，不轮到死线白等超时
-            int nextLine = -1;
-            for (int step = 1; step <= total; step++) {
-                int cand = (playingLine + step) % total;
-                String u = urls.get(cand);
-                if (u == null || !deadLineKeys.contains(name + "|" + u.trim())) {
-                    nextLine = cand;
-                    break;
-                }
-            }
-            if (nextLine < 0) {
-                // 全线都死过：清本台死记重轮（源可能已恢复）
-                deadLineKeys.removeIf(k -> k.startsWith(name + "|"));
-                nextLine = (playingLine + 1) % total;
-            }
-            triedLines++;
-            statusNotice = true;
-            playLine(playingGroup, playingChannel, nextLine);
-            if (stripSub != null) stripSub.setText("「" + name + "」第 " + (failedLine + 1) + " 条线路播放失败（"
-                    + codeName + "），自动切第 " + (nextLine + 1) + "/" + total + " 条线路…");
-            showFsInfo(stripSub == null ? "" : stripSub.getText().toString());
+            msg = "回看播放失败（" + codeName
+                    + "），已停在当前线路，按「返回直播」回到实时节目，"
+                    + "或手动换线路再回看。";
         } else if (total > 1) {
-            statusNotice = true;
-            if (stripSub != null) stripSub.setText("「" + name + "」" + total + " 条线路都播放失败（" + codeName
-                    + "），长按频道可再换线，或换个频道。");
-            showFsInfo(stripSub == null ? "" : stripSub.getText().toString());
-        } else if (!reconnectedOnce) {
-            // 单线路先同线重连一次（照 A 自愈阶梯），再不行才报失败
-            reconnectedOnce = true;
-            statusNotice = true;
-            playLine(playingGroup, playingChannel, playingLine);
-            if (stripSub != null) stripSub.setText("「" + name + "」播放失败（" + codeName + "），正在重连…");
-            showFsInfo(stripSub == null ? "" : stripSub.getText().toString());
+            msg = "「" + name + "」第 " + (playingLine + 1) + "/" + total
+                    + " 条线路播放失败（" + codeName
+                    + "），已停在当前线路，长按频道手动换线，或换个频道。";
         } else {
-            statusNotice = true;
-            if (stripSub != null) stripSub.setText("「" + name + "」播放失败（" + codeName + "），只有一条线路，换个频道试试。");
-            showFsInfo(stripSub == null ? "" : stripSub.getText().toString());
+            msg = "「" + name + "」播放失败（" + codeName
+                    + "），只有一条线路，换个频道试试。";
         }
+        if (stripSub != null) stripSub.setText(msg);
+        showFsInfo(msg);
     }
 
     private void nextLineOf(int group, int channel) {
@@ -3863,7 +3802,7 @@ public class LiveActivity extends TvActivity {
         String[] timeoutLabels = {"5s", "10s", "15s", "20s", "25s", "30s"};
         int timeoutIdx = Math.max(0, Math.min(5,
                 Prefs.integer(HawkConfig.LIVE_CONNECT_TIMEOUT, 1)));
-        addSettingRow("超时换源（连接超过自动切下一条线路）", timeoutLabels, timeoutIdx, idx -> {
+        addSettingRow("连接超时提示（不自动切线）", timeoutLabels, timeoutIdx, idx -> {
             hawkPut(HawkConfig.LIVE_CONNECT_TIMEOUT, idx);
             rebuildSettingsKeepingFocus(1, idx);
         });

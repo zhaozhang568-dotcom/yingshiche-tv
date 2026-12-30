@@ -185,10 +185,69 @@ public class DefaultConfig {
         return result;
     }
 
+    // 本地 proxy 只认自家 9978（端口被占递增时以实际监听端口为准）：
+    // proxy:// 直接换自家；写死别家 127.0.0.1 端口的 /proxy 先探活，
+    // 还活着的本地服务不误杀原样保留，端口死了才改写到自家 proxy，
+    // 探活超时照播不设门。HLS/DASH 直链不走这里，永不改道。
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, long[]>
+            PROXY_PORT_PROBE = new java.util.concurrent.ConcurrentHashMap<>();
+
     public static String checkReplaceProxy(String urlOri) {
+        if (urlOri == null) return null;
         if (urlOri.startsWith("proxy://"))
             return urlOri.replace("proxy://", ControlManager.get().getAddress(true) + "proxy?");
-        return urlOri;
+        try {
+            java.net.URI uri = new java.net.URI(urlOri);
+            String host = uri.getHost();
+            String path = uri.getPath() == null ? "" : uri.getPath();
+            if (!("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host == null ? "" : host)))
+                return urlOri;
+            if (!path.equals("/proxy") && !path.startsWith("/proxy/")) return urlOri;
+            int port = uri.getPort();
+            int own = com.github.tvbox.osc.server.RemoteServer.serverPort;
+            if (port <= 0 || port == own) return urlOri;
+            if (localPortAlive(port)) return urlOri;
+            String addr = ControlManager.get().getAddress(true);
+            if (addr == null || addr.isEmpty()) return urlOri;
+            StringBuilder sb = new StringBuilder(addr);
+            sb.append(path.substring(1));
+            if (uri.getRawQuery() != null) sb.append('?').append(uri.getRawQuery());
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return urlOri;
+        }
+    }
+
+    /** 探活缓存：活 30 秒、死 5 秒；主线程不探（照播），后台补探。 */
+    private static boolean localPortAlive(int port) {
+        long now = System.currentTimeMillis();
+        long[] cached = PROXY_PORT_PROBE.get(port);
+        if (cached != null && now < cached[1]) return cached[0] == 1;
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            Thread t = new Thread(() -> probeLocalPort(port), "proxy-port-probe");
+            t.setDaemon(true);
+            t.start();
+            return true; // 探活超时/未探照播，不设门卡起播
+        }
+        return probeLocalPort(port);
+    }
+
+    private static boolean probeLocalPort(int port) {
+        boolean alive;
+        java.net.Socket socket = new java.net.Socket();
+        try {
+            socket.connect(new java.net.InetSocketAddress("127.0.0.1", port), 250);
+            alive = true;
+        } catch (java.net.ConnectException e) {
+            alive = false; // 明确拒绝=端口死，改写自家 proxy
+        } catch (Throwable e) {
+            alive = true; // 超时等不确定照播，不误杀
+        } finally {
+            try { socket.close(); } catch (Throwable ignored) {}
+        }
+        PROXY_PORT_PROBE.put(port, new long[]{alive ? 1 : 0,
+                System.currentTimeMillis() + (alive ? 30_000L : 5_000L)});
+        return alive;
     }
 
     private static final List<String> NO_AD_KEYWORDS = Arrays.asList(

@@ -1207,6 +1207,8 @@ public class ApiConfig {
         sourceBeanList.clear();
         liveChannelGroupList.clear();
         parseBeanList.clear();
+        mDefaultParse = null;
+        vipParseFlags = new ArrayList<>();
         searchSourceBeanList = new ArrayList<>();
         configLives = null;
         Hawk.put(HawkConfig.LIVE_GROUP_LIST,new JsonArray());
@@ -1305,12 +1307,19 @@ public class ApiConfig {
         if(infoJson.has("parses")){
             JsonArray parses = infoJson.get("parses").getAsJsonArray();
             for (JsonElement opt : parses) {
+                if (!opt.isJsonObject()) continue;
                 JsonObject obj = (JsonObject) opt;
                 ParseBean pb = new ParseBean();
-                pb.setName(obj.get("name").getAsString().trim());
-                pb.setUrl(obj.get("url").getAsString().trim());
+                pb.setName(DefaultConfig.safeJsonString(obj, "name", "").trim());
+                pb.setUrl(DefaultConfig.safeJsonString(obj, "url", "").trim());
+                if (pb.getName().isEmpty() && pb.getUrl().isEmpty()) continue;
                 pb.setClick(DefaultConfig.safeJsonString(obj, "click", ""));
-                String ext = obj.has("ext") ? obj.get("ext").getAsJsonObject().toString() : "";
+                String ext = "";
+                if (obj.has("ext")) {
+                    JsonElement extEl = obj.get("ext");
+                    ext = extEl.isJsonPrimitive() ? extEl.getAsString()
+                            : extEl.toString();
+                }
                 pb.setExt(ext);
                 pb.setType(DefaultConfig.safeJsonInt(obj, "type", 0));
                 parseBeanList.add(pb);
@@ -2130,10 +2139,22 @@ public class ApiConfig {
         normalized.add("sites", sites);
         for (String key : new String[]{"parses", "flags", "logo", "spider",
                 "wallpaper", "danmaku", "danmu", "danmakuApi", "rules", "ads"}) {
-            // Node 配置弹幕等字段可能在 video 分组里，根上没有就取分组的，
-            // 别合并时丢掉导致误报接口未配置弹幕
-            if (root.has(key)) normalized.add(key, root.get(key));
-            else if (video != root && video.has(key)) normalized.add(key, video.get(key));
+            // Node 配置的 parses/flags/弹幕等字段可能在任一分组里：
+            // 根 -> video -> read/comic/music/pan 逐组找，合并不得吞掉
+            // 解析器与 flags，吞了三平台全灭还误报成播放器坏。
+            com.google.gson.JsonElement found = null;
+            if (root.has(key)) found = root.get(key);
+            else {
+                for (String group : new String[]{"video", "read", "comic",
+                        "music", "pan"}) {
+                    if (root.has(group) && root.get(group).isJsonObject()
+                            && root.getAsJsonObject(group).has(key)) {
+                        found = root.getAsJsonObject(group).get(key);
+                        break;
+                    }
+                }
+            }
+            if (found != null) normalized.add(key, found);
         }
         synchronized (this) {
             com.github.tvbox.osc.viewmodel.SourceViewModel.clearRuntimeCache();
@@ -2333,76 +2354,62 @@ public class ApiConfig {
         return api.contains(".py") || api.contains(".js");
     }
 
+    /**
+     * 本地 proxy 分流（照默影视顺序）：siteKey 站 spider 最高 ->
+     * do=js/py 分流 -> 其余逐个 jar 试 -> 直连兜底。
+     * 首页源是 .py/.js 时 do=tencent/qiyi/youku 不许被 py/js 爬虫
+     * 截走，jar 全局处理器必须轮得到；站源抛错/返回空继续落 jar，
+     * 不直接 404。siteKey 只认请求自带或当前播放站源真实写入的，
+     * 不按首页源猜。
+     */
     public Object[] proxyLocal(Map<String, String> param) {
-        SourceBean source = getCurrentProxySource(param);
-        String api = source.getApi();
-
         String siteKey = param.get("siteKey");
+        boolean explicitSite = !TextUtils.isEmpty(siteKey)
+                || !TextUtils.isEmpty(currentPlaySourceKey);
+        SourceBean source = getCurrentProxySource(param);
+        siteKey = param.get("siteKey");
         String action = param.get("do");
-
-        // 带 siteKey 的 py/js 请求按该站点自己的爬虫处理，直播的 do=py&siteKey=xx 不能落到点播爬虫上
-        Object[] byKey = proxyBySiteKey(source, siteKey, param);
-        if (byKey != null) return byKey;
-
+        String api = source == null || source.getApi() == null
+                ? "" : source.getApi();
         boolean isJs = "js".equals(action);
         boolean isPy = "py".equals(action);
-        boolean isLive = Hawk.get(HawkConfig.PLAYER_IS_LIVE, false);
-        boolean isApiJs = api.contains(".js");
-        boolean isApiPy = api.contains(".py");
 
-        boolean canUseType3 = !TextUtils.isEmpty(siteKey)
-                && source.getType() == 3
-                && !isJs
-                && !isPy
-                && !isLive
-                && !isApiJs
-                && !isApiPy;
-
-        if (canUseType3) {
-            try {
-                Spider spider = getCSP(source);
-
-                Object[] result = spider.proxy(param);
-                if (result != null) return result;
-
-                result = jarLoader().proxyInvoke(param);
-                if (result != null) return result;
-
-                result = proxyDirect(param);
-                if (result != null) return result;
-
-                return null;
-            } catch (Throwable th) {
-                LOG.e("echo-proxy siteKey error: " + th.getMessage());
-                return null;
+        // 1) siteKey 站 spider 最高（py/js 站走自己的爬虫，type3 走 spider.proxy）
+        if (explicitSite && !TextUtils.isEmpty(siteKey)) {
+            Object[] byKey = proxyBySiteKey(source, siteKey, param);
+            if (byKey != null) return byKey;
+            if (source != null && source.getType() == 3
+                    && !api.contains(".js") && !api.contains(".py")) {
+                try {
+                    Object[] result = getCSP(source).proxy(param);
+                    if (result != null) return result;
+                } catch (Throwable th) {
+                    LOG.e("echo-proxy site spider error: " + th.getMessage());
+                }
             }
         }
 
+        // 2) do=js/py 明确分流（只有这两个 action 进 js/py 爬虫）
         if (isJs) {
-            return jsLoader().proxyInvoke(param);
+            Object[] result = null;
+            try { result = jsLoader().proxyInvoke(param); }
+            catch (Throwable ignored) {}
+            if (result != null) return result;
+        } else if (isPy) {
+            Object[] result = null;
+            try { result = pyLoader().proxyInvoke(param, getCurrentPyKey()); }
+            catch (Throwable ignored) {}
+            if (result != null) return result;
         }
 
-        if (isLive) {
-            String liveApi = currentLiveSpider != null ? currentLiveSpider : "";
+        // 3) 其余逐个 jar 试（do=tencent/qiyi/youku 等全局处理器在这里）
+        Object[] result = null;
+        try { result = jarLoader().proxyInvoke(param); }
+        catch (Throwable ignored) {}
+        if (result != null) return result;
 
-            if (liveApi.contains(".py")) {
-                return pyLoader().proxyInvoke(param, currentLivePyKey);
-            }
-            if (liveApi.contains(".js")) {
-                return jsLoader().proxyInvoke(param);
-            }
-            return jarLoader().proxyInvoke(param);
-        }
-
-        if (isPy) {
-            return pyLoader().proxyInvoke(param, getCurrentPyKey());
-        }
-
-        if (isApiPy) {
-            return pyLoader().proxyInvoke(param, getCurrentPyKey());
-        }
-
-        return jarLoader().proxyInvoke(param);
+        // 4) 直连兜底
+        return proxyDirect(param);
     }
 
     private Object[] proxyBySiteKey(SourceBean source, String siteKey, Map<String, String> param) {

@@ -88,7 +88,7 @@ public class JsonParallel {
                 futures.add(future);
                 ACTIVE_FUTURES.add(future);
             }
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
             for (int i = 0; i < futures.size(); i++) {
                 long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                 if (waitMs <= 0) break;
@@ -100,7 +100,14 @@ public class JsonParallel {
                 } catch (Throwable th) {
                     SpiderDebug.log(th);
                 }
-                if (result != null && result.length() > 0) return result;
+                // 首胜判定：url 长度大于 40 且不等于页面地址才算成功，
+                // 短/假地址不挡后面解析器的真地址（超级解析竞速口径）
+                if (result != null && result.length() > 0) {
+                    String winUrl = result.optString("url", "");
+                    String winFull = result.optString("playUrl", "") + winUrl;
+                    if (winFull.length() > 40 && !winUrl.equals(url))
+                        return result;
+                }
             }
         } catch (Throwable th) {
             SpiderDebug.log(th);

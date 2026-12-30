@@ -34,7 +34,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
-import androidx.media3.datasource.DefaultHttpDataSource;
+import xyz.doikki.videoplayer.exo.ExoMediaSourceHelper;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 
@@ -2817,21 +2817,14 @@ public class ShortDramaActivity extends TvActivity {
         feedQuality = idx;
         String url = feedQualities.get(idx)[1];
         Map<String, String> headers = feedQualityHeaders.get(idx);
-        DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true);
-        boolean hasUa = false;
-        for (String k : headers.keySet()) if (k.equalsIgnoreCase("User-Agent")) hasUa = true;
-        if (!hasUa) {
-            http.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
-        }
-        if (!headers.isEmpty()) http.setDefaultRequestProperties(headers);
+        // 统一 OkHttp 数据源链 + 自家 UA 保底，headers 绑 MediaItem
+        Map<String, String> reqHeaders = PlayResolve.checkUa(headers);
         if (feedQualities.size() > 1)
             preferredFeedQuality = feedQualities.get(idx)[0];
         // 续播落点随起播请求带起始位置，不等准备好再 seek 闪开头
         androidx.media3.exoplayer.source.MediaSource source =
-                new DefaultMediaSourceFactory(http)
-                        .createMediaSource(MediaItem.fromUri(Uri.parse(url)));
+                ExoMediaSourceHelper.getInstance(this)
+                        .getMediaSource(url, reqHeaders);
         if (pos > 0) feedPlayer.setMediaSource(source, pos);
         else feedPlayer.setMediaSource(source);
         feedPlayer.prepare();

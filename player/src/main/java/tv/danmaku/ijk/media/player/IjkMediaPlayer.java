@@ -191,15 +191,19 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
                     //ff4
                     libLoader.loadLibrary("ijkffmpeg");
                     libLoader.loadLibrary("ijksdl");
-                    libLoader.loadLibrary("player");
+                    libLoader.loadLibrary("ijkplayer");
 
                     //ff5
 //                    libLoader.loadLibrary("ffmpeg");
 //                    libLoader.loadLibrary("exoffmpeg");
 //                    libLoader.loadLibrary("ijksdl");
 //                    libLoader.loadLibrary("ijkplayer");
-                } catch (Throwable ignored) {
-
+                } catch (Throwable e) {
+                    // 不吞错：库缺件/架构不对必须让手动入口明确报错，
+                    // 不能假装已加载后在 native_init 处无声崩掉
+                    mIsLibLoaded = false;
+                    if (e instanceof UnsatisfiedLinkError) throw (UnsatisfiedLinkError) e;
+                    throw new UnsatisfiedLinkError(String.valueOf(e.getMessage()));
                 }
 
                 mIsLibLoaded = true;

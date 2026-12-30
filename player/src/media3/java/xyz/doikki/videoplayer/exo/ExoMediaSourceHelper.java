@@ -1,6 +1,7 @@
 package xyz.doikki.videoplayer.exo;
 
 import android.content.Context;
+import android.os.Bundle;
 import android.net.Uri;
 import android.text.TextUtils;
 
@@ -33,7 +34,9 @@ import java.io.File;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Locale;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 import okhttp3.OkHttpClient;
 
@@ -134,6 +137,16 @@ public final class ExoMediaSourceHelper {
         return video;
     }
 
+    /**
+     * 带外挂字幕的统一入口：与无字幕走同一条 OkHttp 数据源链，
+     * 字幕侧载进 MediaItem，不再换 DefaultHttpDataSource 两条路。
+     */
+    public MediaSource getMediaSource(String uri, Map<String, String> headers,
+            List<MediaItem.SubtitleConfiguration> subtitles) {
+        return buildMediaSource(uri, headers, false,
+                inferContentType(uri, headers), null, 0, subtitles);
+    }
+
     public MediaSource getHlsMediaSource(String uri, Map<String, String> headers) {
         return getMediaSource(uri, headers, false, C.TYPE_HLS);
     }
@@ -152,12 +165,24 @@ public final class ExoMediaSourceHelper {
             boolean isCache,
             int contentType,
             @androidx.annotation.Nullable String mediaId, int outputPolicy) {
+        return buildMediaSource(uri, headers, isCache, contentType,
+                mediaId, outputPolicy, null);
+    }
+
+    private MediaSource buildMediaSource(
+            String uri,
+            Map<String, String> headers,
+            boolean isCache,
+            int contentType,
+            @androidx.annotation.Nullable String mediaId, int outputPolicy,
+            @androidx.annotation.Nullable
+            List<MediaItem.SubtitleConfiguration> subtitles) {
         Uri contentUri = Uri.parse(uri);
         if ("rtmp".equals(contentUri.getScheme())) {
             return new ProgressiveMediaSource.Factory(new RtmpDataSource.Factory())
-                    .createMediaSource(buildMediaItem(contentUri, mediaId, null, null));
+                    .createMediaSource(buildMediaItem(contentUri, mediaId, null, null, headers, subtitles));
         } else if ("rtsp".equals(contentUri.getScheme())) {
-            return new RtspMediaSource.Factory().createMediaSource(buildMediaItem(contentUri, mediaId, null, null));
+            return new RtspMediaSource.Factory().createMediaSource(buildMediaItem(contentUri, mediaId, null, null, headers, subtitles));
         }
         String preloadKey = preloadKeyHint(headers);
         boolean usePreloadCache = !isCache && contentType != TYPE_ISO
@@ -181,22 +206,22 @@ public final class ExoMediaSourceHelper {
         switch (contentType) {
             case TYPE_ISO:
                 source = new IsoMediaSource.Factory(factory).createMediaSource(
-                        buildMediaItem(contentUri, mediaId, MimeTypes.VIDEO_ISO, null).buildUpon()
+                        buildMediaItem(contentUri, mediaId, MimeTypes.VIDEO_ISO, null, headers, subtitles).buildUpon()
                                 .setTag(new DiscDolbyVision(mAppContext, outputPolicy)).build());
                 break;
             case C.TYPE_DASH:
                 source = new DashMediaSource.Factory(factory)
-                        .createMediaSource(buildMediaItem(contentUri, mediaId, null, null));
+                        .createMediaSource(buildMediaItem(contentUri, mediaId, null, null, headers, subtitles));
                 break;
             case C.TYPE_HLS:
                 source = new HlsMediaSource.Factory(factory)
                         .setLoadErrorHandlingPolicy(new HlsErrorHandlingPolicy())  // 设置自定义错误处理策略，跳过坏的切片
-                        .createMediaSource(buildMediaItem(contentUri, mediaId, null, null));
+                        .createMediaSource(buildMediaItem(contentUri, mediaId, null, null, headers, subtitles));
                 break;
             default:
             case C.TYPE_OTHER:
                 source = new ProgressiveMediaSource.Factory(factory)
-                        .createMediaSource(buildMediaItem(contentUri, mediaId, null, progressiveCacheKey));
+                        .createMediaSource(buildMediaItem(contentUri, mediaId, null, progressiveCacheKey, headers, subtitles));
                 break;
         }
         return usePreloadCache
@@ -204,16 +229,60 @@ public final class ExoMediaSourceHelper {
                 : source;
     }
 
+    /**
+     * MediaItem 绑 headers：RequestMetadata extras 带整份请求头拷贝，
+     * 预载/缓存/切集/手动切内核时 headers 随 MediaItem 走不丢；
+     * 缓存键按 uri+headers 哈希隔离（同地址不同 headers 不串缓存，
+     * 不同地址不撞键）；外挂字幕侧载进 MediaItem。
+     * HLS/DASH 在这里直喂 EXO，永不改道本地/多线程代理。
+     */
     private static MediaItem buildMediaItem(
             Uri uri,
             @androidx.annotation.Nullable String mediaId,
             @androidx.annotation.Nullable String mimeType,
-            @androidx.annotation.Nullable String customCacheKey) {
+            @androidx.annotation.Nullable String customCacheKey,
+            @androidx.annotation.Nullable Map<String, String> headers,
+            @androidx.annotation.Nullable
+            List<MediaItem.SubtitleConfiguration> subtitles) {
         MediaItem.Builder builder = new MediaItem.Builder().setUri(uri);
         if (mediaId != null && !mediaId.isEmpty()) builder.setMediaId(mediaId);
         if (mimeType != null && !mimeType.isEmpty()) builder.setMimeType(mimeType);
-        if (customCacheKey != null && !customCacheKey.isEmpty()) builder.setCustomCacheKey(customCacheKey);
+        String cacheKey = customCacheKey;
+        if ((cacheKey == null || cacheKey.isEmpty())
+                && headers != null && !headers.isEmpty()) {
+            cacheKey = "hdr:" + headersHash(uri.toString(), headers);
+        }
+        if (cacheKey != null && !cacheKey.isEmpty())
+            builder.setCustomCacheKey(cacheKey);
+        if (headers != null && !headers.isEmpty()) {
+            Bundle extras = new Bundle();
+            extras.putSerializable("headers", new HashMap<>(headers));
+            builder.setRequestMetadata(new MediaItem.RequestMetadata.Builder()
+                    .setExtras(extras).build());
+        }
+        if (subtitles != null && !subtitles.isEmpty())
+            builder.setSubtitleConfigurations(subtitles);
         return builder.build();
+    }
+
+    private static String headersHash(String uri, Map<String, String> headers) {
+        try {
+            StringBuilder sb = new StringBuilder(uri);
+            for (Map.Entry<String, String> e
+                    : new TreeMap<>(headers).entrySet()) {
+                if (HEADER_FORMAT.equalsIgnoreCase(e.getKey())
+                        || NextEpisodeMediaCache.HEADER_CACHE_KEY
+                                .equalsIgnoreCase(e.getKey())) continue;
+                sb.append('\0').append(e.getKey()).append('=').append(e.getValue());
+            }
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(sb.toString().getBytes("UTF-8"));
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest) hex.append(String.format("%02x", b));
+            return hex.toString();
+        } catch (Throwable e) {
+            return String.valueOf((uri + headers).hashCode());
+        }
     }
 
     @androidx.annotation.Nullable
@@ -448,7 +517,7 @@ public final class ExoMediaSourceHelper {
             dispatcher.setMaxRequestsPerHost(16);
             mClient = new OkHttpClient.Builder()
                     .dispatcher(dispatcher)
-                    .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
                     .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
                     .retryOnConnectionFailure(true)
                     .build();
@@ -479,7 +548,9 @@ public final class ExoMediaSourceHelper {
                 }
             }
         }
-        factory.setUserAgent(userAgent);
+        // UA 单独设置；没给 UA 用自家 UA 保底，不伪装浏览器
+        factory.setUserAgent(userAgent == null || userAgent.isEmpty()
+                ? "YingshicheTV/1.7.9 (Android TV)" : userAgent);
         factory.setDefaultRequestProperties(requestHeaders);
         return factory;
     }

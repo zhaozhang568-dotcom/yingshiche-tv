@@ -96,19 +96,37 @@ public class Utils {
         if (Utils.isBlackVodUrl(input, url)) {
             return null;
         }
-        JSONObject headers = new JSONObject();
-        String ua = jsonPlayData.optString("user-agent", "");
-        if (ua.trim().length() > 0) {
-            headers.put("User-Agent", " " + ua);
+        // 解析赢家 headers 全保留：header/headers 两处原样带回，
+        // 顶层 ua/referer/cookie 补齐，不只剩 UA+Referer 丢 Cookie
+        JSONObject taskResult = new JSONObject();
+        JSONObject data = jsonPlayData.optJSONObject("data");
+        JSONObject headerObj = jsonPlayData.optJSONObject("header");
+        if (headerObj == null && data != null) headerObj = data.optJSONObject("header");
+        if (headerObj != null) taskResult.put("header", headerObj);
+        Object headersObj = jsonPlayData.opt("headers");
+        if (headersObj == null && data != null) headersObj = data.opt("headers");
+        if (headersObj != null) taskResult.put("headers", headersObj);
+        JSONObject headers = headerObj == null ? new JSONObject() : headerObj;
+        String ua = jsonPlayData.optString("user-agent",
+                jsonPlayData.optString("ua", ""));
+        if (ua.trim().length() > 0 && !headers.has("User-Agent")) {
+            headers.put("User-Agent", ua.trim());
         }
         String referer = jsonPlayData.optString("referer", "");
-        if (referer.trim().length() > 0) {
-            headers.put("Referer", " " + referer);
+        if (referer.trim().length() > 0 && !headers.has("Referer")) {
+            headers.put("Referer", referer.trim());
         }
-
+        String cookie = jsonPlayData.optString("cookie", "");
+        if (cookie.trim().length() > 0 && !headers.has("Cookie")) {
+            headers.put("Cookie", cookie.trim());
+        }
         headers = Utils.fixJsonVodHeader(headers, input, url);
-        JSONObject taskResult = new JSONObject();
         taskResult.put("header", headers);
+        String playUrl = jsonPlayData.optString("playUrl",
+                data == null ? "" : data.optString("playUrl", ""));
+        if (!playUrl.isEmpty()) taskResult.put("playUrl", playUrl);
+        String format = jsonPlayData.optString("format", "");
+        if (!format.isEmpty()) taskResult.put("format", format);
         taskResult.put("url", url);
         return taskResult;
     }

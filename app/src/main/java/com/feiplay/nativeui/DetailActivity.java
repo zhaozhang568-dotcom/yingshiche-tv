@@ -43,10 +43,8 @@ import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
-import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -207,6 +205,8 @@ public class DetailActivity extends TvActivity {
     private final java.util.Map<String, Long> failedLineAt = new HashMap<>();
     private final List<String[]> externalSubs = new ArrayList<>(); // {标签, url}
     private String currentPlayUrl = "";
+    private androidx.media3.common.PlaybackException lastPlayError;
+    private boolean watchdogNotified = false;
     private Map<String, String> currentPlayHeaders = null;
     // 智能片头片尾段落 {kind, startMs, endMs, auto}（照 A SegmentRepository/SegmentRules）
     private final List<Object[]> smartSegments = new ArrayList<>();
@@ -3013,7 +3013,49 @@ public class DetailActivity extends TvActivity {
         actions.add(() -> showDecode(false, () -> showDecodeMenu(backTo)));
         labels.add("Dolby Vision  " + (dvMode() == 2 ? "兼容输出" : "自动检测"));
         actions.add(() -> showDv(() -> showDecodeMenu(backTo)));
+        labels.add("播放内核  EXO ›");
+        actions.add(() -> showKernelMenu(() -> showDecodeMenu(backTo)));
         showPanel(dock[11], labels, -1, idx -> actions.get(idx).run(), backTo);
+    }
+
+    /**
+     * 播放内核手动选择：EXO 默认在本页播；MPV/IJK 手动进独立页，
+     * 只带已解析 url+headers+进度，失败停在该页报错，不自动跳回/
+     * 不自动切其他内核。自动跳已删，内核只能手动选。
+     */
+    private void showKernelMenu(Runnable backTo) {
+        List<String> labels = new ArrayList<>();
+        labels.add("EXO（当前）");
+        labels.add("MPV（手动）");
+        labels.add("IJK（手动）");
+        showPanel(dock[11], labels, 0, idx -> {
+            if (idx == 0) {
+                Toast.makeText(this, "当前内核：EXO", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (TextUtils.isEmpty(currentPlayUrl)) {
+                Toast.makeText(this, "还没有可播放地址，先起播一集再切内核",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            long pos = player == null ? 0
+                    : Math.max(0, player.getCurrentPosition());
+            if (player != null) player.pause();
+            Intent intent = new Intent(this, idx == 1
+                    ? YscMpvActivity.class : YscIjkActivity.class);
+            intent.putExtra("url", currentPlayUrl);
+            intent.putExtra("position", pos);
+            intent.putExtra("title", vodName == null ? "" : vodName);
+            try {
+                org.json.JSONObject obj = new org.json.JSONObject();
+                if (currentPlayHeaders != null)
+                    for (Map.Entry<String, String> e
+                            : currentPlayHeaders.entrySet())
+                        obj.put(e.getKey(), e.getValue());
+                intent.putExtra("headers", obj.toString());
+            } catch (Throwable ignored) {}
+            startActivity(intent);
+        }, backTo);
     }
 
     private void showDanmakuSettings(Runnable backTo) {
@@ -6071,10 +6113,11 @@ public class DetailActivity extends TvActivity {
                     boolean nearEnd = dur > 0 && pos >= dur - 2000;
                     notePreloadFailure(failedIdx);
                     cancelPreload();
-                    if (nearEnd && seamlessRecoveredIdx != failedIdx) {
-                        // 已到尾：新鲜重解析下一集起播，不用坏掉的预载地址
-                        seamlessRecoveredIdx = failedIdx;
-                        playEpisode(failedIdx);
+                    if (nearEnd) {
+                        // 自动跳已删：预载下一集出错停在本集报错，
+                        // 不自动重解析起播下一集，手动选集再播
+                        lastPlayError = e;
+                        handlePlayError();
                         return;
                     }
                     if (!nearEnd) {
@@ -6085,20 +6128,13 @@ public class DetailActivity extends TvActivity {
                         return;
                     }
                 }
-                // 刚无缝接力过来起播即出错（签名过期等）：同集重解析恢复一次
-                if (seamlessAdoptedIdx == episodeIndex && episodeIndex >= 0
-                        && seamlessRecoveredIdx != episodeIndex && player != null
-                        && player.getCurrentPosition() <= 3000) {
-                    seamlessRecoveredIdx = episodeIndex;
-                    seamlessAdoptedIdx = -1;
-                    playEpisode(episodeIndex, true);
-                    return;
-                }
+                // 自动跳已删：接力起播出错不自动重解析，停当前集报错
                 // 出错恢复阶梯（照上游）：先等播放器自己恢复一小会儿，
                 // 不行同源同线路重新解析一次，再不行按自动换源开关换源；
                 // 开关关才弹错提示手动。防无限重试：每阶只走一次，
                 // 稳定播放 10 秒后阶梯重置（checkPlayWatchdog）。
                 if (episodeIndex >= 0) {
+                    lastPlayError = e;
                     handlePlayError();
                     return;
                 }
@@ -6900,14 +6936,9 @@ public class DetailActivity extends TvActivity {
                     || player == null || token.cancelled()) return;
             if (result == null) {
                 playResolving = false;
-                // 解析失败：自动换源开着就去别的站源找同一集接着播，
-                // 没开/找不到才回滚提示手动（startAutoSwitch 内处理）
-                if (autoSwitchEnabled() && !autoSwitching) {
-                    startAutoSwitch("解析失败");
-                    return;
-                }
+                // 自动跳已删：解析失败停当前集报错，手动换线路/刷新
                 rollback.run();
-                statusTv.setText("解析失败，换线路或按刷新重试");
+                statusTv.setText("解析失败（源没返回结果），换线路或按刷新重试");
                 return;
             }
             // 共用解析入口（与短剧/预载同一套）：请求头合并、画质按记忆名
@@ -6928,10 +6959,6 @@ public class DetailActivity extends TvActivity {
                                 || player == null || token.cancelled()) return;
                         playResolving = false;
                         if (resolved == null || TextUtils.isEmpty(resolved.url)) {
-                            if (autoSwitchEnabled() && !autoSwitching) {
-                                startAutoSwitch(webPage ? "网页嗅探没找到" : "没拿到播放地址");
-                                return;
-                            }
                             rollback.run();
                             String msg = TextUtils.isEmpty(error)
                                     ? "没拿到播放地址，换线路试试" : error;
@@ -6971,11 +6998,8 @@ public class DetailActivity extends TvActivity {
                 cleanupRef[0].run();
                 cleanupRef[0] = null;
             }
-            if (autoSwitchEnabled() && !autoSwitching) startAutoSwitch("解析失败");
-            else {
-                rollback.run();
-                statusTv.setText("解析失败，换线路或按刷新重试");
-            }
+            rollback.run();
+            statusTv.setText("解析失败，换线路或按刷新重试");
         }
     }
 
@@ -6996,7 +7020,12 @@ public class DetailActivity extends TvActivity {
         playErrorText = "";
         cancelPendingSubtitle();
         currentPlayUrl = url;
-        currentPlayHeaders = headers;
+        currentPlayHeaders = PlayResolve.checkUa(headers);
+        headers = currentPlayHeaders;
+        watchdogNotified = false;
+        lastPlayError = null;
+        try { ApiConfig.get().setCurrentPlaySourceKey(sourceKey); }
+        catch (Throwable ignored) {}
         // 续播落点（照上游）：起始位置随起播请求一起给，不等准备好再 seek
         // 闪开头。优先级：本集续播位置 > 跳片头落点；位置 0 不覆盖进度
         // （saveHistory 旧口径不变）。已知时长时先钳到片尾余量内，
@@ -7046,49 +7075,26 @@ public class DetailActivity extends TvActivity {
 
     private androidx.media3.exoplayer.source.MediaSource mediaSource(
             String url, Map<String, String> headers) {
-        // 无外挂字幕走现版同款 OkHttp 数据源（连接15s/读30s/重试）：
-        // 系统 HTTP 默认 8s 超时是自动播放黑屏主因，慢 CDN 首片没到就判死。
+        // 统一一条 OkHttp 数据源链（30 秒超时、自家 UA 保底）：
+        // 有无外挂字幕都走 ExoMediaSourceHelper，字幕侧载进
+        // MediaItem，headers 绑 MediaItem extras，不再两条路。
+        Map<String, String> req = PlayResolve.checkUa(headers);
         if (externalSubs.isEmpty()) {
-            Map<String, String> req = new HashMap<>();
-            boolean ua = false;
-            if (headers != null) for (Map.Entry<String, String> e : headers.entrySet()) {
-                if (e.getKey() == null || e.getValue() == null) continue;
-                req.put(e.getKey(), e.getValue());
-                if (e.getKey().equalsIgnoreCase("User-Agent")) ua = true;
-            }
-            if (!ua) req.put("User-Agent",
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                            + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
-            return ExoMediaSourceHelper.getInstance(this).getMediaSource(url, req);
+            return ExoMediaSourceHelper.getInstance(this)
+                    .getMediaSource(url, req);
         }
-        DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(15000)
-                .setReadTimeoutMs(30000);
-        boolean hasUa = false;
-        if (headers != null) for (String k : headers.keySet())
-            if (k.equalsIgnoreCase("User-Agent")) hasUa = true;
-        if (!hasUa) http.setUserAgent(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                        + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
-        if (headers != null && !headers.isEmpty()) http.setDefaultRequestProperties(headers);
-        MediaItem.Builder item = new MediaItem.Builder().setUri(Uri.parse(url));
-        // 外挂字幕真挂载：源给的 srt/vtt/ass/ttml 以 SubtitleConfiguration 侧载，
-        // 字幕面板里与内挂轨一起选。
-        if (!externalSubs.isEmpty()) {
-            List<MediaItem.SubtitleConfiguration> subs = new ArrayList<>();
-            for (String[] sub : externalSubs) {
-                String mime = subtitleMime(sub[1]);
-                if (mime == null) continue;
-                subs.add(new MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub[1]))
-                        .setMimeType(mime)
-                        .setLabel("外挂 · " + sub[0])
-                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                        .build());
-            }
-            if (!subs.isEmpty()) item.setSubtitleConfigurations(subs);
+        List<MediaItem.SubtitleConfiguration> subs = new ArrayList<>();
+        for (String[] sub : externalSubs) {
+            String mime = subtitleMime(sub[1]);
+            if (mime == null) continue;
+            subs.add(new MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub[1]))
+                    .setMimeType(mime)
+                    .setLabel("外挂 · " + sub[0])
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build());
         }
-        return new DefaultMediaSourceFactory(http).createMediaSource(item.build());
+        return ExoMediaSourceHelper.getInstance(this)
+                .getMediaSource(url, req, subs);
     }
 
     private String subtitleMime(String url) {
@@ -7148,7 +7154,7 @@ public class DetailActivity extends TvActivity {
     private void maybePreloadNext(long pos, long dur) {
         if (player == null || episodeIndex < 0 || dur <= 0
                 || !player.isPlaying()) return;
-        if (!Prefs.bool("mobile_next_preload", true)) {
+        if (!Prefs.bool("mobile_next_preload", false)) {
             if (preloadIdx >= 0 || preloadQueued) cancelPreload();
             return;
         }
@@ -7483,8 +7489,9 @@ public class DetailActivity extends TvActivity {
     // （cancelPreload + playEpisode 正常起播，后续预载按新源重新入队）。
 
     private boolean autoSwitchEnabled() {
-        // 与上游同键：mobile_auto_fallback，Koh 定默认开
-        return Prefs.bool("mobile_auto_fallback", true);
+        // 自动跳已删：失败停当前 EXO/当前线路报错，手动换源/换线路，
+        // 不再读 mobile_auto_fallback 旧开关，设备残留设置也不生效
+        return false;
     }
 
     /** 等待档位与上游同键同值（mobile_fallback_wait 存档位名）：
@@ -7542,36 +7549,22 @@ public class DetailActivity extends TvActivity {
         } else {
             playingStableSince = 0;
         }
-        if (!autoSwitchEnabled()) return;
-        int[] waitSec = autoSwitchWaitSec();
-        if (waitSec[0] <= 0) return; // 仅报错时换：超时不触发
-        long watchdogDelta = lastWatchdogAt > 0
-                ? Math.max(0, now - lastWatchdogAt) : 0;
-        lastWatchdogAt = now;
-        if (!player.getPlayWhenReady()) {
-            // 用户暂停：等待计时跟着暂停，恢复后接着算，不一恢复就换源。
-            // 冻结量按两次看门狗的真实间隔（暂停降拍后一拍 5 秒，
-            // 按固定 1 秒冻会漏 4 秒进等待计时、一恢复就误换源）。
-            if (startupSince > 0) startupSince += watchdogDelta;
-            if (bufferingSince > 0) bufferingSince += watchdogDelta;
-            return;
-        }
-        // 解析等待给足：JSON 解析+网页嗅探本身就可能跑几十秒，
-        // 解析中途不许看门狗抢先换源（默认档 45 秒会误触发）；
-        // 解析阶段至少等 180 秒，解析完起播计时重置（startPlayback），
-        // 起播缓冲仍按等待档位。
-        long startupWaitMs = Math.max(waitSec[0] * 1000L,
-                playResolving ? 180_000L : 0L);
+        // 自动跳已删：看门狗只提示停滞，不自动换源/换线路/跳内核。
+        // 起播/缓冲久等只报一次，手动刷新或换线路。
+        if (watchdogNotified || playResolving) return;
         if (awaitingStart && startupSince > 0
-                && now - startupSince > startupWaitMs) {
-            startAutoSwitch("起播等太久");
-            return;
-        }
-        if (!awaitingStart
+                && now - startupSince > 45_000L) {
+            watchdogNotified = true;
+            showPlayError("起播等太久（45 秒没出画），已停在当前线路，"
+                    + "可按刷新或手动换线路/内核");
+        } else if (!awaitingStart && player.getPlayWhenReady()
                 && player.getPlaybackState() == Player.STATE_BUFFERING) {
             if (bufferingSince == 0) bufferingSince = now;
-            if (now - bufferingSince > waitSec[1] * 1000L)
-                startAutoSwitch("缓冲卡住");
+            else if (now - bufferingSince > 30_000L) {
+                watchdogNotified = true;
+                showPlayError("缓冲卡住（30 秒），已停在当前线路，"
+                        + "可按刷新或手动换线路/内核");
+            }
         } else if (player.getPlaybackState() == Player.STATE_READY) {
             bufferingSince = 0;
         }
@@ -7590,373 +7583,58 @@ public class DetailActivity extends TvActivity {
         }
     }
 
-    /** 出错恢复阶梯：等一小会儿自恢复 -> 同源同线路重解析一次 -> 换源。 */
+    /**
+     * 播放出错：自动跳已删，停当前 EXO/当前线路明确报错。
+     * 不自恢复重播、不自动重解析、不自动换源/换线路/切内核；
+     * 错误分类带 HTTP 码，方便定位是 403/404/连接/解码问题。
+     */
     private void handlePlayError() {
-        final int epIdx = episodeIndex;
-        long pos = player == null ? 0 : Math.max(0, player.getCurrentPosition());
-        if (pos <= 0 && resumeForEpisode == epIdx) pos = resumePos;
-        final long resumeAt = pos;
-        if (errorStage == 0) {
-            errorStage = 1;
-            String msg = "播放出错，正在恢复…";
-            playErrorText = msg;
-            if (statusTv != null) statusTv.setText(msg);
-            if (errorRecoverRunnable != null)
-                main.removeCallbacks(errorRecoverRunnable);
-            errorRecoverRunnable = () -> {
-                errorRecoverRunnable = null;
-                if (destroyed || autoSwitching || episodeIndex != epIdx
-                        || player == null || !player.getPlayWhenReady()) return;
-                // 等待期间播放器已自己恢复（错误清了/在播）就不折腾
-                if (player.getPlayerError() == null
-                        && (player.isPlaying()
-                        || player.getPlaybackState() == Player.STATE_READY))
-                    return;
-                resumePos = resumeAt;
-                resumeForEpisode = epIdx;
-                awaitingStart = true;
-                startupSince = System.currentTimeMillis();
-                try {
-                    player.seekTo(resumeAt);
-                    player.prepare();
-                    player.play();
-                } catch (Throwable e) {
-                    // 自恢复动作本身抛错：立刻走下一阶重解析，
-                    // 旧版吞掉后只能等看门狗 45 秒才换源。
-                    if (!destroyed && episodeIndex == epIdx) handlePlayError();
-                }
-            };
-            main.postDelayed(errorRecoverRunnable, 1500); // 照上游等 1.5 秒自恢复
-            return;
-        }
-        if (errorStage == 1) {
-            errorStage = 2;
-            String msg = "播放出错，正在重新解析…";
-            playErrorText = msg;
-            if (statusTv != null) statusTv.setText(msg);
-            resumePos = resumeAt;
-            resumeForEpisode = epIdx;
-            keepErrorStage = true;
-            playEpisode(epIdx, true);
-            return;
-        }
-        if (autoSwitchEnabled() && !autoSwitching) {
-            startAutoSwitch("播放出错");
-        } else {
-            showPlayError("播放出错，可按刷新或换线路");
-        }
+        showPlayError(classifyPlayError(lastPlayError)
+                + "，已停在当前线路，可按刷新或手动换线路/内核");
     }
 
+    private String classifyPlayError(
+            androidx.media3.common.PlaybackException e) {
+        if (e == null) return "播放出错";
+        Throwable cause = e;
+        while (cause != null) {
+            if (cause instanceof androidx.media3.datasource.HttpDataSource
+                    .InvalidResponseCodeException) {
+                int code = ((androidx.media3.datasource.HttpDataSource
+                        .InvalidResponseCodeException) cause).responseCode;
+                if (code == 403) return "播放出错（HTTP 403，地址被拒/请求头问题）";
+                if (code == 404) return "播放出错（HTTP 404，流地址已失效）";
+                return "播放出错（HTTP " + code + "）";
+            }
+            if (cause instanceof java.net.ConnectException)
+                return "播放出错（连接被拒，本地代理/服务器没响应）";
+            if (cause instanceof java.net.SocketTimeoutException)
+                return "播放出错（连接超时）";
+            if (cause instanceof java.net.UnknownHostException)
+                return "播放出错（域名解析失败）";
+            cause = cause.getCause();
+        }
+        String name = e.getErrorCodeName();
+        if (name != null && (name.contains("DECODER")
+                || name.contains("DECODING")))
+            return "播放出错（解码失败 " + name + "）";
+        if (name != null && name.contains("PARSING"))
+            return "播放出错（流格式解析失败 " + name + "）";
+        return "播放出错（" + name + "）";
+    }
+
+    /**
+     * 自动跳已删：旧自动换源入口只停当前线路报错，不搜源、不切线、
+     * 不切内核。保留方法名给回前台挂起回调，行为已是手动提示。
+     */
     private void startAutoSwitch(String reason) {
-        if (autoSwitching || destroyed || episodeIndex < 0)
-            return;
-        if (!resumed) {
-            // 退后台绝不自动换源起播（旧版搜索回调回来直接 playEpisode，
-            // 人不在电视前它自己播起来）；挂起，回前台再换。
-            pendingAutoSwitchReason = reason;
-            return;
-        }
         pendingAutoSwitchReason = null;
-        if (!autoSwitchEnabled()) {
-            showPlayError("播放不顺，可按刷新或换线路");
-            return;
-        }
-        // 照上游：当前站源不可换源（changeable=0）不自动换，提示手动
-        try {
-            com.github.tvbox.osc.bean.SourceBean cur =
-                    ApiConfig.get().getSource(sourceKey);
-            if (cur != null && !cur.isChangeable()) {
-                showPlayError("播放不顺，可按刷新或换线路");
-                return;
-            }
-        } catch (Throwable ignored) {}
-        String title = vodName == null ? "" : vodName.trim();
-        if (title.isEmpty() || episodeIndex >= episodes().size()) {
-            showPlayError("播放失败，未找到匹配的剧集，请手动选择");
-            return;
-        }
-        String epName = episodes().get(episodeIndex).name;
-        long pos = player == null ? 0 : Math.max(0, player.getCurrentPosition());
-        if (pos <= 0 && resumeForEpisode == episodeIndex) pos = resumePos;
-        int year = detail == null ? 0 : detail.year;
-        // 当前线路记失败：这一轮不再回头试它，防循环
-        String curFlag = lineIndex >= 0 && lineIndex < lines().size()
-                ? lines().get(lineIndex).flag : "";
-        markFailed(null, curFlag);
-        // 先切换同站源其他线路（照上游）：集号+季号严格对上且唯一才切
-        List<Movie.Video.UrlBean.UrlInfo> ls = lines();
-        for (int li = 0; li < ls.size(); li++) {
-            if (li == lineIndex) continue;
-            Movie.Video.UrlBean.UrlInfo line = ls.get(li);
-            if (line == null || line.beanList == null || line.beanList.isEmpty())
-                continue;
-            if (recentlyFailed(failedLineAt, sourceKey + "|" + line.flag))
-                continue;
-            int match = findEpisodeInLine(line, epName, title,
-                    episodes().size());
-            if (match < 0) continue;
-            cancelPreload();
-            if (playResolveToken != null) playResolveToken.cancel();
-            lineIndex = li;
-            lineAdapter.notifyDataSetChanged();
-            episodeAdapter.notifyDataSetChanged();
-            refreshEpRangeBar();
-            resumePos = pos;
-            resumeForEpisode = match;
-            keepErrorStage = true;
-            String msg = "播放失败，切换线路 " + line.flag;
-            playErrorText = "";
-            if (statusTv != null) statusTv.setText(msg);
-            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
-            playEpisode(match, true);
-            return;
-        }
-        // 同站源线路都试过：当前站源记失败，跨站源并行搜同名影片
-        markFailed(sourceKey, curFlag);
-        autoSwitching = true;
-        final int gen = ++autoSwitchGen;
-        cancelPreload();
-        if (playResolveToken != null) playResolveToken.cancel();
-        playGeneration++;
-        awaitingStart = false;
-        bufferingSince = 0;
-        String msg = "播放失败，正在向其他站源查询同名影片…";
-        playErrorText = msg;
-        if (statusTv != null) statusTv.setText(msg);
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
-        List<com.github.tvbox.osc.bean.SourceBean> candidates = new ArrayList<>();
-        try {
-            List<com.github.tvbox.osc.bean.SourceBean> all =
-                    ApiConfig.get().getSourceBeanList();
-            if (all != null) for (com.github.tvbox.osc.bean.SourceBean b : all) {
-                if (b == null || TextUtils.isEmpty(b.getKey())) continue;
-                if (b.getHide() == 1) continue;
-                if (!b.isSearchable() || !b.isChangeable()) continue;
-                if (recentlyFailed(failedSourceAt, b.getKey())) continue;
-                candidates.add(b);
-            }
-        } catch (Throwable ignored) {}
-        // 照上游：最多 10 个站源并行、整轮 20 秒、单个搜索/详情各等 6 秒，
-        // 第一个对上同集的胜出，其余作废。32 位并行降到 3 个、
-        // 整轮放宽到 40 秒：搜索线程封顶后新搜要排队等，
-        // 还按 10 并行+20 秒判死，排队的还没开跑就全超时了。
-        final long resumeAt = pos;
-        final int[] state = {0, 0}; // {已启动下标, 在飞数}
-        final boolean[] finished = {false};
-        Runnable finishNone = () -> {
-            if (finished[0] || gen != autoSwitchGen || destroyed) return;
-            finished[0] = true;
-            autoSwitchGen++; // 在飞候选全部作废，晚到的命中不许再落地
-            autoSwitching = false;
-            showPlayError("播放失败，未找到匹配的剧集，请手动选择");
-        };
-        main.postDelayed(finishNone, Ui.lite32() ? 40_000 : 20_000);
-        Runnable[] launch = new Runnable[1];
-        launch[0] = () -> {
-            while (!finished[0] && gen == autoSwitchGen && !destroyed
-                    && state[1] < (Ui.lite32() ? 3 : 10)
-                    && state[0] < candidates.size()) {
-                com.github.tvbox.osc.bean.SourceBean bean =
-                        candidates.get(state[0]++);
-                state[1]++;
-                tryAutoSwitchCandidate(gen, bean, title, epName, resumeAt, year,
-                        () -> {
-                            state[1]--;
-                            if (finished[0] || gen != autoSwitchGen) return;
-                            if (state[0] >= candidates.size() && state[1] <= 0)
-                                finishNone.run();
-                            else launch[0].run();
-                        },
-                        () -> finished[0] = true);
-            }
-            if (!finished[0] && candidates.isEmpty()) finishNone.run();
-        };
-        launch[0].run();
-    }
-
-    /** 单个站源：搜同名（同名+年份校验防串片）-> 拉详情 -> 严格对集。
-     *  观察者用完自摘：旧版每个候选往 observerCleanups 里塞两条，
-     *  只增不减、退页才解绑，换几次源就攒几十个观察者挂在
-     *  已废弃的 ViewModel 上。命中/落空/超时都立刻摘干净。 */
-    private void tryAutoSwitchCandidate(int gen,
-            com.github.tvbox.osc.bean.SourceBean bean, String title,
-            String epName, long pos, int year, Runnable onMiss,
-            Runnable onHit) {
-        String key = bean.getKey();
-        boolean[] done = {false};
-        Runnable[] cleanups = new Runnable[2];
-        Runnable[] missRef = new Runnable[1];
-        Runnable removeObservers = () -> {
-            for (int i = 0; i < cleanups.length; i++) {
-                if (cleanups[i] == null) continue;
-                observerCleanups.remove(cleanups[i]);
-                try { cleanups[i].run(); } catch (Throwable ignored) {}
-                cleanups[i] = null;
-            }
-        };
-        Runnable miss = () -> {
-            if (done[0]) return;
-            done[0] = true;
-            if (missRef[0] != null) main.removeCallbacks(missRef[0]);
-            removeObservers.run();
-            if (gen == autoSwitchGen && !destroyed) onMiss.run();
-        };
-        missRef[0] = miss;
-        // 32 位搜索排队等线程：单个候选放宽到 20 秒（64 位 12 秒照旧）
-        main.postDelayed(miss, Ui.lite32() ? 20_000 : 12_000);
-        SourceViewModel vm = new SourceViewModel();
-        vm.setResolvePushDetails(false);
-        Observer<com.github.tvbox.osc.bean.AbsXml> observer = data -> {
-            if (done[0] || gen != autoSwitchGen || destroyed) return;
-            Movie.Video hit = null;
-            if (data != null && data.movie != null && data.movie.videoList != null) {
-                for (Movie.Video v : data.movie.videoList) {
-                    if (v == null || TextUtils.isEmpty(v.id)) continue;
-                    if ("folder".equals(v.tag)) continue;
-                    if (!title.equals(v.name == null ? "" : v.name.trim()))
-                        continue;
-                    if (year > 0 && v.year > 0 && v.year != year) continue;
-                    hit = v;
-                    break;
-                }
-            }
-            if (hit == null) { miss.run(); return; }
-            final Movie.Video found = hit;
-            SourceViewModel detailVm = new SourceViewModel();
-            detailVm.setResolvePushDetails(false);
-            Observer<com.github.tvbox.osc.bean.AbsXml> detailObserver = detailData -> {
-                if (done[0] || gen != autoSwitchGen || destroyed) return;
-                Movie.Video newDetail = null;
-                if (detailData != null && detailData.movie != null
-                        && detailData.movie.videoList != null
-                        && !detailData.movie.videoList.isEmpty())
-                    newDetail = detailData.movie.videoList.get(0);
-                if (newDetail == null
-                        || !title.equals(newDetail.name == null
-                                ? "" : newDetail.name.trim())
-                        || (year > 0 && newDetail.year > 0
-                                && newDetail.year != year)
-                        || (!TextUtils.isEmpty(newDetail.sourceKey)
-                                && !key.equals(newDetail.sourceKey))) {
-                    miss.run();
-                    return;
-                }
-                int[] lineEp = findLineEpisode(key, newDetail, epName, title);
-                if (lineEp == null) { miss.run(); return; }
-                done[0] = true;
-                if (missRef[0] != null) main.removeCallbacks(missRef[0]);
-                removeObservers.run();
-                onHit.run();
-                // 代次推进：其余在飞候选晚到命中也不许二次落地盖掉这家
-                int adoptGen = ++autoSwitchGen;
-                adoptAutoSwitchSource(adoptGen, bean, found, newDetail,
-                        lineEp[0], lineEp[1], pos);
-            };
-            detailVm.detailResult.observeForever(detailObserver);
-            cleanups[1] = () -> detailVm.detailResult.removeObserver(detailObserver);
-            observerCleanups.add(cleanups[1]);
-            try {
-                detailVm.getDetail(key, found.id, true);
-            } catch (Throwable e) {
-                miss.run();
-            }
-        };
-        vm.detailFallbackSearchResult.observeForever(observer);
-        cleanups[0] = () -> vm.detailFallbackSearchResult.removeObserver(observer);
-        observerCleanups.add(cleanups[0]);
-        try {
-            vm.getDetailFallbackSearch(key, title, "autoFallback");
-        } catch (Throwable e) {
-            miss.run();
-        }
-    }
-
-    /** 严格对集（照上游 FallbackEpisode）：集号+季号都对上且唯一才算，
-     *  缺集/重复集号/季度不明确返回 -1 让用户手动选，不用下标硬凑。
-     *  集号解析不出时只认集名原文相同且单集对单集。 */
-    private int findEpisodeInLine(Movie.Video.UrlBean.UrlInfo line,
-                                  String epName, String title, int curCount) {
-        String label = epName == null ? "" : epName.trim();
-        int number = parseEpisodeNum(label);
-        int titleSeason = parseSeasonNum(title);
-        int season = parseSeasonNum(label);
-        if (season < 0) season = titleSeason;
-        int found = -1;
-        for (int i = 0; i < line.beanList.size(); i++) {
-            String cand = line.beanList.get(i).name == null
-                    ? "" : line.beanList.get(i).name.trim();
-            int otherSeason = parseSeasonNum(cand);
-            if (otherSeason < 0) otherSeason = titleSeason;
-            if ((season < 0 ? 1 : season) != (otherSeason < 0 ? 1 : otherSeason))
-                continue;
-            boolean match = number > 0
-                    ? parseEpisodeNum(cand) == number
-                    : cand.equals(label)
-                            && (curCount == 1) == (line.beanList.size() == 1);
-            if (!match) continue;
-            if (found >= 0) return -1; // 重复集号不明确，不硬选
-            found = i;
-        }
-        return found;
-    }
-
-    /** 在新站源详情里找同一集：逐线路严格对集，失败过的线路跳过。 */
-    private int[] findLineEpisode(String srcKey, Movie.Video newDetail,
-                                  String epName, String title) {
-        if (newDetail.urlBean == null || newDetail.urlBean.infoList == null)
-            return null;
-        List<Movie.Video.UrlBean.UrlInfo> ls = newDetail.urlBean.infoList;
-        ls.removeIf(l -> l != null
-                && Movie.Video.UrlBean.UrlInfo.isToolFlag(l.flag));
-        int curCount = episodes().size();
-        for (int li = 0; li < ls.size(); li++) {
-            Movie.Video.UrlBean.UrlInfo line = ls.get(li);
-            if (line == null || line.beanList == null || line.beanList.isEmpty())
-                continue;
-            if (recentlyFailed(failedLineAt, srcKey + "|" + line.flag)) continue;
-            int match = findEpisodeInLine(line, epName, title, curCount);
-            if (match >= 0) return new int[]{li, match};
-        }
-        return null;
-    }
-
-    /** 换源落地：整套状态换成新站源（线路/选集/源名），带位置+画质续播。 */
-    private void adoptAutoSwitchSource(int gen,
-            com.github.tvbox.osc.bean.SourceBean bean, Movie.Video found,
-            Movie.Video newDetail, int newLine, int newEp, long pos) {
-        if (gen != autoSwitchGen || destroyed) return;
         autoSwitching = false;
-        if (!resumed) {
-            // 搜索在后台跑完也不许起播：挂起，回前台重新换源
-            pendingAutoSwitchReason = "播放失败";
-            return;
-        }
-        sourceKey = bean.getKey();
-        vodId = found.id;
-        detail = newDetail;
-        if (!TextUtils.isEmpty(cleanDisplayName(detail.name)))
-            detail.name = vodName; // 同一部，标题保持用户看的那份不跳字
-        strippedLines = null;
-        strippedLinesSize = -1;
-        lineIndex = newLine;
-        episodeIndex = -1;
-        if (sourceCapsuleTv != null)
-            sourceCapsuleTv.setText(cleanDisplayName(sourceName()));
-        lineAdapter.notifyDataSetChanged();
-        episodeAdapter.notifyDataSetChanged();
-        refreshEpRangeBar();
-        resumePos = pos;
-        resumeForEpisode = newEp;
-        keepErrorStage = true; // 新源再出错继续换下一个，不从头走阶梯
-        String msg = "已自动换到「" + bean.getName() + "」接着播";
-        playErrorText = "";
-        if (statusTv != null) statusTv.setText(msg);
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
-        playEpisode(newEp, true);
+        if (destroyed || episodeIndex < 0) return;
+        showPlayError((reason == null || reason.isEmpty() ? "播放不顺" : reason)
+                + "，已停在当前线路，可按刷新或手动换线路/换源/内核");
     }
 
-    // ------------------------------------------------------------ 全屏/控件显隐/按键
-    /** 画面比例真消费（play_scale，照 A MeasureHelper）：0默认保比例 1=16:9 2=4:3 3填充 4原始 5裁剪。 */
     private void applySurfaceAspect() {
         if (videoW <= 0 || videoH <= 0 || playerFrame == null) return;
         playerFrame.post(() -> {

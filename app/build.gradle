@@ -61,11 +61,11 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging true
-            // FeiPlay 原播放器：只留 EXO 内核，IJK 原生库不随包。
-            // MPV 后续单独慢慢重接，测稳前不带 libmpv。
+            // 三内核手动：EXO 默认；IJK 库随包（包装库已改名 libijkplayer.so）；
+            // MPV 的 FFmpeg 改名隔离在 assets/mpv-libs，jniLibs 只留 MPV 包装库
+            // libplayer.so，绝不与 EXO 的 libav*/libsw* 同名抢库、无 pickFirst。
             excludes += ['lib/*/libp2p.so', 'lib/*/libxl_thunder_sdk.so',
-                         'lib/*/libxl_stat.so', 'lib/*/libijkffmpeg.so',
-                         'lib/*/libijksdl.so', 'lib/*/libplayer.so']
+                         'lib/*/libxl_stat.so']
         }
         exclude 'META-INF/DEPENDENCIES'
         exclude 'META-INF/*.kotlin_module'
