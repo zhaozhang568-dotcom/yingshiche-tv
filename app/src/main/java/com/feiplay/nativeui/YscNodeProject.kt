@@ -16,9 +16,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Node 项目（照手机端项目管理器口径）：导入只登记关联原目录，不复制
@@ -40,10 +43,52 @@ object YscNodeProject {
         val arguments: List<String>,
         @JvmField val hasPackageJson: Boolean,
         @JvmField val hasLockfile: Boolean,
+        @JvmField val hasDependencies: Boolean = false,
     )
+
+    /** 运行选项（照手机端五项）：服务模式、异常后自动重启、开软件自启
+     *  是常驻服务常用项，默认开启；自动安装依赖、npm 兼容模式默认关闭。 */
+    class Options(
+        @JvmField val serviceMode: Boolean,
+        @JvmField val autoRestart: Boolean,
+        @JvmField val autoInstall: Boolean,
+        @JvmField val autoStart: Boolean,
+        @JvmField val ignoreScripts: Boolean,
+    )
+
+    private val optionSuffixes = arrayOf(
+        "service", "restart", "autoinstall", "autostart", "ignorescripts")
+    private val optionDefaults = booleanArrayOf(true, true, false, true, false)
+
+    private fun optionKey(slot: Int, index: Int): String =
+        "ysc_node_project${slot + 1}_opt_${optionSuffixes[index]}"
+
+    @JvmStatic
+    fun options(slot: Int): Options {
+        fun read(index: Int): Boolean {
+            if (slot !in 0 until SLOT_COUNT) return optionDefaults[index]
+            val v = runCatching { Hawk.get<Any?>(optionKey(slot, index), null) }
+                .getOrNull()
+            return when (v) {
+                is Boolean -> v
+                is Number -> v.toInt() != 0
+                else -> optionDefaults[index]
+            }
+        }
+        return Options(read(0), read(1), read(2), read(3), read(4))
+    }
+
+    /** 开关即存，下次启动生效（开软件自启下次打开软件生效）。 */
+    @JvmStatic
+    fun setOption(slot: Int, index: Int, value: Boolean) {
+        if (slot !in 0 until SLOT_COUNT || index !in optionSuffixes.indices) return
+        Hawk.put(optionKey(slot, index), value)
+    }
 
     private class Slot {
         @Volatile var job: Job? = null
+        @Volatile var manualStop: Boolean = false
+        @Volatile var generation: Int = 0
         @Volatile var runningPort: Int = 0
         @Volatile var requestedPort: Int = 0
         @Volatile var lastError: String = ""
@@ -124,6 +169,16 @@ object YscNodeProject {
     }
 
     // ------------------------------------------------------------ 识别
+
+    private fun hasDependencies(dir: File): Boolean {
+        val pkg = File(dir, "package.json")
+        if (!pkg.isFile || pkg.length() > 2L * 1024 * 1024) return false
+        val json = runCatching {
+            JSONObject(pkg.readText(Charsets.UTF_8).removePrefix("\uFEFF"))
+        }.getOrNull() ?: return false
+        return (json.optJSONObject("dependencies")?.length() ?: 0) > 0 ||
+            (json.optJSONObject("devDependencies")?.length() ?: 0) > 0
+    }
 
     private val fallbackEntries = listOf(
         "index.js", "index.mjs", "index.cjs",
@@ -238,6 +293,7 @@ object YscNodeProject {
                 arguments = listOf(target.absolutePath),
                 hasPackageJson = File(dir, "package.json").isFile,
                 hasLockfile = File(dir, "package-lock.json").isFile,
+                hasDependencies = hasDependencies(dir),
             )
         }
         require(target.isDirectory) { "填的路径不是目录：$path" }
@@ -295,7 +351,7 @@ object YscNodeProject {
                         name, root.absolutePath,
                         "npm start → node ${parsed[1]}", warning,
                         "node", listOf(entry.absolutePath) + parsed.drop(2),
-                        pkgFile.isFile, hasLock,
+                        pkgFile.isFile, hasLock, hasDeps,
                     )
                 }
                 // start 指向的入口不存在时不硬失败，落到下面识别并提示。
@@ -303,7 +359,7 @@ object YscNodeProject {
             }
             return ProjectInfo(
                 name, root.absolutePath, "npm run start", warnings.joinToString("；"),
-                "npm", listOf("run", "start"), pkgFile.isFile, hasLock,
+                "npm", listOf("run", "start"), pkgFile.isFile, hasLock, hasDeps,
             )
         }
         // 2) package.json main（带扩展名/目录 index 解析）。
@@ -322,7 +378,7 @@ object YscNodeProject {
         val rel = entry.relativeTo(root).invariantSeparatorsPath
         return ProjectInfo(
             name, root.absolutePath, "node $rel", warnings.joinToString("；"),
-            "node", listOf(entry.absolutePath), pkgFile.isFile, hasLock,
+            "node", listOf(entry.absolutePath), pkgFile.isFile, hasLock, hasDeps,
         )
     }
 
@@ -492,8 +548,12 @@ object YscNodeProject {
                 val state = slots[slot]
                 // 先识别再停旧任务：路径填错时不误杀正在跑的项目。
                 val info = inspect(path)
+                val opts = options(slot)
                 runCatching { NodeProjectRuntime.get().stop(taskId(slot)) }
+                runCatching { NodeProjectRuntime.get().stop(taskId(slot) + "-install") }
                 state.job?.cancel()
+                state.manualStop = false
+                val generation = ++state.generation
                 state.lastError = ""
                 state.runningPort = 0
                 state.requestedPort = port
@@ -505,62 +565,115 @@ object YscNodeProject {
                     "$label 启动中：${info.name}（${info.description}），端口 $port…" +
                         if (info.warning.isNotBlank()) " ${info.warning}。" else "")
                 state.job = scope.launch {
-                    try {
-                        val result = NodeProjectRuntime.get().execute(
-                            app,
-                            RuntimeRequest(
-                                taskId = taskId(slot),
-                                projectId = taskId(slot),
-                                workingDirectory = info.directory,
-                                executable = info.executable,
-                                arguments = info.arguments,
-                                environment = mapOf("PORT" to port.toString()),
-                                serviceMode = true,
-                                expectedPort = port,
-                                startupTimeoutMs = 60_000,
-                                operation = "run",
-                                projectDirectory = info.directory,
-                            )
-                        ) { event ->
-                            when (event.kind) {
-                                RuntimeEventKind.READY -> {
-                                    state.runningPort = event.port ?: port
-                                    appendLog(slot, "已监听端口 ${state.runningPort}")
-                                    val shell = Hawk.get("danmaku_shell_base", "") ?: ""
-                                    if (slot == 0 && shell.isBlank()) {
-                                        Hawk.put("danmaku_shell_base",
-                                            "http://127.0.0.1:${state.runningPort}")
-                                        onStatus("$label 已启动，端口 ${state.runningPort}，壳子弹幕地址已填本机地址。")
-                                    } else {
-                                        onStatus("$label 已启动，端口 ${state.runningPort}，本机地址 http://127.0.0.1:${state.runningPort}。")
-                                    }
-                                }
-                                RuntimeEventKind.STDOUT,
-                                RuntimeEventKind.STDERR,
-                                RuntimeEventKind.STATUS ->
-                                    appendLog(slot, event.message)
-                                RuntimeEventKind.ERROR -> {
-                                    appendLog(slot, "出错：${event.message}")
-                                    onStatus("$label 出错：" + event.message.take(160) +
-                                        "（详情看项目日志）")
-                                }
-                                else -> {}
+                    // 启动前自动安装依赖（照手机端）：缺 node_modules 才装，
+                    // 装失败不硬启动。
+                    if (opts.autoInstall && info.hasDependencies &&
+                        !File(info.directory, "node_modules").isDirectory
+                    ) {
+                        appendLog(slot, "启动前自动安装依赖…")
+                        onStatus("$label 缺少依赖，正在自动安装，装完自动启动…")
+                        val installed = runInstall(
+                            app, slot, info, opts.ignoreScripts, onStatus, label)
+                        if (!installed) {
+                            if (!state.manualStop && generation == state.generation) {
+                                onStatus("$label 自动安装依赖失败，未启动（详情看项目日志）")
                             }
+                            return@launch
+                        }
+                        if (state.manualStop || generation != state.generation) {
+                            return@launch
+                        }
+                    }
+                    var attempts = 0
+                    while (true) {
+                        var failure: String? = null
+                        var stopped = false
+                        try {
+                            val result = NodeProjectRuntime.get().execute(
+                                app,
+                                RuntimeRequest(
+                                    taskId = taskId(slot),
+                                    projectId = taskId(slot),
+                                    workingDirectory = info.directory,
+                                    executable = info.executable,
+                                    arguments = info.arguments,
+                                    environment = mapOf("PORT" to port.toString()),
+                                    // 服务模式关：不等监听，可跑一次性命令。
+                                    serviceMode = opts.serviceMode,
+                                    expectedPort = if (opts.serviceMode) port else null,
+                                    startupTimeoutMs = 60_000,
+                                    operation = "run",
+                                    projectDirectory = info.directory,
+                                )
+                            ) { event ->
+                                when (event.kind) {
+                                    RuntimeEventKind.READY -> {
+                                        state.runningPort = event.port ?: port
+                                        appendLog(slot, "已监听端口 ${state.runningPort}")
+                                        val shell = Hawk.get("danmaku_shell_base", "") ?: ""
+                                        if (slot == 0 && shell.isBlank()) {
+                                            Hawk.put("danmaku_shell_base",
+                                                "http://127.0.0.1:${state.runningPort}")
+                                            onStatus("$label 已启动，端口 ${state.runningPort}，壳子弹幕地址已填本机地址。")
+                                        } else {
+                                            onStatus("$label 已启动，端口 ${state.runningPort}，本机地址 http://127.0.0.1:${state.runningPort}。")
+                                        }
+                                    }
+                                    RuntimeEventKind.STDOUT,
+                                    RuntimeEventKind.STDERR,
+                                    RuntimeEventKind.STATUS ->
+                                        appendLog(slot, event.message)
+                                    RuntimeEventKind.ERROR -> {
+                                        appendLog(slot, "出错：${event.message}")
+                                        onStatus("$label 出错：" + event.message.take(160) +
+                                            "（详情看项目日志）")
+                                    }
+                                    else -> {}
+                                }
+                            }
+                            stopped = result.stopped
+                            // 异常判定照手机端：超时/有错误/退出码非 0。
+                            if (!result.stopped &&
+                                (result.timedOut || result.error != null ||
+                                    result.exitCode != 0)
+                            ) {
+                                failure = result.error
+                                    ?: "进程已退出（退出码 ${result.exitCode}）"
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            failure = t.message ?: t.javaClass.simpleName
                         }
                         state.runningPort = 0
-                        if (!result.stopped) {
-                            state.lastError = result.error
-                                ?: "进程已退出（退出码 ${result.exitCode}）"
-                            appendLog(slot, "已退出：${state.lastError}")
-                            onStatus("$label 已退出：" + state.lastError.take(160) +
+                        if (stopped || state.manualStop ||
+                            generation != state.generation
+                        ) break
+                        if (failure == null) {
+                            state.lastError = ""
+                            appendLog(slot, "已退出（退出码 0）")
+                            onStatus("$label 已退出。")
+                            break
+                        }
+                        state.lastError = failure
+                        // 异常后自动重启（照手机端）：最多 3 次，1/2/4 秒退避；
+                        // 手动停止不重启（manualStop/generation 判定）。
+                        if (!opts.autoRestart || attempts >= 3) {
+                            appendLog(slot, "已退出：$failure")
+                            onStatus("$label 已退出：" + failure.take(160) +
                                 "（详情看项目日志）")
+                            break
                         }
-                    } catch (t: Throwable) {
-                        state.runningPort = 0
-                        state.lastError = t.message ?: t.javaClass.simpleName
-                        appendLog(slot, "启动失败：${state.lastError}")
-                        onStatus("$label 启动失败：" + state.lastError.take(160) +
-                            "（详情看项目日志）")
+                        attempts++
+                        val delayMs = 1_000L shl (attempts - 1)
+                        appendLog(slot, "异常退出：$failure")
+                        appendLog(slot,
+                            "${delayMs / 1000} 秒后自动重启（$attempts/3）")
+                        onStatus("$label 异常退出，${delayMs / 1000} 秒后自动重启" +
+                            "（$attempts/3）…")
+                        delay(delayMs)
+                        if (state.manualStop || generation != state.generation) break
+                        appendLog(slot, "自动重启第 $attempts 次：${info.description}")
                     }
                 }
             } catch (t: Throwable) {
@@ -571,7 +684,122 @@ object YscNodeProject {
         }
     }
 
-    /** 安装依赖（照手机端：有锁文件 npm ci，否则 npm install；不自动装）。 */
+    private val autoStartOnce = AtomicBoolean(false)
+
+    /**
+     * 开软件自启（照手机端）：打开应用后自动拉起勾了自启且已导入的
+     * 项目；每进程只扫一次，延后几秒不跟首帧/首次部署抢资源。
+     * 目录不存在的槽位跳过并记日志，不报失败状态。
+     */
+    @JvmStatic
+    fun autoStartProjects(context: Context) {
+        if (!autoStartOnce.compareAndSet(false, true)) return
+        val app = context.applicationContext
+        scope.launch {
+            delay(3_000)
+            for (slot in 0 until SLOT_COUNT) {
+                if (!options(slot).autoStart || isRunning(slot)) continue
+                val path = runCatching {
+                    Hawk.get<String>("ysc_node_project${slot + 1}_path", "")
+                }.getOrNull().orEmpty().ifBlank {
+                    if (slot == 0) runCatching {
+                        Hawk.get<String>("ysc_node_project_path", "")
+                    }.getOrNull().orEmpty() else ""
+                }
+                if (path.isBlank()) continue
+                if (!File(normalizePath(path)).exists()) {
+                    appendLog(slot, "开软件自启跳过：目录不存在 $path")
+                    continue
+                }
+                val portText = runCatching {
+                    Hawk.get<String>("ysc_node_project${slot + 1}_port", "")
+                }.getOrNull().orEmpty()
+                val port = portText.toIntOrNull()
+                    ?.takeIf { it in 1..65535 } ?: defaultPort(slot)
+                appendLog(slot, "开软件自启：自动启动，端口 $port")
+                start(app, slot, path, port) { msg -> appendLog(slot, msg) }
+            }
+        }
+    }
+
+    /** 真正跑 npm 安装；手动安装与启动前自动安装共用。返回是否成功。 */
+    private suspend fun runInstall(
+        app: Context,
+        slot: Int,
+        info: ProjectInfo,
+        ignoreScripts: Boolean,
+        onStatus: (String) -> Unit,
+        label: String,
+    ): Boolean {
+        val command = if (info.hasLockfile) "ci" else "install"
+        val state = slots[slot]
+        appendLog(slot, "npm $command（${info.name}）" +
+            if (ignoreScripts) " --ignore-scripts" else "")
+        if (ignoreScripts) {
+            appendLog(slot, "npm 兼容模式跳过全部生命周期脚本" +
+                "（包括 postinstall）；部分原生依赖可能不可用")
+        }
+        onStatus("$label 正在安装依赖（npm $command），输出看项目日志…")
+        return try {
+            val result = NodeProjectRuntime.get().execute(
+                app,
+                RuntimeRequest(
+                    taskId = taskId(slot) + "-install",
+                    projectId = taskId(slot),
+                    workingDirectory = info.directory,
+                    executable = "npm",
+                    arguments = listOf(
+                        command, "--no-audit", "--no-fund",
+                        "--foreground-scripts") +
+                        if (ignoreScripts) listOf("--ignore-scripts")
+                        else emptyList(),
+                    serviceMode = false,
+                    operation = "install",
+                    executionTimeoutMs = 20 * 60_000L,
+                    projectDirectory = info.directory,
+                )
+            ) { event ->
+                when (event.kind) {
+                    RuntimeEventKind.STDOUT,
+                    RuntimeEventKind.STDERR,
+                    RuntimeEventKind.STATUS ->
+                        appendLog(slot, event.message)
+                    RuntimeEventKind.ERROR ->
+                        appendLog(slot, "出错：${event.message}")
+                    else -> {}
+                }
+            }
+            when {
+                result.stopped -> {
+                    onStatus("$label 安装依赖已停止。")
+                    false
+                }
+                result.exitCode == 0 && result.error == null -> {
+                    appendLog(slot, "依赖安装完成")
+                    onStatus("$label 依赖安装完成，可以启动项目了。")
+                    true
+                }
+                else -> {
+                    state.lastError = result.error
+                        ?: "npm $command 退出码 ${result.exitCode}"
+                    appendLog(slot, "安装失败：${state.lastError}")
+                    onStatus("$label 安装依赖失败：" +
+                        state.lastError.take(160) + "（详情看项目日志）")
+                    false
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            state.lastError = t.message ?: t.javaClass.simpleName
+            appendLog(slot, "安装失败：${state.lastError}")
+            onStatus("$label 安装依赖失败：" +
+                state.lastError.take(160) + "（详情看项目日志）")
+            false
+        }
+    }
+
+    /** 安装依赖（照手机端：有锁文件 npm ci，否则 npm install）。 */
     @JvmStatic
     fun installDependencies(
         context: Context,
@@ -595,57 +823,12 @@ object YscNodeProject {
                 require(info.hasPackageJson) {
                     "项目中没有 package.json，无法执行 npm 安装。"
                 }
-                val command = if (info.hasLockfile) "ci" else "install"
                 val state = slots[slot]
                 state.lastError = ""
-                appendLog(slot, "npm $command（${info.name}）")
-                onStatus("$label 正在安装依赖（npm $command），输出看项目日志…")
+                state.manualStop = false
                 state.job = scope.launch {
-                    try {
-                        val result = NodeProjectRuntime.get().execute(
-                            app,
-                            RuntimeRequest(
-                                taskId = taskId(slot) + "-install",
-                                projectId = taskId(slot),
-                                workingDirectory = info.directory,
-                                executable = "npm",
-                                arguments = listOf(
-                                    command, "--no-audit", "--no-fund",
-                                    "--foreground-scripts"),
-                                serviceMode = false,
-                                operation = "install",
-                                executionTimeoutMs = 20 * 60_000L,
-                                projectDirectory = info.directory,
-                            )
-                        ) { event ->
-                            when (event.kind) {
-                                RuntimeEventKind.STDOUT,
-                                RuntimeEventKind.STDERR,
-                                RuntimeEventKind.STATUS ->
-                                    appendLog(slot, event.message)
-                                RuntimeEventKind.ERROR ->
-                                    appendLog(slot, "出错：${event.message}")
-                                else -> {}
-                            }
-                        }
-                        if (result.stopped) {
-                            onStatus("$label 安装依赖已停止。")
-                        } else if (result.exitCode == 0 && result.error == null) {
-                            appendLog(slot, "依赖安装完成")
-                            onStatus("$label 依赖安装完成，可以启动项目了。")
-                        } else {
-                            state.lastError = result.error
-                                ?: "npm $command 退出码 ${result.exitCode}"
-                            appendLog(slot, "安装失败：${state.lastError}")
-                            onStatus("$label 安装依赖失败：" +
-                                state.lastError.take(160) + "（详情看项目日志）")
-                        }
-                    } catch (t: Throwable) {
-                        state.lastError = t.message ?: t.javaClass.simpleName
-                        appendLog(slot, "安装失败：${state.lastError}")
-                        onStatus("$label 安装依赖失败：" +
-                            state.lastError.take(160) + "（详情看项目日志）")
-                    }
+                    runInstall(app, slot, info,
+                        options(slot).ignoreScripts, onStatus, label)
                 }
             } catch (t: Throwable) {
                 slots[slot].lastError = t.message ?: t.javaClass.simpleName
@@ -664,20 +847,25 @@ object YscNodeProject {
             return
         }
         val label = "Node 项目 ${slot + 1}"
+        // 先置手动停止并推进代次：异常自动重启的退避等待立刻失效，
+        // 手动停止不会被自动重启拉起（照手机端）。
+        val state = slots[slot]
+        state.manualStop = true
+        state.generation++
         scope.launch {
             val stopped = runCatching { NodeProjectRuntime.get().stop(taskId(slot)) }
                 .getOrDefault(false)
             val stoppedInstall = runCatching {
                 NodeProjectRuntime.get().stop(taskId(slot) + "-install")
             }.getOrDefault(false)
-            val state = slots[slot]
+            val wasActive = state.job?.isActive == true
             state.job?.cancel()
             state.job = null
             state.runningPort = 0
             state.requestedPort = 0
             appendLog(slot, "已停止")
             onStatus(
-                if (stopped || stoppedInstall) "$label 已停止。"
+                if (stopped || stoppedInstall || wasActive) "$label 已停止。"
                 else "$label 未在运行。")
         }
     }
