@@ -16,11 +16,6 @@ import java.io.OutputStream;
  * libav or libsw series. Wrapper libplayer.so stays in jniLibs and is
  * loaded by MPVLib itself; its dependencies are preloaded here.
  * ABIs: arm64-v8a and armeabi-v7a.
- */libmw*）+ libmpv + 改名 C++ 运行时 释放到
- * app_mpv-libs/<abi>/，按固定顺序绝对路径 System.load。
- * 与 EXO 的 libav、libsw 系列零同名，不抢库。包装库 libplayer.so
- * 在 jniLibs，由 MPVLib 自己 loadLibrary（其 libmpv/libmvcodec
- * 依赖已由本加载器预加载）。双架构：arm64-v8a / armeabi-v7a。
  */
 final class MpvLibLoader {
     private static volatile boolean loaded;
