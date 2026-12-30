@@ -8891,6 +8891,7 @@ public class SettingsActivity extends TvActivity {
                 "修复：MPV 解码方式只记住验证能播的，高清大画面优先硬解直出",
                 "版本提升：电视版 v1.7.7",
                 "修复：MPV、IJK 内核播放中按确认键呼出控件，可暂停、快进退和切换播放器，不用返回再进入",
+                "修复：MPV、IJK 全屏点按画面呼出和收起控件，进全屏先显示控件，不用返回缩小再全屏",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
