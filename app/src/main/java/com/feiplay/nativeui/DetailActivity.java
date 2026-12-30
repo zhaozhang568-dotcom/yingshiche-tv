@@ -212,6 +212,11 @@ public class DetailActivity extends TvActivity {
     private final List<String[]> externalSubs = new ArrayList<>(); // {标签, url}
     private String currentPlayUrl = "";
     private Map<String, String> currentPlayHeaders = null;
+    // 本集当前地址来自哪个解析器 + 已播失败过的解析器/地址记账：
+    // 重解析排除它们换下一家，不反复拿同一死地址起播
+    private String currentParseFrom = "";
+    private final java.util.Set<String> failedParsers = new java.util.HashSet<>();
+    private final java.util.Set<String> failedPlayUrls = new java.util.HashSet<>();
     // 智能片头片尾段落 {kind, startMs, endMs, auto}（照 A SegmentRepository/SegmentRules）
     private final List<Object[]> smartSegments = new ArrayList<>();
     private String segmentLoadedKey = "";
@@ -6253,6 +6258,7 @@ public class DetailActivity extends TvActivity {
                     externalSubs.addAll(preloadSubs);
                     episodeDanmakuUrl = preloadDanmakuUrl;
                     String adoptedFrom = preloadFrom;
+                    currentParseFrom = adoptedFrom == null ? "" : adoptedFrom;
                     lastPreloadHitSummary = precacheBytes > 0
                             ? String.format(java.util.Locale.US, "无缝衔播 · 预缓 %.1f MB", precacheBytes / (1024.0 * 1024.0))
                             : "无缝衔播";
@@ -6838,6 +6844,8 @@ public class DetailActivity extends TvActivity {
             // 自动换线路/换源的内部起播带 keepErrorStage，不清账防循环。
             failedSourceAt.clear();
             failedLineAt.clear();
+            failedParsers.clear();
+            failedPlayUrls.clear();
         }
         keepErrorStage = false;
         // 换集先取消上一集在飞的解析（独立令牌，只摘自己这一轮）
@@ -6947,6 +6955,7 @@ public class DetailActivity extends TvActivity {
         if (preUrl != null) {
             ++playGeneration;
             // 起始位置（续播/跳片头）随起播请求带上，不再起播后 seek 闪开头
+            currentParseFrom = preFrom == null ? "" : preFrom;
             startPlayback(preUrl, preHeaders, ep, preKey);
             showParseFrom(preFrom);
             return;
@@ -6981,6 +6990,8 @@ public class DetailActivity extends TvActivity {
             // 选档、网页 JSON 解析->嗅探->直连兜底，独立令牌可取消。
             PlayResolve.resolve(this, main, token, sourceKey, result, flag,
                     preferredQualityName, true,
+                    new java.util.HashSet<>(failedParsers),
+                    new java.util.HashSet<>(failedPlayUrls),
                     stage -> {
                         if (generation != playGeneration) return;
                         if ("json".equals(stage))
@@ -7020,6 +7031,8 @@ public class DetailActivity extends TvActivity {
                         externalSubs.clear();
                         externalSubs.addAll(resolved.subs);
                         episodeDanmakuUrl = resolved.danmakuUrl;
+                        currentParseFrom = resolved.from == null
+                                ? "" : resolved.from;
                         startPlayback(resolved.url, resolved.headers, ep);
                         showParseFrom(resolved.from);
                     });
@@ -7663,7 +7676,10 @@ public class DetailActivity extends TvActivity {
         if (player.isPlaying()) {
             bufferingSince = 0;
             if (playingStableSince == 0) playingStableSince = now;
-            else if (now - playingStableSince > 10_000) { errorStage = 0; mpvFallbackKey = ""; }
+            else if (now - playingStableSince > 10_000) {
+                errorStage = 0; mpvFallbackKey = "";
+                failedParsers.clear(); failedPlayUrls.clear();
+            }
         } else {
             playingStableSince = 0;
         }
@@ -7754,8 +7770,14 @@ public class DetailActivity extends TvActivity {
             main.postDelayed(errorRecoverRunnable, 1500); // 照上游等 1.5 秒自恢复
             return;
         }
-        if (errorStage == 1) {
-            errorStage = 2;
+        if (errorStage >= 1 && errorStage <= 3) {
+            // 重解析前记账：刚失败的解析器与地址下一轮排除，换下一家
+            // 解析器/嗅探候选，不许同一竞速赢家拿同一死地址反复起播
+            if (!TextUtils.isEmpty(currentParseFrom))
+                failedParsers.add(currentParseFrom.trim());
+            if (!TextUtils.isEmpty(currentPlayUrl))
+                failedPlayUrls.add(currentPlayUrl);
+            errorStage++;
             String msg = "播放出错，正在重新解析…";
             playErrorText = msg;
             if (statusTv != null) statusTv.setText(msg);
