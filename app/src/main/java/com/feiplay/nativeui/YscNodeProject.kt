@@ -777,6 +777,15 @@ object YscNodeProject {
         path: String,
         port: Int,
         onStatus: (String) -> Unit,
+    ) = startInternal(context, slot, path, port, 0L, onStatus)
+
+    private fun startInternal(
+        context: Context,
+        slot: Int,
+        path: String,
+        port: Int,
+        deferInstallMs: Long,
+        onStatus: (String) -> Unit,
     ) {
         if (slot !in 0 until SLOT_COUNT) {
             onStatus("Node 项目编号不对，只能开 $SLOT_COUNT 个。")
@@ -834,6 +843,19 @@ object YscNodeProject {
                         (info.missingDependencies.isNotEmpty() ||
                             !File(info.directory, "node_modules").isDirectory)
                     ) {
+                        // 开软件自启缺依赖时延后装：npm 是分钟级
+                        // CPU/IO/网络竞争，不与首页首批内容抢资源。
+                        // 手动启动 deferInstallMs=0，立即装。
+                        if (deferInstallMs > 0) {
+                            appendLog(slot, "开软件自启缺依赖，延后 " +
+                                "${deferInstallMs / 1000} 秒再自动安装")
+                            onStatus("$label 缺少依赖，稍后自动安装，装完自动启动…")
+                            delay(deferInstallMs)
+                            if (state.manualStop ||
+                                generation != state.generation) {
+                                return@launch
+                            }
+                        }
                         appendLog(slot, "启动前自动安装依赖…" +
                             if (info.missingDependencies.isNotEmpty())
                                 "（${missingSummary(info.missingDependencies)}）"
@@ -1114,7 +1136,10 @@ object YscNodeProject {
         if (!autoStartOnce.compareAndSet(false, true)) return
         val app = context.applicationContext
         scope.launch {
-            delay(3_000)
+            // 首页稳定后再逐槽错开自启，不与启动视频/快照/接口/
+            // 首批海报抢 CPU 与 IO；32 位轻量档再晚一点。
+            delay(if (Ui.lite32()) 18_000 else 12_000)
+            var started = 0
             for (slot in 0 until SLOT_COUNT) {
                 if (!options(slot).autoStart || isRunning(slot)) continue
                 val path = runCatching {
@@ -1134,8 +1159,12 @@ object YscNodeProject {
                 }.getOrNull().orEmpty()
                 val port = portText.toIntOrNull()
                     ?.takeIf { it in 1..65535 } ?: defaultPort(slot)
+                if (started > 0) delay(2_000)
+                started++
                 appendLog(slot, "开软件自启：自动启动，端口 $port")
-                start(app, slot, path, port) { msg -> appendLog(slot, msg) }
+                startInternal(app, slot, path, port, 20_000) { msg ->
+                    appendLog(slot, msg)
+                }
             }
         }
     }
