@@ -2758,6 +2758,7 @@ public class ShortDramaActivity extends TvActivity {
         final TvPlayResolver.Token token = new TvPlayResolver.Token();
         feedResolveToken = token;
         SourceViewModel vm = new SourceViewModel();
+        vm.setResolvePushDetails(false); // 照手机端入口原样
         Observer<JSONObject> observer = result -> {
             if (destroyed || gen != feedGen || !feedOpen || token.cancelled())
                 return;
@@ -2767,7 +2768,7 @@ public class ShortDramaActivity extends TvActivity {
             }
             // 共用解析入口（与点播详情同一套）：请求头合并、画质按记忆名
             // 选档、网页 JSON 解析->嗅探->直连兜底，独立令牌可取消。
-            TvPlayResolver.resolve(this, main, token, src, result,
+            TvPlayResolver.resolve(this, main, token, src, flag, result,
                     preferredFeedQuality, true,
                     stage -> {
                         if (gen != feedGen || !feedOpen) return;

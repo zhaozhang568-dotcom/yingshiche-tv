@@ -6953,6 +6953,7 @@ public class DetailActivity extends TvActivity {
         final int generation = ++playGeneration;
         final TvPlayResolver.Token token = playResolveToken;
         SourceViewModel vm = new SourceViewModel();
+        vm.setResolvePushDetails(false); // 照手机端入口原样
         // 一次性观察者：结果回来立刻自摘，不往解绑清单里只增不减
         Observer<JSONObject>[] observerRef = new Observer[1];
         Runnable[] cleanupRef = new Runnable[1];
@@ -6973,7 +6974,7 @@ public class DetailActivity extends TvActivity {
             }
             // 共用解析入口（与短剧/预载同一套）：请求头合并、画质按记忆名
             // 选档、网页 JSON 解析->嗅探->直连兜底，独立令牌可取消。
-            TvPlayResolver.resolve(this, main, token, sourceKey, result,
+            TvPlayResolver.resolve(this, main, token, sourceKey, flag, result,
                     preferredQualityName, true,
                     stage -> {
                         if (generation != playGeneration) return;
@@ -7440,6 +7441,7 @@ public class DetailActivity extends TvActivity {
         final TvPlayResolver.Token token = new TvPlayResolver.Token();
         preloadResolveToken = token;
         SourceViewModel vm = new SourceViewModel();
+        vm.setResolvePushDetails(false); // 照手机端入口原样
         Observer<JSONObject>[] observerRef = new Observer[1];
         Runnable[] cleanupRef = new Runnable[1];
         Observer<JSONObject> observer = result -> {
@@ -7454,7 +7456,7 @@ public class DetailActivity extends TvActivity {
             if (result == null) { preloadResolving = false; notePreloadFailure(next); return; }
             // 共用解析入口（与点播/短剧同一套）：画质按记忆名选档入队，
             // 网页地址 JSON 解析->后台嗅探（不弹验证窗）->直连兜底。
-            TvPlayResolver.resolve(this, main, token, sourceKey, result,
+            TvPlayResolver.resolve(this, main, token, sourceKey, flag, result,
                     preferredQualityName, false, null,
                     (resolved, error, webPage) -> {
                         if (generation != preloadGeneration || destroyed

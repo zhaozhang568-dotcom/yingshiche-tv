@@ -1326,12 +1326,16 @@ public class ApiConfig {
                 pb.setType(DefaultConfig.safeJsonInt(obj, "type", 0));
                 parseBeanList.add(pb);
             }
+            // 照手机端原样：parses 头部插入 type4 超级解析并默认选它。
+            // 接口 parses[0] 常是 type3 聚合占位（如 Demo，name/url 都是占位），
+            // 直接默认选它会走 jsonExtMix 空返回「解析器未返回播放地址」；
+            // 手机端默认超级解析竞速 type0/1 解析器才是正常入口。
+            if (!parseBeanList.isEmpty()) addSuperParse();
         }
-        // 默认解析（照参考实现）：本接口存名匹配，否则 parses[0]。
-        // 不自动插入超级解析（接口自己配了 type4 才有竞速）；
+        // 默认解析：本接口存名匹配，否则 parseBeanList[0]（超级解析）。
         // 存名按接口地址隔离，换接口先清默认（resetConfigData），
-        // 存名不在新接口 parses 里就用 parses[0]，旧版无隔离的
-        // Hawk 残留名一律忽略，不跨接口污染。自动选 parses[0]
+        // 存名不在新接口 parses 里就用超级解析，旧版无隔离的
+        // Hawk 残留名一律忽略，不跨接口污染。自动选超级解析
         // 不写存名，只有用户手动选解析器才写。
         if (!parseBeanList.isEmpty()) {
             String stored = Hawk.get(defaultParseKey(mConfigUrl), "");
@@ -2637,6 +2641,16 @@ public class ApiConfig {
 
     public ParseBean getDefaultParse() {
         return mDefaultParse;
+    }
+
+    /** 照手机端 ApiConfig.addSuperParse 原样：type4 超级解析插到 parses 头部。 */
+    private void addSuperParse() {
+        ParseBean superPb = new ParseBean();
+        superPb.setName("超级解析");
+        superPb.setUrl("SuperParse");
+        superPb.setExt("");
+        superPb.setType(4);
+        parseBeanList.add(0, superPb);
     }
 
     public List<SourceBean> getSourceBeanList() {
