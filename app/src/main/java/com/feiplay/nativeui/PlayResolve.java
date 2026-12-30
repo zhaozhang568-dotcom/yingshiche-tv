@@ -20,6 +20,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
+import java.net.URLEncoder;
 
 /**
  * 共用播放解析入口（照上游 2.0.0 一套解析多处共用）：
@@ -468,13 +473,20 @@ final class PlayResolve {
             return;
         }
         Resolved resolved = new Resolved();
+        // 本地代理 do=tencent 这类地址靠当前播放站源找爬虫处理器：
+        // 不记 sourceKey 时 proxyLocal 只能落首页源，首页源不是当前源
+        // 的盒子上处理器找不到，本地代理直接 404（EXO/MPV 都一样）。
+        try {
+            if (!TextUtils.isEmpty(sourceKey))
+                ApiConfig.get().setCurrentPlaySourceKey(sourceKey);
+        } catch (Throwable ignored) {}
         Map<String, String> mainHeaders = headers(result);
         resolved.qualities.addAll(qualities(result, mainHeaders));
         // 每档画质地址同样带账号（切画质走档位自己的地址+头）
         for (int i = 0; i < resolved.qualities.size(); i++) {
             Quality q = resolved.qualities.get(i);
             Resolved tmp = new Resolved();
-            tmp.url = q.url;
+            tmp.url = attachSiteKey(q.url, sourceKey);
             tmp.headers = new HashMap<>(q.headers);
             applyUrlAuth(tmp);
             if (!tmp.url.equals(q.url) || tmp.headers.size() != q.headers.size()) {
@@ -502,7 +514,7 @@ final class PlayResolve {
         String playUrl = result.optString("playUrl", "").trim();
         if (!needsWebParse(result, rawUrl)) {
             // parse=0 + 普通 playUrl 前缀：真地址 = 前缀 + 地址（照原版）
-            resolved.url = normalizeUrl(playUrl + url);
+            resolved.url = attachSiteKey(normalizeUrl(playUrl + url), sourceKey);
             resolved.headers = urlHeaders == null ? new HashMap<>() : urlHeaders;
             applyUrlAuth(resolved);
             cb.onDone(resolved, null, false);
@@ -533,7 +545,8 @@ final class PlayResolve {
                         (parsedUrl, parsedHeaders) -> {
                             if (token.cancelled()) return;
                             if (!TextUtils.isEmpty(parsedUrl)) {
-                                resolved.url = normalizeUrl(parsedUrl);
+                                resolved.url = attachSiteKey(
+                                        normalizeUrl(parsedUrl), sourceKey);
                                 resolved.headers = parsedHeaders == null
                                         ? new HashMap<>() : parsedHeaders;
                                 applyUrlAuth(resolved);
@@ -550,19 +563,52 @@ final class PlayResolve {
         jsonParse(main, token, url, parserPlayUrl, (parsedUrl, parsedHeaders) -> {
             if (token.cancelled()) return;
             if (!TextUtils.isEmpty(parsedUrl)) {
-                resolved.url = normalizeUrl(parsedUrl);
-                resolved.headers = parsedHeaders == null
+                String candidate = attachSiteKey(
+                        normalizeUrl(parsedUrl), sourceKey);
+                Map<String, String> candidateHeaders = parsedHeaders == null
                         ? new HashMap<>() : parsedHeaders;
-                applyUrlAuth(resolved);
-                cb.onDone(resolved, null, false);
+                // JSON 并发抢答只认第一个非空地址，不验活：赢家给的
+                // 本地代理地址在有些盒子上直接 404（处理器没挂上），
+                // 接受了就 EXO 出错、重解析还是它、切 MPV 同地址
+                // 还是 404。本地地址先探活，404 就当没解析成，
+                // 落到网页嗅探（默认解析器）兜底。远程地址不探，
+                // 防一次性签名地址被探活请求烧掉。
+                probeLoopback(main, token, candidate, candidateHeaders, ok -> {
+                    if (token.cancelled()) return;
+                    if (ok) {
+                        resolved.url = candidate;
+                        resolved.headers = candidateHeaders;
+                        applyUrlAuth(resolved);
+                        cb.onDone(resolved, null, false);
+                    } else {
+                        startSniff(activity, main, token, resolved,
+                                pageUrl, parserPlayUrl, mainHeaders, click,
+                                sourceKey, interactive, stage, urlHeaders, cb);
+                    }
+                });
                 return;
             }
+            startSniff(activity, main, token, resolved,
+                    pageUrl, parserPlayUrl, mainHeaders, click,
+                    sourceKey, interactive, stage, urlHeaders, cb);
+        });
+    }
+
+    /** 网页嗅探兜底（JSON 没解析成或本地地址探活 404 时走这里）。 */
+    private static void startSniff(Activity activity, Handler main, Token token,
+                                   Resolved resolved, String pageUrl,
+                                   String parserPlayUrl,
+                                   Map<String, String> mainHeaders, String click,
+                                   String sourceKey, boolean interactive,
+                                   StageListener stage,
+                                   Map<String, String> urlHeaders, Callback cb) {
             if (stage != null) stage.onStage("sniff");
             webSniff(activity, token, pageUrl, parserPlayUrl, mainHeaders, click,
                     sourceKey, interactive, (sniffedUrl, sniffedHeaders, error) -> {
                         if (token.cancelled()) return;
                         if (!TextUtils.isEmpty(sniffedUrl)) {
-                            resolved.url = normalizeUrl(sniffedUrl);
+                            resolved.url = attachSiteKey(
+                                    normalizeUrl(sniffedUrl), sourceKey);
                             resolved.headers = sniffedHeaders == null
                                     ? new HashMap<>() : sniffedHeaders;
                             applyUrlAuth(resolved);
@@ -572,14 +618,101 @@ final class PlayResolve {
                                     ? "网页嗅探没找到视频，换一条线路" : error, true);
                         } else {
                             if (stage != null) stage.onStage("direct");
-                            resolved.url = pageUrl;
+                            resolved.url = attachSiteKey(pageUrl, sourceKey);
                             resolved.headers = urlHeaders == null
                                     ? new HashMap<>() : urlHeaders;
                             applyUrlAuth(resolved);
                             cb.onDone(resolved, null, false);
                         }
                     });
-        });
+    }
+
+    /** 本地 /proxy 地址没带 siteKey 时补上当前站源：本壳 proxyLocal
+     *  靠它找对应爬虫处理 do=tencent 等动作，没带只能猜首页源，
+     *  猜错就 404。已带 siteKey 或非本地代理地址原样返回。 */
+    static String attachSiteKey(String url, String sourceKey) {
+        if (TextUtils.isEmpty(url) || TextUtils.isEmpty(sourceKey)) return url;
+        try {
+            URI uri = new URI(url);
+            String host = uri.getHost();
+            boolean loopback = "127.0.0.1".equals(host)
+                    || "localhost".equalsIgnoreCase(host)
+                    || "::1".equals(host);
+            String path = uri.getPath();
+            if (!loopback || path == null || !path.endsWith("/proxy"))
+                return url;
+            String query = uri.getRawQuery();
+            if (query != null && query.contains("siteKey=")) return url;
+            return url + (url.contains("?") ? "&" : "?")
+                    + "siteKey=" + URLEncoder.encode(sourceKey, "UTF-8");
+        } catch (Throwable e) {
+            return url;
+        }
+    }
+
+    private interface ProbeCallback {
+        void onResult(boolean ok);
+    }
+
+    /** 本地地址探活：非本地地址直接放行；本地地址 GET 一次，
+     *  2xx/3xx 算活，4xx/5xx 或连不上算死。探活本身出意外放行，
+     *  不因探活把能播的地址误杀。主线程回调。 */
+    private static void probeLoopback(Handler main, Token token, String url,
+                                      Map<String, String> headers,
+                                      ProbeCallback cb) {
+        boolean loopback = false;
+        try {
+            String host = new URI(url).getHost();
+            loopback = "127.0.0.1".equals(host)
+                    || "localhost".equalsIgnoreCase(host)
+                    || "::1".equals(host);
+        } catch (Throwable ignored) {}
+        if (!loopback) { cb.onResult(true); return; }
+        try {
+            PARSE_POOL.execute(() -> {
+                boolean ok = true;
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(url).openConnection();
+                    conn.setConnectTimeout(4000);
+                    conn.setReadTimeout(4000);
+                    conn.setRequestProperty("User-Agent",
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                                    + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                                    + "Chrome/120.0 Safari/537.36");
+                    if (headers != null) {
+                        for (Map.Entry<String, String> e : headers.entrySet()) {
+                            String k = e.getKey() == null ? "" : e.getKey().trim();
+                            String v = e.getValue() == null ? "" : e.getValue().trim();
+                            if (k.isEmpty() || v.isEmpty()) continue;
+                            if ("Host".equalsIgnoreCase(k)
+                                    || "Range".equalsIgnoreCase(k)
+                                    || "Connection".equalsIgnoreCase(k)
+                                    || "Accept-Encoding".equalsIgnoreCase(k))
+                                continue;
+                            conn.setRequestProperty(k, v);
+                        }
+                    }
+                    int code = conn.getResponseCode();
+                    ok = code >= 200 && code < 400;
+                    if (ok) {
+                        try (InputStream in = conn.getInputStream()) {
+                            byte[] buf = new byte[256];
+                            in.read(buf);
+                        } catch (Throwable ignored) {}
+                    }
+                } catch (Throwable e) {
+                    // 连不上本地代理 = 地址是死的，落嗅探兜底
+                    ok = false;
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+                boolean result = ok;
+                main.post(() -> { if (!token.cancelled()) cb.onResult(result); });
+            });
+        } catch (Throwable e) {
+            cb.onResult(true);
+        }
     }
 
     /**
