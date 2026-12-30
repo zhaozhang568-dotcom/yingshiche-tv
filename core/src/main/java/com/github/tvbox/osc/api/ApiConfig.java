@@ -1207,7 +1207,6 @@ public class ApiConfig {
         sourceBeanList.clear();
         liveChannelGroupList.clear();
         parseBeanList.clear();
-        mDefaultParse = null;
         searchSourceBeanList = new ArrayList<>();
         configLives = null;
         Hawk.put(HawkConfig.LIVE_GROUP_LIST,new JsonArray());
