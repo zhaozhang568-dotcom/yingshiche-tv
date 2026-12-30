@@ -16,10 +16,10 @@ import dev.jdtech.mpv.MPVLib;
 
 /**
  * MPV 内核（按默影视 MPVLib 行为重写）：
- * 改名隔离库整套同目录（assets/mpv-libs/<abi>，libmv*/libmw*），
+ * 改名隔离库整套同目录（assets/mpv-libs/<abi>，libmv/libmw），
  * 释放到 app_mpv-libs 后按固定顺序绝对路径加载，双架构
  * arm64-v8a + armeabi-v7a；包装库 libplayer.so 由 MPVLib 自载，
- * 依赖靠这里预加载。不与 EXO 的 libav*/libsw* 同名抢库。
+ * 依赖靠这里预加载。不与 EXO 的 libav/libsw 同名抢库。
  * 失败停当前内核报错，不自动跳其他内核。
  */
 public final class MpvEngine implements PlayerEngine,
