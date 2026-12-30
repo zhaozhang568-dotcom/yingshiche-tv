@@ -18,7 +18,9 @@ import java.util.Map;
  */
 public final class TvPlaySpec {
 
-    public static final String PLAYBACK_UA = "YingshicheTV/1.7.9 (Android TV)";
+    public static final String PLAYBACK_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
     public static final String HEADER_FORMAT = "TVBox-Format";
 
     public String url = "";
@@ -52,7 +54,8 @@ public final class TvPlaySpec {
         return map == null ? new LinkedHashMap<>() : new LinkedHashMap<>(map);
     }
 
-    /** 播放层 UA 保底：源/解析给了 UA 就用给的，没给补 TV 自家 UA。 */
+    /** 播放层 UA 保底：源/解析给了 UA 就用给的，没给补 run30 能播版浏览器 UA。
+     * 自家 UA 会被解析 CDN 拒（run55 EXO 取流失败），不要再改回自家 UA。 */
     public static Map<String, String> checkUa(Map<String, String> headers) {
         Map<String, String> out = copyHeaders(headers);
         String ua = null;
