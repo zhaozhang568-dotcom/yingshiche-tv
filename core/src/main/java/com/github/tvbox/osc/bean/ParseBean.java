@@ -68,14 +68,12 @@ public class ParseBean {
     }
 
     public String mixUrl() {
-        String base = getUrl();
-        if (base == null) return "";
-        if (ext != null && !ext.isEmpty()) {
-            int idx = base.indexOf("?");
+        if (!ext.isEmpty()) {
+            int idx = url.indexOf("?");
             if (idx > 0) {
-                return base.substring(0, idx + 1) + "cat_ext=" + Base64.encodeToString(ext.getBytes(), Base64.DEFAULT | Base64.URL_SAFE | Base64.NO_WRAP) + "&" + base.substring(idx + 1);
+                return url.substring(0, idx + 1) + "cat_ext=" + Base64.encodeToString(ext.getBytes(), Base64.DEFAULT | Base64.URL_SAFE | Base64.NO_WRAP) + "&" + url.substring(idx + 1);
             }
         }
-        return base;
+        return url;
     }
 }

@@ -52,18 +52,37 @@ public final class ExoMediaSourceHelper {
     private Cache mCache;
     private OkHttpClient mClient;
 
-    /**
-     * 宿主注入的播放代理选择器（VPM 模块内部代理）。播放器模块不依赖
-     * core，由宿主在运行时设置；未设置时保持系统默认选择器行为。
-     */
-    private static volatile java.net.ProxySelector sProxySelector;
-
-    public static void setProxySelector(java.net.ProxySelector selector) {
-        sProxySelector = selector;
-    }
-
     private ExoMediaSourceHelper(Context context) {
         mAppContext = context.getApplicationContext();
+        cleanLegacyTrailerCache(mAppContext);
+    }
+
+    // 详情预告片功能已删：旧版预告媒体缓存一次性清掉（后台删，不挡播放）。
+    private static volatile boolean legacyTrailerCleaned;
+
+    private static void cleanLegacyTrailerCache(Context context) {
+        if (legacyTrailerCleaned) return;
+        legacyTrailerCleaned = true;
+        Thread thread = new Thread(() -> {
+            try {
+                File dir = new File(context.getNoBackupFilesDir(), "kp_cache/imdb_trailer_media");
+                deleteRecursively(dir);
+                File parent = dir.getParentFile();
+                if (parent != null) parent.delete(); // kp_cache 空了才删得掉
+            } catch (Throwable ignored) {
+            }
+        }, "legacy-trailer-clean");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private static void deleteRecursively(File file) {
+        if (file == null || !file.exists()) return;
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) deleteRecursively(child);
+        }
+        file.delete();
     }
 
     public static ExoMediaSourceHelper getInstance(Context context) {
@@ -139,15 +158,6 @@ public final class ExoMediaSourceHelper {
                     .createMediaSource(buildMediaItem(contentUri, mediaId, null, null));
         } else if ("rtsp".equals(contentUri.getScheme())) {
             return new RtspMediaSource.Factory().createMediaSource(buildMediaItem(contentUri, mediaId, null, null));
-        }
-        if ("https".equalsIgnoreCase(contentUri.getScheme()) && contentUri.getHost() != null
-                && contentUri.getHost().toLowerCase(Locale.ROOT).endsWith(".media-imdb.com")) {
-            String format = formatHint(headers);
-            boolean offline = ImdbTrailerMediaCache.cacheOnly(contentUri, format);
-            String key = contentType == C.TYPE_OTHER || offline ? ImdbTrailerMediaCache.keyFor(uri, format) : null;
-            if (key != null) {
-                return ImdbTrailerMediaCache.get(mAppContext).mediaSource(key, contentUri, getHttpDataSourceFactory(headers), offline);
-            }
         }
         String preloadKey = preloadKeyHint(headers);
         boolean usePreloadCache = !isCache && contentType != TYPE_ISO
@@ -403,9 +413,13 @@ public final class ExoMediaSourceHelper {
     }
 
     private Cache newCache() {
+        // 通用播放磁盘缓存：64 位 512MB 不变；32 位轻量档减半 256MB
+        // （同下一集预缓存 128→64 的减半口径），LRU 淘汰不变。
+        // 旧缓存超 256MB 时，SimpleCache 初始化载入片段即按 LRU 修剪。
+        long maxBytes = (android.os.Process.is64Bit() ? 512L : 256L) * 1024 * 1024;
         return new SimpleCache(
                 new File(externalCacheDir(), "exo-video-cache"),//缓存目录
-                new LeastRecentlyUsedCacheEvictor(512 * 1024 * 1024),//缓存大小，默认512M，使用LRU算法实现
+                new LeastRecentlyUsedCacheEvictor(maxBytes),
                 new StandaloneDatabaseProvider(mAppContext));
     }
 
@@ -429,19 +443,15 @@ public final class ExoMediaSourceHelper {
     /** Shares connections across sources without sharing their request properties. */
     private synchronized OkHttpClient getOkClient() {
         if (mClient == null) {
-            // TV run30 能播版口径：连接15s/读30s/失败重试，慢 CDN 首片不误判；
-            // 宿主注入客户端时走注入的，这里只是未注入时的保底。
             okhttp3.Dispatcher dispatcher = new okhttp3.Dispatcher();
             dispatcher.setMaxRequests(64);
             dispatcher.setMaxRequestsPerHost(16);
-            OkHttpClient.Builder builder = new OkHttpClient.Builder()
+            mClient = new OkHttpClient.Builder()
                     .dispatcher(dispatcher)
                     .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
                     .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                    .retryOnConnectionFailure(true);
-            java.net.ProxySelector selector = sProxySelector;
-            if (selector != null) builder.proxySelector(selector);
-            mClient = builder.build();
+                    .retryOnConnectionFailure(true)
+                    .build();
         }
         return mClient;
     }

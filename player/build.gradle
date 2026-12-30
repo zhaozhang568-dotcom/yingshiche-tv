@@ -48,121 +48,33 @@ dependencies {
         media3Api project(':mobile-' + module)
     }
     media3Api project(':mobile-media3-decoder-ffmpeg')
-    // MPV 手动内核类：只取 AAR 的 classes.jar（stageMpvIsolated 抽取），
-    // AAR 原生库绝不走 implementation 合并，避免 libav* 与 EXO 同名抢库。
-    api files(layout.buildDirectory.file('generated/mpv-isolated/classes.jar')).builtBy('stageMpvIsolated')
+    // MPV 手动内核：与手机端同一 libmpv 版本，32+64 双架构随 abiFilters 打包，
+    // x86/x86_64 由 abiFilters 排除。自动换源不切 MPV，只手动选。
+    api 'io.github.midasvo:libmpv:1.5.1' // api：app 层 MPV 页要看得见 MPVLib 类
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'
 }
 
-// ---- 三内核原生库隔离 ----
-// IJK 包装库原名 libplayer.so 与 MPV 包装库同名：构建时改名 libijkplayer.so
-// （IjkMediaPlayer.loadLibrariesOnce 已同步改加载名），两内核同包共存。
+// libmpv 的包装库也叫 libplayer.so；IJK 预编译 libplayer.so 构建时改名
+// libijkplayer.so，两个内核同包共存（与手机端同口径）。
 def renamedJniLibsDir = layout.buildDirectory.dir('generated/renamedJniLibs')
 def prepareRenamedJniLibs = tasks.register('prepareRenamedJniLibs', Copy) {
     from('src/main/jniLibs')
     into(renamedJniLibsDir)
     rename { String name -> name == 'libplayer.so' ? 'libijkplayer.so' : name }
 }
-
-// MPV 整套同目录隔离：AAR 只作 detached 抓取，不进依赖合并。
-// FFmpeg 库等长改名（libav*->libmv*、libsw*->libmw*）并同步改
-// DT_NEEDED/SONAME 字符串（等长替换，不动 ELF 结构），整套放
-// assets/mpv-libs/<abi>/，运行时释放到 app_mpv-libs 按固定顺序
-// 绝对路径加载；jniLibs 只留 MPV 包装库 libplayer.so（其
-// libavcodec 依赖已改指 libmvcodec、libmpv 由预加载提供）。
-// EXO 的 libav*/libsw* 原样不动，无 pickFirst。双架构都 stage。
-def mpvStageDir = layout.buildDirectory.dir('generated/mpv-isolated')
-def mpvAarFile = configurations.detachedConfiguration(
-        dependencies.create('io.github.midasvo:libmpv:1.5.1@aar'))
-        .files.find { it.name.startsWith('libmpv') }
-def stageMpvIsolated = tasks.register('stageMpvIsolated') {
-    outputs.dir(mpvStageDir)
-    doLast {
-        def aar = mpvAarFile
-        if (aar == null) throw new GradleException('libmpv AAR not resolved')
-        def rename = [
-                'libavcodec.so'   : 'libmvcodec.so',
-                'libavdevice.so'  : 'libmvdevice.so',
-                'libavfilter.so'  : 'libmvfilter.so',
-                'libavformat.so'  : 'libmvformat.so',
-                'libavutil.so'    : 'libmvutil.so',
-                'libswresample.so': 'libmwresample.so',
-                'libswscale.so'   : 'libmwscale.so',
-                'libc++_shared.so': 'libm++_shared.so',
-        ]
-        def root = mpvStageDir.get().asFile
-        if (root.exists()) root.deleteDir()
-        def assetsRoot = new File(root, 'assets/mpv-libs')
-        def jniRoot = new File(root, 'jnilibs')
-        def zip = new java.util.zip.ZipFile(aar)
-        try {
-            zip.entries().each { entry ->
-                if (entry.directory) return
-                def name = entry.name
-                if (name == 'classes.jar') {
-                    def out = new File(root, 'classes.jar')
-                    out.parentFile.mkdirs()
-                    out.bytes = zip.getInputStream(entry).bytes
-                    return
-                }
-                def m = (name =~ /^jni\/(arm64-v8a|armeabi-v7a)\/([^\/]+\.so)$/)
-                if (!m.matches()) return
-                def abi = m[0][1]
-                def lib = m[0][2]
-                // 等长字符串替换改 DT_NEEDED/SONAME（ISO-8859-1 一字节一字符）
-                def text = new String(zip.getInputStream(entry).bytes, 'ISO-8859-1')
-                rename.each { from, to -> text = text.replace(from, to) }
-                def bytes = text.getBytes('ISO-8859-1')
-                def out
-                if (lib == 'libplayer.so') {
-                    out = new File(jniRoot, abi + '/libplayer.so')
-                } else {
-                    out = new File(assetsRoot, abi + '/' + (rename[lib] ?: lib))
-                }
-                out.parentFile.mkdirs()
-                out.bytes = bytes
-            }
-        } finally {
-            zip.close()
-        }
-        // 双架构完整性自检：缺件构建期就报错，不带残包出门
-        ['arm64-v8a', 'armeabi-v7a'].each { abi ->
-            ['libmvcodec.so', 'libmvdevice.so', 'libmvfilter.so',
-             'libmvformat.so', 'libmvutil.so', 'libmwresample.so',
-             'libmwscale.so', 'libmpv.so', 'libm++_shared.so'].each { lib ->
-                def f = new File(assetsRoot, abi + '/' + lib)
-                if (!f.isFile() || f.length() == 0)
-                    throw new GradleException('MPV isolated lib missing: ' + f)
-            }
-            def wrapper = new File(jniRoot, abi + '/libplayer.so')
-            if (!wrapper.isFile() || wrapper.length() == 0)
-                throw new GradleException('MPV wrapper missing: ' + wrapper)
-        }
-        def classes = new File(root, 'classes.jar')
-        if (!classes.isFile() || classes.length() == 0)
-            throw new GradleException('MPV classes.jar missing')
-    }
-}
-
 android {
     sourceSets {
         main {
-            assets.srcDirs += [layout.buildDirectory.dir('generated/mpv-isolated/assets').get().asFile]
-            jniLibs.srcDirs = [files(renamedJniLibsDir).builtBy(prepareRenamedJniLibs),
-                               layout.buildDirectory.dir('generated/mpv-isolated/jnilibs').get().asFile]
+            jniLibs.srcDirs = [files(renamedJniLibsDir).builtBy(prepareRenamedJniLibs)]
         }
     }
 }
 
-tasks.matching { it.name.startsWith('merge') && (it.name.endsWith('NativeLibs')
-        || it.name.endsWith('JniLibFolders') || it.name.endsWith('Assets')) }.configureEach {
+// 改名目录必须在原生库合并前就绪，否则 IJK .so 会静默丢出 APK，
+// IJK 起播 native_init 直接 UnsatisfiedLinkError。
+tasks.matching { it.name.startsWith('merge') && (it.name.endsWith('NativeLibs') || it.name.endsWith('JniLibFolders')) }.configureEach {
     dependsOn prepareRenamedJniLibs
-    dependsOn stageMpvIsolated
-}
-tasks.matching { it.name.startsWith('compile') && it.name.endsWith('JavaWithJavac') }.configureEach {
-    dependsOn stageMpvIsolated
 }
 tasks.matching { it.name == 'preBuild' }.configureEach {
     dependsOn prepareRenamedJniLibs
-    dependsOn stageMpvIsolated
 }

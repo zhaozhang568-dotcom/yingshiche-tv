@@ -51,7 +51,6 @@ import java.util.concurrent.Executors;
 
 import xyz.doikki.videoplayer.player.AbstractPlayer;
 import xyz.doikki.videoplayer.player.PlaybackEventLog;
-import xyz.doikki.videoplayer.player.VideoViewManager;
 import xyz.doikki.videoplayer.util.PlayerUtils;
 
 public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
@@ -215,7 +214,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         setOptions();
 
         // 播放器日志（当开启日志且 mTrackSelector 为 MappingTrackSelector 时）
-        if (VideoViewManager.getConfig().mIsEnableLog && mTrackSelector instanceof MappingTrackSelector) {
+        if (false && mTrackSelector instanceof MappingTrackSelector) {
             mInternalPlayer.addAnalyticsListener(new EventLogger((MappingTrackSelector) mTrackSelector, "ExoPlayer"));
         }
         if(trackSelector == null)trackSelector=(DefaultTrackSelector)mTrackSelector;
@@ -376,6 +375,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         mRenderingStartSent = false;
     }
 
+    /** 日志只留协议+主机，播放地址常带签名 token 不进日志。 */
     private static String redactPath(String path) {
         if (path == null) return "";
         try {
@@ -388,9 +388,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         }
     }
 
-    @Override
     public void setDataSource(String path, Map<String, String> headers) {
-        // TV 适配保留：日志只留协议+主机，签名 token 不进日志
         Log.i("Tvbox-runtime", "echo-setDataSource:" + redactPath(path));
         currentPlayPath = path;
         currentHeaders = copyHeaders(headers);

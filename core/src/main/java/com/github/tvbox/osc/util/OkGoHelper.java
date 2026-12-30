@@ -134,9 +134,7 @@ public class OkGoHelper {
         if (sslFallback != null) bindSslFallback(ItvClient, sslFallback);
 
         if (com.github.tvbox.osc.security.ExecutionGuard.available("media3")) {
-            // 手机端同款注入：EXO 数据源走本客户端（代理/DoH/SSL 降级一份到底）
             ExoMediaSourceHelper.getInstance(App.getInstance()).setOkClient(ItvClient);
-            ExoMediaSourceHelper.setProxySelector(proxySelector());
         }
     }
 

@@ -17,8 +17,8 @@ android {
         applicationId 'com.yingshiche.mobile.tv'
         minSdk 26
         targetSdk 28
-        versionCode 1007009
-        versionName '1.7.9'
+        versionCode 1007007
+        versionName '1.7.7'
         multiDexEnabled true
         missingDimensionStrategy 'playbackEngine', 'media3'
         // 主包只打 64 位；32 位单独出包，不混在一个包里
@@ -61,11 +61,13 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging true
-            // 三内核手动：EXO 默认；IJK 库随包（包装库已改名 libijkplayer.so）；
-            // MPV 的 FFmpeg 改名隔离在 assets/mpv-libs，jniLibs 只留 MPV 包装库
-            // libplayer.so，绝不与 EXO 的 libav*/libsw* 同名抢库、无 pickFirst。
             excludes += ['lib/*/libp2p.so', 'lib/*/libxl_thunder_sdk.so',
                          'lib/*/libxl_stat.so']
+            // MPV 与 EXO FFmpeg 软解同名库冲突（run11 mergeNativeLibs 失败）：
+            // 与手机端同口径 pickFirst，下方 stage 让 MPV 的 FFmpeg 胜出。
+            pickFirsts += ['lib/*/libavcodec.so', 'lib/*/libavdevice.so', 'lib/*/libavfilter.so', 'lib/*/libavformat.so', 'lib/*/libavutil.so', 'lib/*/libswresample.so', 'lib/*/libswscale.so', 'lib/*/libc++_shared.so']
+            // libplayer.so 是 MPV 包装库，必须随包；IJK 的同名库已在
+            // player 模块构建时改名 libijkplayer.so，两内核共存不冲突。
         }
         exclude 'META-INF/DEPENDENCIES'
         exclude 'META-INF/*.kotlin_module'
@@ -158,15 +160,6 @@ tasks.matching { it.name.startsWith('merge') && it.name.endsWith('JniLibFolders'
     dependsOn "externalNativeBuild${variantSuffix}"
 }
 
-// MPV/IJK 隔离产物在 player 模块 generated 目录，app 合并资产/原生库与
-// 收集依赖前必须先 stage，避免 Gradle 隐式依赖校验失败。
-tasks.matching { (it.name.startsWith('merge') && (it.name.endsWith('Assets')
-        || it.name.endsWith('NativeLibs') || it.name.endsWith('JniLibFolders')))
-        || (it.name.startsWith('collect') && it.name.endsWith('Dependencies')) }.configureEach {
-    dependsOn ':player:stageMpvIsolated'
-    dependsOn ':player:prepareRenamedJniLibs'
-}
-
 dependencies {
     implementation project(':core')
     // app 层只真用到 RecyclerView 与注解；其余 androidx 由 core 传递引入
@@ -179,3 +172,21 @@ dependencies {
 // 资产会让 32 位盒子 Python 源起不来）。assets/nodejs 是 Node 接口与
 // Node 项目运行必需（run-bundle/npm/monitor），必须随包，不能删。
 
+// libmpv's FFmpeg must win over Media3's same-named libs (private avutil symbols).
+// App-module jniLibs are merged first, so stage libmpv's native libs there.
+def stageMpvNativeLibs = tasks.register('stageMpvNativeLibs', Copy) {
+    def mpvAar = configurations.detachedConfiguration(
+        dependencies.create('io.github.midasvo:libmpv:1.5.1@aar')).files.find { it.name.startsWith('libmpv') }
+    from(zipTree(mpvAar)) {
+        // 32+64 同包：两个 ABI 的 MPV 库都 stage，32 位电视也能用 MPV 内核
+        include 'jni/arm64-v8a/libav*.so', 'jni/arm64-v8a/libsw*.so', 'jni/arm64-v8a/libc++_shared.so', 'jni/arm64-v8a/libmpv.so',
+            'jni/armeabi-v7a/libav*.so', 'jni/armeabi-v7a/libsw*.so', 'jni/armeabi-v7a/libc++_shared.so', 'jni/armeabi-v7a/libmpv.so'
+        eachFile { f -> f.path = f.path.replace('jni/', '') }
+        includeEmptyDirs = false
+    }
+    into layout.buildDirectory.dir('generated/mpv-jnilibs')
+}
+android.sourceSets.main.jniLibs.srcDir layout.buildDirectory.dir('generated/mpv-jnilibs').get().asFile
+tasks.matching { it.name.startsWith('merge') && (it.name.endsWith('NativeLibs') || it.name.endsWith('JniLibFolders')) }.configureEach {
+    dependsOn stageMpvNativeLibs
+}

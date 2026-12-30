@@ -187,7 +187,7 @@ public class RemoteServer extends NanoHTTPD {
         try {
             if (rs == null || rs.length < 3) {
                 LOG.e("echo-proxy error: empty proxy result");
-                return NanoHTTPD.newFixedLengthResponse(Response.Status.NOT_FOUND, NanoHTTPD.MIME_PLAINTEXT, "404");
+                return NanoHTTPD.newFixedLengthResponse(Response.Status.INTERNAL_ERROR, NanoHTTPD.MIME_PLAINTEXT, "500");
             }
             if (rs[0] instanceof NanoHTTPD.Response) return (NanoHTTPD.Response) rs[0];
             int code = (int) rs[0];
@@ -204,10 +204,6 @@ public class RemoteServer extends NanoHTTPD {
                 Map<String, String> mapHeader = (Map<String, String>) rs[3];
                 if(!mapHeader.isEmpty()){
                     for (String key : mapHeader.keySet()) {
-                        String lower = key.toLowerCase(java.util.Locale.ROOT);
-                        if (lower.equals("content-length")
-                                || lower.equals("transfer-encoding")
-                                || lower.equals("connection")) continue;
                         response.addHeader(key, mapHeader.get(key));
                     }
                 }
@@ -496,16 +492,8 @@ public class RemoteServer extends NanoHTTPD {
     }
 
     private Response handleProxy(IHTTPSession session) {
-        // 查询参数为准，请求头只补缺：头不许覆盖 do/siteKey/url，
-        // Host/Content-Length/Connection 不进 spider 参数。
-        Map<String, String> params = new java.util.HashMap<>();
-        for (Map.Entry<String, String> e : session.getHeaders().entrySet()) {
-            String lower = e.getKey().toLowerCase(java.util.Locale.ROOT);
-            if (lower.equals("host") || lower.equals("content-length")
-                    || lower.equals("connection")) continue;
-            params.put(e.getKey(), e.getValue());
-        }
-        params.putAll(session.getParms());
+        Map<String, String> params = session.getParms();
+        params.putAll(session.getHeaders());
         if (params.containsKey("do")) {
             boolean isDanmuProxy = "danmu".equals(params.get("do"));
             if (isDanmuProxy) normalizeDanmuParams(params);

@@ -77,10 +77,6 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
 
     @Override
     public void setSubtitlePath(final String path) {
-        setSubtitlePath(path, null);
-    }
-
-    public void setSubtitlePath(String path, SubtitleLoadSuccessResult prepared) {
         initWorkThread();
         reset();
         if (TextUtils.isEmpty(path)) {
@@ -89,7 +85,7 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
         }
 
         final int generation = loadGeneration;
-        SubtitleLoader.Callback callback = new SubtitleLoader.Callback() {
+        SubtitleLoader.loadSubtitle(path, new SubtitleLoader.Callback() {
             @Override
             public void onSuccess(final SubtitleLoadSuccessResult subtitleLoadSuccessResult) {
                 if (generation != loadGeneration) return;
@@ -132,9 +128,7 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
             public void onError(final Exception exception) {
                 Log.e(TAG, "onError: " + exception.getMessage());
             }
-        };
-        if (prepared != null) callback.onSuccess(prepared);
-        else SubtitleLoader.loadSubtitle(path, callback);
+        });
     }
 
     public void setMergeSameTime(boolean mergeSameTime) {

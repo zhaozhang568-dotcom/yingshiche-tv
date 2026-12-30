@@ -8,11 +8,8 @@ import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.LOG;
 import androidx.media3.common.C;
 import androidx.media3.common.DolbyVisionOutputPolicy;
-import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
-import androidx.media3.exoplayer.audio.AudioSink;
-import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.common.Format;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.RenderersFactory;
@@ -79,7 +76,7 @@ public class ExoPlayer extends ExoMediaPlayer {
     @Override
     public void initPlayer() {
         com.github.tvbox.osc.security.ExecutionGuard.require("media3");
-        setDecodeModes(Hawk.get(AUDIO_DECODE_KEY, Hawk.get(HawkConfig.EXO_FFMPEG_AUDIO, true)
+        setDecodeModes(Hawk.get(AUDIO_DECODE_KEY, Hawk.get(HawkConfig.EXO_FFMPEG_AUDIO, false)
                         ? MobileDecodeTrackSelector.SOFTWARE : MobileDecodeTrackSelector.AUTO),
                 Hawk.get(VIDEO_DECODE_KEY, MobileDecodeTrackSelector.AUTO));
         super.initPlayer();
@@ -122,7 +119,6 @@ public class ExoPlayer extends ExoMediaPlayer {
     }
 
     /** 缓冲策略（EXO_BUFFER_MODE）：0 标准，1 快速起播，2 流畅优先 */
-    // TV 适配保留：32 位/小堆电视缓冲字节上限按堆封，手机逻辑其余照搬
     private static DefaultLoadControl buildLoadControl() {
         int mode = Hawk.get(HawkConfig.EXO_BUFFER_MODE, 0);
         DefaultLoadControl.Builder builder = new DefaultLoadControl.Builder();
@@ -169,20 +165,7 @@ public class ExoPlayer extends ExoMediaPlayer {
     }
 
     private RenderersFactory buildRenderersFactory(Context context) {
-        DefaultRenderersFactory factory = new DefaultRenderersFactory(context) {
-            @Override
-            protected AudioSink buildAudioSink(
-                    Context context,
-                    boolean enableFloatOutput,
-                    boolean enableAudioOutputPlaybackParameters) {
-                return new DefaultAudioSink.Builder(context)
-                        .setEnableFloatOutput(enableFloatOutput)
-                        .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParameters)
-                        .setAudioProcessors(new AudioProcessor[]{AudioCapture.createProcessor()})
-                        .build();
-            }
-        };
-        return factory
+        return new DefaultRenderersFactory(context)
                 .setEnableDecoderFallback(true)
                 .setDolbyVisionOutputPolicy(dolbyVisionOutputPolicy)
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
