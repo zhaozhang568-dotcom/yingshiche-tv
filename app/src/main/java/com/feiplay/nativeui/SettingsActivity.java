@@ -8890,6 +8890,7 @@ public class SettingsActivity extends TvActivity {
                 "修复：MPV 画面尺寸变化后正确适配全屏，不再小窗或冻住",
                 "修复：MPV 解码方式只记住验证能播的，高清大画面优先硬解直出",
                 "版本提升：电视版 v1.7.7",
+                "修复：MPV、IJK 内核播放中按确认键呼出控件，可暂停、快进退和切换播放器，不用返回再进入",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
