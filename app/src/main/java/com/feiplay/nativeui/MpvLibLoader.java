@@ -9,8 +9,14 @@ import java.io.InputStream;
 import java.io.OutputStream;
 
 /**
- * MPV 原生库整套同目录隔离加载：assets/mpv-libs/<abi>/ 里的改名
- * FFmpeg（libmv*/libmw*）+ libmpv + 改名 C++ 运行时 释放到
+ * MPV native libs isolated in one directory: renamed FFmpeg libs
+ * (libmv and libmw series) plus libmpv and renamed C++ runtime are
+ * extracted from assets/mpv-libs per ABI to app_mpv-libs per ABI and
+ * loaded by absolute path in fixed order. No name clash with EXO
+ * libav or libsw series. Wrapper libplayer.so stays in jniLibs and is
+ * loaded by MPVLib itself; its dependencies are preloaded here.
+ * ABIs: arm64-v8a and armeabi-v7a.
+ */libmw*）+ libmpv + 改名 C++ 运行时 释放到
  * app_mpv-libs/<abi>/，按固定顺序绝对路径 System.load。
  * 与 EXO 的 libav、libsw 系列零同名，不抢库。包装库 libplayer.so
  * 在 jniLibs，由 MPVLib 自己 loadLibrary（其 libmpv/libmvcodec
