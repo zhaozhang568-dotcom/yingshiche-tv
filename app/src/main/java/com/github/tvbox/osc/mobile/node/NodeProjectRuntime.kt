@@ -15,16 +15,16 @@ object NodeProjectRuntime {
 
     @Synchronized
     fun get(): ProjectRuntime {
-        check(CapabilityBootstrap.hasCapability("node")) { "尚未安装 Node.js 运行时插件，请在插件管理中安装。" }
+        check(CapabilityBootstrap.hasCapability("node")) { "电视版内置 Node 运行时不可用，请升级电视版。" }
         ReleaseIntegrity.requireCapability("node")
         instance?.let { return it }
         val loaded = try {
             Class.forName("com.github.tvbox.osc.mobile.node.projects.EmbeddedProjectRuntime")
                 .getField("INSTANCE").get(null) as ProjectRuntime
         } catch (error: ReflectiveOperationException) {
-            throw IllegalStateException("当前 Node.js 插件不支持项目执行 API v$API_VERSION，请升级 Node.js 运行时插件。", error)
+            throw IllegalStateException("电视版 Node 项目执行接口不可用（API v$API_VERSION），请升级电视版。", error)
         } catch (error: LinkageError) {
-            throw IllegalStateException("Node.js 项目执行接口不兼容，请升级本体和运行时插件。", error)
+            throw IllegalStateException("Node.js 项目执行接口不兼容，请升级电视版。", error)
         }
         instance = loaded
         return loaded
