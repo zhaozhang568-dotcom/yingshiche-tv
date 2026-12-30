@@ -784,7 +784,12 @@ final class WebSniffer {
             catch (Throwable ignored) {}
             try { view.setWebChromeClient(null); } catch (Throwable ignored) {}
             try { view.removeAllViews(); } catch (Throwable ignored) {}
-            try { view.destroy(); } catch (Throwable ignored) {}
+            // destroy 同步等渲染进程收尾，爱奇艺/优酷这类重页面
+            // 能把主线程堵住、返回键像卡死。先停载摘窗，销毁
+            // 延后一拍执行，让退页/下一候选先走。
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                try { view.destroy(); } catch (Throwable ignored) {}
+            }, 250L);
         }
     }
 
