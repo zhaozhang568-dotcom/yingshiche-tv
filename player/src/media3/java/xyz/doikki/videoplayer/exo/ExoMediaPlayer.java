@@ -867,8 +867,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                 .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
                 .build();
         OkHttpDataSource.Factory okFactory = new OkHttpDataSource.Factory(client)
-                .setUserAgent(ua == null ? "YingshicheTV/1.7.9 (Android TV)" : ua)
-                .setDefaultRequestProperties(req);
+                .setUserAgent(ua == null ? "YingshicheTV/1.7.9 (Android TV)" : ua);
+        okFactory.setDefaultRequestProperties(req);
         androidx.media3.datasource.DataSource.Factory factory =
                 new androidx.media3.datasource.DefaultDataSource.Factory(
                         mAppContext, okFactory);
