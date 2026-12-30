@@ -89,7 +89,7 @@ final class WebSniffer {
     // 子播放器页最多再开 2 个 WebView（主+2=3 个同时，64 位主+5=6）。
     // 每个 WebView 都是整套渲染进程内存，32 位堆里 6 个并存太重；
     // 候选链顺序/规则判定不变，只是深挖面窄一点、放弃快一点。
-    private static final long TIMEOUT_MS = Ui.lite32() ? 10_000L : 20_000L;
+    private static final long TIMEOUT_MS = Ui.lite32() ? 15_000L : 30_000L;
     private static final int MAX_CHILDREN = Ui.lite32() ? 2 : 5;
     private static final Set<Session> ACTIVE =
             Collections.newSetFromMap(new ConcurrentHashMap<>());
@@ -119,20 +119,28 @@ final class WebSniffer {
         final AtomicBoolean cancelled = new AtomicBoolean(false);
         volatile Session current;
         long waitDeadline = 0; // 32 位全局封顶时排队等空位的截止时刻
+        long deadlineMs = 0;   // 整条链截止（超级解析 90 秒），0 不限
     }
 
     /** 依次试候选（默认解析在前由调用方排），任一成功即返回，全失败回最后错误。
      *  返回取消动作：取消后整条候选链停住、不再回调（调用方已作废这一轮）。 */
     static Runnable sniffCandidates(Activity activity, List<Candidate> candidates,
                                 String sourceKey, boolean interactive, Callback cb) {
+        return sniffCandidates(activity, candidates, sourceKey, interactive, cb, 0);
+    }
+
+    /** deadlineMs 为整条链截止时刻（超级解析 Web 串行整体 90 秒）。 */
+    static Runnable sniffCandidates(Activity activity, List<Candidate> candidates,
+                                String sourceKey, boolean interactive, Callback cb,
+                                long deadlineMs) {
         List<Candidate> list = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (Candidate c : candidates) {
             if (c == null || httpUrl(c.url) == null) continue;
             if (seen.add(c.url)) list.add(c);
-            if (list.size() >= 4) break;
         }
         Chain chain = new Chain();
+        chain.deadlineMs = deadlineMs;
         Runnable cancel = () -> {
             ACTIVE_CHAINS.remove(chain);
             if (!chain.cancelled.compareAndSet(false, true)) return;
@@ -156,7 +164,8 @@ final class WebSniffer {
                                 int idx, String sourceKey, boolean interactive,
                                 Callback cb, String lastError) {
         if (chain.cancelled.get()) return;
-        if (idx >= list.size()) {
+        if (idx >= list.size() || (chain.deadlineMs > 0
+                && System.currentTimeMillis() >= chain.deadlineMs)) {
             cb.onResult(null, null, lastError);
             return;
         }
@@ -273,16 +282,15 @@ final class WebSniffer {
         }
 
         void start(String url, Map<String, String> headers) {
-            Map<String, String> safe = safeHeaders(headers);
+            // 嗅探层 UA（照参考实现）：页面 headers 里非浏览器 UA
+            // （自家播放 UA 等）剥掉，WebView 用系统浏览器 UA；
+            // headers 自带浏览器 UA 才用自带的。
+            Map<String, String> safe = pageHeaders(headers);
             seedCookies(url, safe);
             String ua = "";
             for (Map.Entry<String, String> e : safe.entrySet())
                 if (e.getKey().equalsIgnoreCase("User-Agent")) ua = e.getValue();
-            if (ua.isEmpty()) {
-                try {
-                    ua = WebSettings.getDefaultUserAgent(activity);
-                } catch (Throwable ignored) {}
-            }
+            if (ua.isEmpty()) ua = systemBrowserUa(activity);
             Map<String, String> initial = playbackHeaders(url, url, url, safe,
                     Collections.emptyMap(), ua,
                     CookieManager.getInstance().getCookie(url));
@@ -415,10 +423,17 @@ final class WebSniffer {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             settings.setUseWideViewPort(true);
             settings.setLoadWithOverviewMode(true);
+            boolean uaSet = false;
             for (Map.Entry<String, String> e : headers.entrySet()) {
                 if (e.getKey().equalsIgnoreCase("User-Agent")
-                        && !e.getValue().trim().isEmpty())
+                        && isBrowserUa(e.getValue())) {
                     settings.setUserAgentString(e.getValue());
+                    uaSet = true;
+                }
+            }
+            if (!uaSet) {
+                String sysUa = systemBrowserUa(activity);
+                if (!sysUa.isEmpty()) settings.setUserAgentString(sysUa);
             }
             browser.userAgent = settings.getUserAgentString() == null
                     ? "" : settings.getUserAgentString();
@@ -1119,22 +1134,6 @@ final class WebSniffer {
         return dot >= 0 ? last.substring(dot + 1) : "";
     }
 
-    private static boolean sameOrigin(String first, String second) {
-        String a = httpUrl(first), b = httpUrl(second);
-        if (a == null || b == null) return false;
-        try {
-            URI ua = new URI(a), ub = new URI(b);
-            int pa = ua.getPort() >= 0 ? ua.getPort()
-                    : "https".equalsIgnoreCase(ua.getScheme()) ? 443 : 80;
-            int pb = ub.getPort() >= 0 ? ub.getPort()
-                    : "https".equalsIgnoreCase(ub.getScheme()) ? 443 : 80;
-            return ua.getScheme().equalsIgnoreCase(ub.getScheme())
-                    && ua.getHost().equalsIgnoreCase(ub.getHost()) && pa == pb;
-        } catch (Throwable e) {
-            return false;
-        }
-    }
-
     static Map<String, String> safeHeaders(Map<String, String> headers) {
         Map<String, String> out = new LinkedHashMap<>();
         if (headers == null) return out;
@@ -1161,32 +1160,55 @@ final class WebSniffer {
         out.put(name, value);
     }
 
+    static boolean isBrowserUa(String ua) {
+        if (ua == null) return false;
+        String lower = ua.toLowerCase(Locale.ROOT);
+        return lower.contains("mozilla/")
+                && (lower.contains("applewebkit/") || lower.contains("gecko/"));
+    }
+
+    /** 系统 WebView UA 去掉 wv 标记，作嗅探层浏览器 UA。 */
+    static String systemBrowserUa(Activity activity) {
+        try {
+            String ua = WebSettings.getDefaultUserAgent(activity);
+            if (ua == null) return "";
+            return ua.replace("; wv)", ")").replace(" Version/4.0", "");
+        } catch (Throwable ignored) { return ""; }
+    }
+
+    /** 页面 headers：安全过滤 + 剥非浏览器 UA（自家播放 UA 不进 WebView）。 */
+    static Map<String, String> pageHeaders(Map<String, String> headers) {
+        Map<String, String> out = safeHeaders(headers);
+        out.entrySet().removeIf(e -> e.getKey().equalsIgnoreCase("User-Agent")
+                && !isBrowserUa(e.getValue()));
+        return out;
+    }
+
+    /**
+     * 嗅探成功 headers 一份到底：媒体请求实际 headers 为赢家一份；
+     * 请求 headers 为空才回页面 headers 一份。不把源 headers 与
+     * 请求 headers 合并（源 Host/Referer 残留会让赢家地址 403/404）。
+     * 只补缺失的 UA/Referer/Cookie（浏览器实际值）。
+     */
     static Map<String, String> playbackHeaders(String initialUrl, String mediaUrl,
                                                String pageUrl,
                                                Map<String, String> initialHeaders,
                                                Map<String, String> requestHeaders,
                                                String userAgent, String cookie) {
-        Map<String, String> out = new LinkedHashMap<>();
-        boolean same = sameOrigin(initialUrl, mediaUrl);
-        for (Map.Entry<String, String> e : safeHeaders(initialHeaders).entrySet()) {
-            // 页面登录凭据和自定义令牌只传给原站；跨站媒体以浏览器实际请求头为准
-            if (same || e.getKey().equalsIgnoreCase("User-Agent")
-                    || e.getKey().equalsIgnoreCase("Referer")
-                    || e.getKey().equalsIgnoreCase("Origin"))
-                putHeader(out, e.getKey(), e.getValue());
-        }
-        for (Map.Entry<String, String> e : safeHeaders(requestHeaders).entrySet())
-            putHeader(out, e.getKey(), e.getValue());
-        boolean hasUa = false, hasReferer = false;
+        Map<String, String> request = safeHeaders(requestHeaders);
+        Map<String, String> out = new LinkedHashMap<>(
+                request.isEmpty() ? pageHeaders(initialHeaders) : request);
+        boolean hasUa = false, hasReferer = false, hasCookie = false;
         for (String k : out.keySet()) {
             if (k.equalsIgnoreCase("User-Agent")) hasUa = true;
             if (k.equalsIgnoreCase("Referer")) hasReferer = true;
+            if (k.equalsIgnoreCase("Cookie")) hasCookie = true;
         }
         if (!hasUa && userAgent != null && !userAgent.trim().isEmpty())
             putHeader(out, "User-Agent", userAgent);
         if (!hasReferer && httpUrl(pageUrl) != null)
             putHeader(out, "Referer", httpUrl(pageUrl));
-        if (cookie != null && !cookie.trim().isEmpty()) {
+        if (!hasCookie && cookie != null && !cookie.trim().isEmpty()) {
             Map<String, String> one = new HashMap<>();
             one.put("Cookie", cookie);
             String safe = safeHeaders(one).get("Cookie");

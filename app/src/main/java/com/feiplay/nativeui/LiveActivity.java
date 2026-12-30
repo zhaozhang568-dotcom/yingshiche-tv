@@ -2743,7 +2743,7 @@ public class LiveActivity extends TvActivity {
                 if (e.getKey().equalsIgnoreCase("User-Agent")) hasUa = true;
             }
         }
-        if (!hasUa) reqHeaders.put("User-Agent", PlayResolve.OWN_UA);
+        if (!hasUa) reqHeaders.put("User-Agent", PlayResolve.PLAYBACK_UA);
         String fmt = format;
         if (TextUtils.isEmpty(fmt) && url.contains("/proxy?")
                 && (url.contains("type=live") || url.contains("type=play")
@@ -3120,7 +3120,7 @@ public class LiveActivity extends TvActivity {
                 if (e.getKey().equalsIgnoreCase("User-Agent")) hasUa = true;
             }
         }
-        if (!hasUa) rb.header("User-Agent", PlayResolve.OWN_UA);
+        if (!hasUa) rb.header("User-Agent", PlayResolve.PLAYBACK_UA);
     }
 
     private String fetchPrefetchText(okhttp3.OkHttpClient client, String url,

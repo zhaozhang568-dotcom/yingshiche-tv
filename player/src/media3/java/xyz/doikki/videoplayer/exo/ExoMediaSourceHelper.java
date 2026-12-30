@@ -538,7 +538,8 @@ public final class ExoMediaSourceHelper {
                     continue;
                 }
                 if (HEADER_FORMAT.equalsIgnoreCase(key)
-                        || NextEpisodeMediaCache.HEADER_CACHE_KEY.equalsIgnoreCase(key)) {
+                        || NextEpisodeMediaCache.HEADER_CACHE_KEY.equalsIgnoreCase(key)
+                        || isDangerousHeader(key)) {
                     continue;
                 }
                 if ("User-Agent".equalsIgnoreCase(key)) {
@@ -553,6 +554,22 @@ public final class ExoMediaSourceHelper {
                 ? "YingshicheTV/1.7.9 (Android TV)" : userAgent);
         factory.setDefaultRequestProperties(requestHeaders);
         return factory;
+    }
+
+    /** 危险头黑名单：Host/Content-Length/Connection/Range 等不进数据源。 */
+    private static boolean isDangerousHeader(String key) {
+        String lower = key.trim().toLowerCase(Locale.ROOT);
+        switch (lower) {
+            case "host": case "content-length": case "connection":
+            case "transfer-encoding": case "proxy-connection":
+            case "proxy-authorization": case "keep-alive": case "te":
+            case "trailer": case "upgrade": case "accept-encoding":
+            case "range": case "if-range": case "if-none-match":
+            case "if-modified-since":
+                return true;
+            default:
+                return false;
+        }
     }
 
     public synchronized void setCache(Cache cache) {

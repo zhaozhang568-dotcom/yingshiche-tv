@@ -39,6 +39,18 @@ public class JsonParallel {
     private static final Set<Future<?>> ACTIVE_FUTURES = ConcurrentHashMap.newKeySet();
 
     public static JSONObject parse(LinkedHashMap<String, String> jx, String url) {
+        return parse(jx, url, null, 15);
+    }
+
+    /**
+     * JSON 解析执行：jx 一条单发、多条竞速首胜。请求带源 headers
+     * 一份（解析器 cat_ext 自带 header 同名覆盖）；危险头不带。
+     * 成功判定 url 长度大于 40 且不等于页面地址，本地 proxy
+     * 短地址例外。超时：普通 15 秒、超级竞速 90 秒（调用方给）。
+     */
+    public static JSONObject parse(LinkedHashMap<String, String> jx, String url,
+                                   java.util.Map<String, String> sourceHeaders,
+                                   int timeoutSec) {
         if (jx == null || jx.isEmpty() || url == null) return new JSONObject();
         int threads = android.os.Process.is64Bit() ? 5 : 3;
         ThreadPoolExecutor executor = new ThreadPoolExecutor(threads, threads, 0,
@@ -49,7 +61,7 @@ public class JsonParallel {
                 }, new ThreadPoolExecutor.DiscardPolicy());
         OkHttpClient base = OkGoHelper.getDefaultClient();
         OkHttpClient client = (base != null ? base.newBuilder() : new OkHttpClient.Builder())
-                .callTimeout(15, TimeUnit.SECONDS)
+                .callTimeout(timeoutSec, TimeUnit.SECONDS)
                 .build();
         CompletionService<JSONObject> completion = new ExecutorCompletionService<>(executor);
         List<Future<JSONObject>> futures = new ArrayList<>();
@@ -62,8 +74,27 @@ public class JsonParallel {
                 Future<JSONObject> future = completion.submit(() -> {
                     Call call = null;
                     try {
-                        HashMap<String, String> reqHeaders = getReqHeader(parseUrl);
-                        String realUrl = reqHeaders.remove("url");
+                        HashMap<String, String> reqHeaders = new HashMap<>();
+                        if (sourceHeaders != null) {
+                            for (java.util.Map.Entry<String, String> e
+                                    : sourceHeaders.entrySet()) {
+                                if (e.getKey() == null || e.getValue() == null)
+                                    continue;
+                                String lower = e.getKey().trim()
+                                        .toLowerCase(java.util.Locale.ROOT);
+                                if (lower.equals("host")
+                                        || lower.equals("content-length")
+                                        || lower.equals("connection")
+                                        || lower.equals("range")
+                                        || lower.equals("tvbox-format"))
+                                    continue;
+                                reqHeaders.put(e.getKey().trim(),
+                                        e.getValue().trim());
+                            }
+                        }
+                        HashMap<String, String> extHeaders = getReqHeader(parseUrl);
+                        String realUrl = extHeaders.remove("url");
+                        reqHeaders.putAll(extHeaders);
                         Request request = new Request.Builder()
                                 .url(realUrl + url)
                                 .headers(Headers.of(reqHeaders))
@@ -88,7 +119,7 @@ public class JsonParallel {
                 futures.add(future);
                 ACTIVE_FUTURES.add(future);
             }
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSec);
             for (int i = 0; i < futures.size(); i++) {
                 long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                 if (waitMs <= 0) break;
@@ -101,11 +132,15 @@ public class JsonParallel {
                     SpiderDebug.log(th);
                 }
                 // 首胜判定：url 长度大于 40 且不等于页面地址才算成功，
-                // 短/假地址不挡后面解析器的真地址（超级解析竞速口径）
+                // 本地 proxy 短地址例外；自带 parse/jx 的结果也算成功
+                // （上层转网页解析），不挡后面解析器的真地址。
                 if (result != null && result.length() > 0) {
                     String winUrl = result.optString("url", "");
                     String winFull = result.optString("playUrl", "") + winUrl;
-                    if (winFull.length() > 40 && !winUrl.equals(url))
+                    if (!winUrl.equals(url) && (winFull.length() > 40
+                            || isLocalProxy(winFull)
+                            || result.optInt("parse", 0) == 1
+                            || result.optInt("jx", 0) == 1))
                         return result;
                 }
             }
@@ -125,6 +160,20 @@ public class JsonParallel {
             executor.shutdownNow();
         }
         return new JSONObject();
+    }
+
+    private static boolean isLocalProxy(String url) {
+        if (url == null) return false;
+        if (url.startsWith("proxy://")) return true;
+        try {
+            java.net.URI uri = new java.net.URI(url);
+            String host = uri.getHost();
+            if (!"127.0.0.1".equals(host)
+                    && !"localhost".equalsIgnoreCase(host == null ? "" : host))
+                return false;
+            String path = uri.getPath() == null ? "" : uri.getPath();
+            return path.equals("/proxy") || path.startsWith("/proxy/");
+        } catch (Throwable e) { return false; }
     }
 
     public static void cancelTasks() {

@@ -15,8 +15,9 @@ import java.util.regex.Pattern;
 public class Utils {
 
     public static final Pattern RULE = Pattern.compile("http((?!http).){12,}?\\.(m3u8|mp4|flv|avi|mkv|rm|wmv|mpg|m4a|mp3)\\?.*|http((?!http).){12,}\\.(m3u8|mp4|flv|avi|mkv|rm|wmv|mpg|m4a|mp3)|http((?!http).)*?video/tos*");
-    // 自家 UA 保底，不伪装 Chrome（字段名保留兼容旧引用）
-    public static final String UaWinChrome = "YingshicheTV/1.7.9 (Android TV)";
+    // 嗅探/网页层浏览器 UA：网页解析页只认浏览器 UA，自家播放 UA
+    // 塞进 WebView 会被解析站拒（参考实现嗅探层剥非浏览器 UA）。
+    public static final String UaWinChrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.54 Safari/537.36";
     public static final String UaMobile = "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.1 Mobile/15E148 Safari/604.1";
 
     public static boolean isVip(String url) {
@@ -59,76 +60,73 @@ public class Utils {
         return false;
     }
 
-    public static JSONObject fixJsonVodHeader(JSONObject headers, String input, String url) throws JSONException {
-        if (headers == null)
-            headers = new JSONObject();
-        if (input.contains("www.mgtv.com")) {
-            headers.put("Referer", " ");
-            headers.put("User-Agent", " Mozilla/5.0");
-        } else if (url.contains("titan.mgtv")) {
-            headers.put("Referer", " ");
-            headers.put("User-Agent", " Mozilla/5.0");
-        } else if (input.contains("bilibili")) {
-            headers.put("Referer", " https://www.bilibili.com/");
-            headers.put("User-Agent", " " + UaWinChrome);
-        }
-        return headers;
-    }
-
+    /**
+     * JSON 解析返回定版：url 取顶层或 data.url；proxy:// 与本地
+     * proxy 地址也是真地址不误杀。赢家 headers 只取
+     * User-Agent/Referer/Cookie（顶层与 header/headers 对象里），
+     * 一份到底，不拼源 headers、不强制改 UA/Referer。
+     */
     public static JSONObject jsonParse(String input, String json) throws JSONException {
         JSONObject jsonPlayData = new JSONObject(json);
-        String url;
-        if (jsonPlayData.has("data")) {
-            url = jsonPlayData.getJSONObject("data").getString("url");
-        } else {
-            url = jsonPlayData.getString("url");
-        }
-        if (url.startsWith("//")) {
-            url = "https:" + url;
-        }
-        if (!url.startsWith("http")) {
+        JSONObject data = jsonPlayData.optJSONObject("data");
+        String url = jsonPlayData.optString("url", "");
+        if (url.isEmpty() && data != null) url = data.optString("url", "");
+        if (url.startsWith("//")) url = "https:" + url;
+        if (!url.startsWith("http") && !url.startsWith("proxy://")) {
             return null;
         }
-        if (url.equals(input)) {
-            if (isVip(url) || !isVideoFormat(url)) {
-                return null;
-            }
+        if (url.equals(input) && (isVip(url) || !isVideoFormat(url))) {
+            return null;
         }
         if (Utils.isBlackVodUrl(input, url)) {
             return null;
         }
-        // 解析赢家 headers 全保留：header/headers 两处原样带回，
-        // 顶层 ua/referer/cookie 补齐，不只剩 UA+Referer 丢 Cookie
+        JSONObject headers = new JSONObject();
+        collectWinnerHeader(headers, jsonPlayData);
+        if (data != null) collectWinnerHeader(headers, data);
         JSONObject taskResult = new JSONObject();
-        JSONObject data = jsonPlayData.optJSONObject("data");
-        JSONObject headerObj = jsonPlayData.optJSONObject("header");
-        if (headerObj == null && data != null) headerObj = data.optJSONObject("header");
-        if (headerObj != null) taskResult.put("header", headerObj);
-        Object headersObj = jsonPlayData.opt("headers");
-        if (headersObj == null && data != null) headersObj = data.opt("headers");
-        if (headersObj != null) taskResult.put("headers", headersObj);
-        JSONObject headers = headerObj == null ? new JSONObject() : headerObj;
-        String ua = jsonPlayData.optString("user-agent",
-                jsonPlayData.optString("ua", ""));
-        if (ua.trim().length() > 0 && !headers.has("User-Agent")) {
-            headers.put("User-Agent", ua.trim());
-        }
-        String referer = jsonPlayData.optString("referer", "");
-        if (referer.trim().length() > 0 && !headers.has("Referer")) {
-            headers.put("Referer", referer.trim());
-        }
-        String cookie = jsonPlayData.optString("cookie", "");
-        if (cookie.trim().length() > 0 && !headers.has("Cookie")) {
-            headers.put("Cookie", cookie.trim());
-        }
-        headers = Utils.fixJsonVodHeader(headers, input, url);
         taskResult.put("header", headers);
         String playUrl = jsonPlayData.optString("playUrl",
                 data == null ? "" : data.optString("playUrl", ""));
         if (!playUrl.isEmpty()) taskResult.put("playUrl", playUrl);
         String format = jsonPlayData.optString("format", "");
         if (!format.isEmpty()) taskResult.put("format", format);
+        int parse = jsonPlayData.optInt("parse",
+                data == null ? 0 : data.optInt("parse", 0));
+        int jx = jsonPlayData.optInt("jx",
+                data == null ? 0 : data.optInt("jx", 0));
+        if (parse == 1) taskResult.put("parse", 1);
+        if (jx == 1) taskResult.put("jx", 1);
         taskResult.put("url", url);
         return taskResult;
+    }
+
+    private static void collectWinnerHeader(JSONObject out, JSONObject src)
+            throws JSONException {
+        String ua = src.optString("user-agent", src.optString("ua", ""));
+        if (!ua.trim().isEmpty() && !out.has("User-Agent"))
+            out.put("User-Agent", ua.trim());
+        String referer = src.optString("referer", "");
+        if (!referer.trim().isEmpty() && !out.has("Referer"))
+            out.put("Referer", referer.trim());
+        String cookie = src.optString("cookie", "");
+        if (!cookie.trim().isEmpty() && !out.has("Cookie"))
+            out.put("Cookie", cookie.trim());
+        for (String key : new String[]{"header", "headers"}) {
+            JSONObject obj = src.optJSONObject(key);
+            if (obj == null) continue;
+            java.util.Iterator<String> keys = obj.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                String v = obj.optString(k, "").trim();
+                if (v.isEmpty()) continue;
+                if (k.equalsIgnoreCase("User-Agent") && !out.has("User-Agent"))
+                    out.put("User-Agent", v);
+                else if (k.equalsIgnoreCase("Referer") && !out.has("Referer"))
+                    out.put("Referer", v);
+                else if (k.equalsIgnoreCase("Cookie") && !out.has("Cookie"))
+                    out.put("Cookie", v);
+            }
+        }
     }
 }

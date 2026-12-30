@@ -85,6 +85,7 @@ public class ApiConfig {
     private final LinkedHashMap<String, SourceBean> sourceBeanList;
     private SourceBean mHomeSource;
     private ParseBean mDefaultParse;
+    private String mConfigUrl = "";
     private final List<LiveChannelGroup> liveChannelGroupList;
     private final List<ParseBean> parseBeanList;
     private List<String> vipParseFlags;
@@ -93,7 +94,6 @@ public class ApiConfig {
     private String spider = null;
     private String currentPyKey = "";
     private String currentLivePyKey = "";
-    private String currentPlaySourceKey = "";
     private String loadedLiveConfigUrl = "";
     // 刷新真拉新：调用方（首页/直播长按刷新、设置回来）都传 useCache=true，
     // 旧版同接口永远命中本地缓存，刷新等于没刷。本进程已成功加载过同一
@@ -1202,7 +1202,6 @@ public class ApiConfig {
 
     private void resetConfigData() {
         clearSpiderCache();
-        currentPlaySourceKey = "";
         logo = "";
         sourceBeanList.clear();
         liveChannelGroupList.clear();
@@ -1238,6 +1237,7 @@ public class ApiConfig {
             throw new IllegalStateException("配置缺少 sites");
         }
         resetConfigData();
+        mConfigUrl = apiUrl == null ? "" : apiUrl;
         WebSniffRules.load(infoJson.has("rules") && infoJson.get("rules").isJsonArray()
                 ? infoJson.getAsJsonArray("rules") : null,
                 infoJson.has("ads") && infoJson.get("ads").isJsonArray() ? infoJson.getAsJsonArray("ads") : null);
@@ -1324,18 +1324,20 @@ public class ApiConfig {
                 pb.setType(DefaultConfig.safeJsonInt(obj, "type", 0));
                 parseBeanList.add(pb);
             }
-            if(!parseBeanList.isEmpty())addSuperParse();
         }
-        // 获取默认解析
-        if (parseBeanList != null && parseBeanList.size() > 0) {
-            String defaultParse = Hawk.get(HawkConfig.DEFAULT_PARSE, "");
-            if (!TextUtils.isEmpty(defaultParse))
-                for (ParseBean pb : parseBeanList) {
-                    if (pb.getName().equals(defaultParse))
-                        setDefaultParse(pb);
-                }
-            if (mDefaultParse == null)
-                setDefaultParse(parseBeanList.get(0));
+        // 默认解析（照参考实现）：本接口存名匹配，否则 parses[0]。
+        // 不自动插入超级解析（接口自己配了 type4 才有竞速）；
+        // 存名按接口地址隔离，换接口先清默认（resetConfigData），
+        // 存名不在新接口 parses 里就用 parses[0]，旧版无隔离的
+        // Hawk 残留名一律忽略，不跨接口污染。自动选 parses[0]
+        // 不写存名，只有用户手动选解析器才写。
+        if (!parseBeanList.isEmpty()) {
+            String stored = Hawk.get(defaultParseKey(mConfigUrl), "");
+            ParseBean chosen = null;
+            if (!TextUtils.isEmpty(stored))
+                for (ParseBean pb : parseBeanList)
+                    if (pb.getName().equals(stored)) { chosen = pb; break; }
+            applyDefaultParse(chosen != null ? chosen : parseBeanList.get(0));
         }
 
         // 直播源
@@ -2137,18 +2139,21 @@ public class ApiConfig {
         for (com.google.gson.JsonElement element : merged.values()) sites.add(element);
         com.google.gson.JsonObject normalized = new com.google.gson.JsonObject();
         normalized.add("sites", sites);
-        for (String key : new String[]{"parses", "flags", "logo", "spider",
+        // parses/flags 跨根与五分组并集合并（去重），不许根上空数组
+        // 或某一分组把别的分组的解析器/flags 吞掉，吞了三平台全灭。
+        normalized.add("parses", mergeNodeParses(root));
+        normalized.add("flags", mergeNodeFlags(root));
+        for (String key : new String[]{"logo", "spider",
                 "wallpaper", "danmaku", "danmu", "danmakuApi", "rules", "ads"}) {
-            // Node 配置的 parses/flags/弹幕等字段可能在任一分组里：
-            // 根 -> video -> read/comic/music/pan 逐组找，合并不得吞掉
-            // 解析器与 flags，吞了三平台全灭还误报成播放器坏。
             com.google.gson.JsonElement found = null;
-            if (root.has(key)) found = root.get(key);
+            if (root.has(key) && !root.get(key).isJsonNull())
+                found = root.get(key);
             else {
                 for (String group : new String[]{"video", "read", "comic",
                         "music", "pan"}) {
                     if (root.has(group) && root.get(group).isJsonObject()
-                            && root.getAsJsonObject(group).has(key)) {
+                            && root.getAsJsonObject(group).has(key)
+                            && !root.getAsJsonObject(group).get(key).isJsonNull()) {
                         found = root.getAsJsonObject(group).get(key);
                         break;
                     }
@@ -2175,6 +2180,56 @@ public class ApiConfig {
                 throw new IllegalStateException("接口站点配置不完整");
             return sourceBeanList.size();
         }
+    }
+
+    private static java.util.List<com.google.gson.JsonObject> nodeGroups(
+            com.google.gson.JsonObject root) {
+        java.util.List<com.google.gson.JsonObject> groups =
+                new java.util.ArrayList<>();
+        groups.add(root);
+        for (String group : new String[]{"video", "read", "comic",
+                "music", "pan"}) {
+            if (root.has(group) && root.get(group).isJsonObject())
+                groups.add(root.getAsJsonObject(group));
+        }
+        return groups;
+    }
+
+    private static com.google.gson.JsonArray mergeNodeParses(
+            com.google.gson.JsonObject root) {
+        com.google.gson.JsonArray out = new com.google.gson.JsonArray();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (com.google.gson.JsonObject group : nodeGroups(root)) {
+            if (!group.has("parses") || !group.get("parses").isJsonArray())
+                continue;
+            for (com.google.gson.JsonElement el
+                    : group.getAsJsonArray("parses")) {
+                if (!el.isJsonObject()) continue;
+                com.google.gson.JsonObject obj = el.getAsJsonObject();
+                String name = DefaultConfig.safeJsonString(obj, "name", "");
+                String url = DefaultConfig.safeJsonString(obj, "url", "");
+                if (name.isEmpty() && url.isEmpty()) continue;
+                if (seen.add(name + "\0" + url)) out.add(obj);
+            }
+        }
+        return out;
+    }
+
+    private static com.google.gson.JsonArray mergeNodeFlags(
+            com.google.gson.JsonObject root) {
+        com.google.gson.JsonArray out = new com.google.gson.JsonArray();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (com.google.gson.JsonObject group : nodeGroups(root)) {
+            if (!group.has("flags") || !group.get("flags").isJsonArray())
+                continue;
+            for (com.google.gson.JsonElement el
+                    : group.getAsJsonArray("flags")) {
+                if (!el.isJsonPrimitive()) continue;
+                String flag = el.getAsString();
+                if (!flag.isEmpty() && seen.add(flag)) out.add(flag);
+            }
+        }
+        return out;
     }
 
     private static com.google.gson.JsonElement groupSites(
@@ -2355,31 +2410,28 @@ public class ApiConfig {
     }
 
     /**
-     * 本地 proxy 分流（照默影视顺序）：siteKey 站 spider 最高 ->
-     * do=js/py 分流 -> 其余逐个 jar 试 -> 直连兜底。
-     * 首页源是 .py/.js 时 do=tencent/qiyi/youku 不许被 py/js 爬虫
-     * 截走，jar 全局处理器必须轮得到；站源抛错/返回空继续落 jar，
-     * 不直接 404。siteKey 只认请求自带或当前播放站源真实写入的，
-     * 不按首页源猜。
+     * 本地 proxy 分流（整段重写，照参考实现顺序）：
+     * 1) 请求自带 siteKey 的站 spider 最高（py/js 站走自己的爬虫，
+     *    type3 走 spider.proxy）；只认请求自带的 siteKey，
+     *    不注入当前播放站源冒充，不按首页源猜。
+     * 2) do=js/py 明确分流进 js/py 爬虫。
+     * 3) 其余（do=tencent/qiyi/youku 等）逐个 jar 试全局处理器。
+     * 4) 直连兜底。
+     * 站 spider 抛错/返回空继续往下落，不直接 404。
+     * 返回 Object[] 第四项 headers 由服务端透传。
      */
     public Object[] proxyLocal(Map<String, String> param) {
+        if (param == null) return null;
         String siteKey = param.get("siteKey");
-        boolean explicitSite = !TextUtils.isEmpty(siteKey)
-                || !TextUtils.isEmpty(currentPlaySourceKey);
-        SourceBean source = getCurrentProxySource(param);
-        siteKey = param.get("siteKey");
         String action = param.get("do");
-        String api = source == null || source.getApi() == null
-                ? "" : source.getApi();
-        boolean isJs = "js".equals(action);
-        boolean isPy = "py".equals(action);
 
-        // 1) siteKey 站 spider 最高（py/js 站走自己的爬虫，type3 走 spider.proxy）
-        if (explicitSite && !TextUtils.isEmpty(siteKey)) {
+        if (!TextUtils.isEmpty(siteKey)) {
+            SourceBean source = getSource(siteKey);
             Object[] byKey = proxyBySiteKey(source, siteKey, param);
             if (byKey != null) return byKey;
             if (source != null && source.getType() == 3
-                    && !api.contains(".js") && !api.contains(".py")) {
+                    && !isLiveSpiderApi(source.getApi() == null
+                            ? "" : source.getApi())) {
                 try {
                     Object[] result = getCSP(source).proxy(param);
                     if (result != null) return result;
@@ -2389,26 +2441,24 @@ public class ApiConfig {
             }
         }
 
-        // 2) do=js/py 明确分流（只有这两个 action 进 js/py 爬虫）
-        if (isJs) {
-            Object[] result = null;
-            try { result = jsLoader().proxyInvoke(param); }
-            catch (Throwable ignored) {}
-            if (result != null) return result;
-        } else if (isPy) {
-            Object[] result = null;
-            try { result = pyLoader().proxyInvoke(param, getCurrentPyKey()); }
-            catch (Throwable ignored) {}
-            if (result != null) return result;
+        if ("js".equals(action)) {
+            try {
+                Object[] result = jsLoader().proxyInvoke(param);
+                if (result != null) return result;
+            } catch (Throwable ignored) {}
+        } else if ("py".equals(action)) {
+            try {
+                Object[] result = pyLoader().proxyInvoke(param,
+                        getCurrentPyKey());
+                if (result != null) return result;
+            } catch (Throwable ignored) {}
         }
 
-        // 3) 其余逐个 jar 试（do=tencent/qiyi/youku 等全局处理器在这里）
-        Object[] result = null;
-        try { result = jarLoader().proxyInvoke(param); }
-        catch (Throwable ignored) {}
-        if (result != null) return result;
+        try {
+            Object[] result = jarLoader().proxyInvoke(param);
+            if (result != null) return result;
+        } catch (Throwable ignored) {}
 
-        // 4) 直连兜底
         return proxyDirect(param);
     }
 
@@ -2418,7 +2468,6 @@ public class ApiConfig {
         String ext = source != null ? source.getExt() : "";
         String jar = source != null ? source.getJar() : "";
         if (!isLiveSpiderApi(api)) {
-            // 点播接口不是这份直播配置时，py/js 爬虫只在直播配置的站点里
             JsonObject live = liveSite(siteKey);
             if (live == null) return null;
             api = DefaultConfig.safeJsonString(live, "api", "");
@@ -2463,30 +2512,8 @@ public class ApiConfig {
         }
     }
 
-    private SourceBean getCurrentProxySource(Map<String, String> param) {
-        String siteKey = param.get("siteKey");
-        if (TextUtils.isEmpty(siteKey)) {
-            siteKey = currentPlaySourceKey;
-            if (!TextUtils.isEmpty(siteKey)) param.put("siteKey", siteKey);
-        }
-        SourceBean sourceBean = TextUtils.isEmpty(siteKey) ? null : getSource(siteKey);
-        return sourceBean == null ? ApiConfig.get().getHomeSourceBean() : sourceBean;
-    }
-
-    public void setCurrentPlaySourceKey(String sourceKey) {
-        currentPlaySourceKey = sourceKey == null ? "" : sourceKey;
-    }
-
+    /** do=py 用最近实际用过的 py 站，不按首页源猜。 */
     private String getCurrentPyKey() {
-        SourceBean sourceBean = getCurrentProxySource(new HashMap<String, String>());
-        if (sourceBean.getApi().contains(".py")) {
-            if (!sourceBean.getKey().equals(currentPyKey)) {
-                currentPyKey = sourceBean.getKey();
-                pyLoader().getSpider(currentPyKey, sourceBean.getApi(), sourceBean.getExt());
-                pyLoader().setRecentPyKey(currentPyKey);
-            }
-            return currentPyKey;
-        }
         return currentPyKey;
     }
 
@@ -2551,12 +2578,23 @@ public class ApiConfig {
         }
     }
 
-    public void setDefaultParse(ParseBean parseBean) {
+    private static String defaultParseKey(String configUrl) {
+        return HawkConfig.DEFAULT_PARSE + "_"
+                + MD5.string2MD5(configUrl == null ? "" : configUrl);
+    }
+
+    private void applyDefaultParse(ParseBean parseBean) {
         if (this.mDefaultParse != null)
             this.mDefaultParse.setDefault(false);
         this.mDefaultParse = parseBean;
-        Hawk.put(HawkConfig.DEFAULT_PARSE, parseBean.getName());
-        parseBean.setDefault(true);
+        if (parseBean != null) parseBean.setDefault(true);
+    }
+
+    /** 用户手动选默认解析器才存名（按当前接口隔离）。 */
+    public void setDefaultParse(ParseBean parseBean) {
+        applyDefaultParse(parseBean);
+        if (parseBean != null)
+            Hawk.put(defaultParseKey(mConfigUrl), parseBean.getName());
     }
 
     public ParseBean getDefaultParse() {
@@ -2706,15 +2744,6 @@ public class ApiConfig {
         if (jarLoader != null) jarLoader.clear();
     }
 
-    private void addSuperParse()
-    {
-        ParseBean superPb = new ParseBean();
-        superPb.setName("超级解析");
-        superPb.setUrl("SuperParse");
-        superPb.setExt("");
-        superPb.setType(4);
-        parseBeanList.add(0, superPb);
-    }
 
     public void clearLoader(){
         if (jarLoader != null) jarLoader.clear();

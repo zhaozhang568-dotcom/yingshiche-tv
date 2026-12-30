@@ -1986,17 +1986,17 @@ public class SourceViewModel extends ViewModel {
                     }
                 }
                 result.put("url", array.toString());
-                result.put("parse", 0);
                 return result;
             }
+            // 只归一地址写法，不改写源给的 parse/jx 判定字段：
+            // 强行 parse=0 会把要解析的页面地址直喂播放器 404，
+            // 强行 parse=1 会把直链送解析换坏地址。
             if (url.startsWith("video://")) {
                 url = url.substring(8);
                 result.put("url", url);
-                result.put("parse", 1);
             } else if (url.startsWith("proxy://")) {
                 url = DefaultConfig.checkReplaceProxy(url);
                 result.put("url", url);
-                result.put("parse", 0);
             } else if (playUrl.length() == 0
                     && DefaultConfig.isVideoFormat(url)
                     && !result.has("parse")
