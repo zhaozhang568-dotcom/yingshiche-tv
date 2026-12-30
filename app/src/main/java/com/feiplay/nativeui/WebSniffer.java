@@ -102,6 +102,10 @@ final class WebSniffer {
     private static final int MAX_CHILDREN = Ui.lite32() ? 2 : 5;
     private static final Set<Session> ACTIVE =
             Collections.newSetFromMap(new ConcurrentHashMap<>());
+    /** 在飞的候选链（含排队等空位、还没建会话的）：cancelActive
+     *  按链置 cancelled，只摘会话的话链会推进到下一候选继续嗅探。 */
+    private static final Set<Chain> ACTIVE_CHAINS =
+            Collections.newSetFromMap(new ConcurrentHashMap<>());
     // 32 位全局封顶：同时最多 2 条嗅探链、4 个 WebView（主+子合计）。
     // 旧版每条链各开各的，详情+预载+换源叠起来 WebView 无上限，
     // 每个都是整套渲染进程，32 位堆直接被吃满。64 位不封（照旧）。
@@ -139,6 +143,7 @@ final class WebSniffer {
         }
         Chain chain = new Chain();
         Runnable cancel = () -> {
+            ACTIVE_CHAINS.remove(chain);
             if (!chain.cancelled.compareAndSet(false, true)) return;
             Session s = chain.current;
             if (s != null) s.cancel();
@@ -147,7 +152,12 @@ final class WebSniffer {
             cb.onResult(null, null, null, "没有可嗅探的网页地址");
             return cancel;
         }
-        sniffAt(chain, activity, list, 0, sourceKey, interactive, cb, "网页嗅探没找到视频");
+        ACTIVE_CHAINS.add(chain);
+        sniffAt(chain, activity, list, 0, sourceKey, interactive,
+                (url, headers, from, error) -> {
+                    ACTIVE_CHAINS.remove(chain);
+                    cb.onResult(url, headers, from, error);
+                }, "网页嗅探没找到视频");
         return cancel;
     }
 
@@ -191,8 +201,17 @@ final class WebSniffer {
         session.start(c.url, c.headers);
     }
 
-    /** 换集/退页时取消全部在飞嗅探，WebView 立即销毁不留后台跑。 */
+    /** 换集/退页时取消全部在飞嗅探，WebView 立即销毁不留后台跑。
+     *  按链取消：先置每条链 cancelled 再摘当前会话，否则会话
+     *  finish 回调会把链推进到下一候选，取消了还在后台继续嗅；
+     *  排队等空位的链没有会话，也靠这里置 cancelled 停住。 */
     static void cancelActive() {
+        for (Chain chain : new ArrayList<>(ACTIVE_CHAINS)) {
+            chain.cancelled.set(true);
+            ACTIVE_CHAINS.remove(chain);
+            Session s = chain.current;
+            if (s != null) s.cancel();
+        }
         for (Session s : new ArrayList<>(ACTIVE)) s.cancel();
     }
 
