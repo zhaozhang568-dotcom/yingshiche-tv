@@ -884,9 +884,6 @@ final class PlayResolve {
         authTmp.headers = sniffHeaders;
         applyUrlAuth(authTmp);
         candidates.add(new WebSniffer.Candidate(authTmp.url, sniffHeaders, click));
-        // 默认解析器先行时首候选与默认候选会重复，同一地址只嗅一次
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        candidates.removeIf(c -> !seen.add(c.url));
         Runnable cancel = WebSniffer.sniffCandidates(
                 activity, candidates, sourceKey, interactive, cb);
         token.setCancelAction(cancel);
