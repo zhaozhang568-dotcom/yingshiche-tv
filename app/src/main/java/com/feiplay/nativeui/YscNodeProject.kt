@@ -990,8 +990,8 @@ object YscNodeProject {
                         ) {
                             val occupied = Regex(
                                 "(?:address already in use|EADDRINUSE)" +
-                                    "[^\n]{0,80}?(?::(\d{2,5})\b" +
-                                    "|port\s+(\d{2,5})\b)",
+                                    "[^\\n]{0,80}?(?::(\\d{2,5})\\b" +
+                                    "|port\\s+(\\d{2,5})\\b)",
                                 RegexOption.IGNORE_CASE)
                                 .find(failureText)?.let {
                                     it.groupValues[1]
