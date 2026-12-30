@@ -8882,7 +8882,8 @@ public class SettingsActivity extends TvActivity {
                 "更新：Node 项目新增导入项目，选目录登记原目录启动，可安装依赖、看项目日志",
                 "修复：Node 项目填写路径不能启动，识别 start 脚本和常见入口，失败给出具体原因",
                 "修复：Node 项目启动报缺少 libnode_runner.so，执行器与运行时文件随包补齐",
-                "更新：Node 项目新增运行选项，服务模式、异常自动重启、开软件自启默认开启，启动前自动安装依赖、npm 兼容模式可遥控开关",
+                "更新：Node 项目新增运行选项，服务模式、异常自动重启、启动前自动安装依赖、开软件自启默认开启，npm 兼容模式可遥控开关",
+                "修复：Node 项目依赖没装全时启动报缺包，启动前逐个核对依赖，缺包自动安装或提示先安装依赖，不再反复重启",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
