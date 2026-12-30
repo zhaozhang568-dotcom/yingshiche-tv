@@ -441,6 +441,10 @@ final class PlayResolve {
         if (playUrl.startsWith("json:") || playUrl.startsWith("parse:")) return true;
         if (result.optInt("jx", 0) == 1) return true;
         if (playUrl.isEmpty() && isVipFlag(effectiveFlag)) return true;
+        // 爱奇艺/优酷等官方播放页本身不是直链：线路标记没对上
+        // 接口 VIP 名单时也不能把网页地址直接丢给播放器，
+        // 否则出错恢复/自动换源来回试同一类网页，页面像卡死。
+        if (playUrl.isEmpty() && isVipPageUrl(url)) return true;
         boolean parse = result.has("parse")
                 ? result.optInt("parse", 0) == 1
                 : !(playUrl.isEmpty() && (hasMediaExtension(url)
@@ -448,11 +452,51 @@ final class PlayResolve {
         return parse;
     }
 
+    /** 线路标记与接口 VIP 名单别名对齐：名单里常写 qiyi/youku/qq，
+     *  线路名可能是爱奇艺/优酷/腾讯（或反过来），只做精确 contains
+     *  会漏判爱奇艺、优酷，网页地址被当直链播放。 */
+    private static final String[][] VIP_FLAG_ALIAS = {
+            {"qq", "腾讯"}, {"qiyi", "爱奇艺"}, {"iqiyi", "爱奇艺"},
+            {"youku", "优酷"}, {"mgtv", "芒果"}, {"imgo", "芒果"},
+            {"bilibili", "哔哩"}, {"bili", "哔哩"}, {"sohu", "搜狐"},
+            {"leshi", "乐视"}, {"letv", "乐视"}};
+
     private static boolean isVipFlag(String flag) {
         if (TextUtils.isEmpty(flag)) return false;
+        String f = flag.trim();
+        String fl = f.toLowerCase(Locale.ROOT);
         try {
             List<String> flags = ApiConfig.get().getVipParseFlags();
-            return flags != null && flags.contains(flag);
+            if (flags == null) return false;
+            for (String item : flags) {
+                if (item == null || item.trim().isEmpty()) continue;
+                String v = item.trim();
+                String vl = v.toLowerCase(Locale.ROOT);
+                if (f.equals(v) || fl.equals(vl)
+                        || f.contains(v) || v.contains(f)) return true;
+                for (String[] a : VIP_FLAG_ALIAS) {
+                    boolean flagHit = fl.contains(a[0]) || f.contains(a[1]);
+                    boolean listHit = vl.equals(a[0]) || v.equals(a[1])
+                            || vl.contains(a[0]) || v.contains(a[1]);
+                    if (flagHit && listHit) return true;
+                }
+            }
+            return false;
+        } catch (Throwable e) { return false; }
+    }
+
+    /** 官方站播放页域名（只认主机名后缀，不看参数里嵌的域名）。 */
+    private static boolean isVipPageUrl(String url) {
+        if (TextUtils.isEmpty(url) || hasMediaExtension(url)) return false;
+        try {
+            String host = new java.net.URI(url.trim()).getHost();
+            if (host == null) return false;
+            host = host.toLowerCase(Locale.ROOT);
+            String[] domains = {"iqiyi.com", "youku.com", "v.qq.com",
+                    "mgtv.com", "bilibili.com", "sohu.com", "le.com"};
+            for (String d : domains)
+                if (host.equals(d) || host.endsWith("." + d)) return true;
+            return false;
         } catch (Throwable e) { return false; }
     }
 
@@ -515,7 +559,12 @@ final class PlayResolve {
         String rawUrl = url;
         url = normalizeUrl(url);
         String playUrl = result.optString("playUrl", "").trim();
-        if (!needsWebParse(result, rawUrl)) {
+        // 线路标记优先：详情/短剧/预载传进来的 flag 才是当前线路
+        // （爱奇艺/优酷等），结果里常不带 flag。旧版 lineFlag 传了
+        // 却没用，VIP 线路漏判解析、网页地址直连播放像卡死。
+        final String effectiveFlag = !TextUtils.isEmpty(lineFlag)
+                ? lineFlag.trim() : result.optString("flag", "");
+        if (!needsWebParse(result, rawUrl, effectiveFlag)) {
             // parse=0 + 普通 playUrl 前缀：真地址 = 前缀 + 地址（照原版）
             resolved.url = attachSiteKey(normalizeUrl(playUrl + url), sourceKey);
             resolved.headers = urlHeaders == null ? new HashMap<>() : urlHeaders;
@@ -546,7 +595,7 @@ final class PlayResolve {
                 // JSON/插件/聚合指定解析器：走 jsonParse 的指定通道
                 final ParseBean only = named;
                 if (stage != null) stage.onStage("json");
-                jsonParse(main, token, pageUrl, "", only, result.optString("flag", ""),
+                jsonParse(main, token, pageUrl, "", only, effectiveFlag,
                         (parsedUrl, parsedHeaders, parsedFrom) -> {
                             if (token.cancelled()) return;
                             if (!TextUtils.isEmpty(parsedUrl)) {
@@ -571,7 +620,7 @@ final class PlayResolve {
         // 两段成功都记指定解析器名，不记「源解析」。
         final String sniffFirstName = TextUtils.isEmpty(specifiedName)
                 ? "源解析" : specifiedName;
-        jsonParse(main, token, url, parserPlayUrl,
+        jsonParse(main, token, url, parserPlayUrl, null, effectiveFlag,
                 (parsedUrl, parsedHeaders, parsedFrom) -> {
             if (token.cancelled()) return;
             if (!TextUtils.isEmpty(parsedUrl)) {
@@ -645,6 +694,10 @@ final class PlayResolve {
         return url;
     }
 
+    private interface JsonCallback {
+        void onResult(String url, Map<String, String> headers, String from);
+    }
+
     private static void jsonParse(Handler main, Token token, String pageUrl,
                                   String playUrl, JsonCallback cb) {
         jsonParse(main, token, pageUrl, playUrl, null, "", cb);
@@ -658,7 +711,23 @@ final class PlayResolve {
      */
     private static void jsonParse(Handler main, Token token, String pageUrl,
                                   String playUrl, ParseBean only, String flag,
-                                  JsonCallback cb) {
+                                  JsonCallback rawCb) {
+        // 解析阶段总时限：插件解析器单次调用没有超时，爱奇艺/优酷
+        // 线路一旦在插件里挂住，回调永远不回来、播放页像卡死，
+        // 返回取消也停不掉那条线程。30 秒没结果先回失败走网页
+        // 嗅探兜底，晚到的结果丢弃；JSON 赢家秒回不受影响。
+        final AtomicBoolean delivered = new AtomicBoolean(false);
+        final Runnable[] timeoutRef = new Runnable[1];
+        JsonCallback cb = (u, h, f) -> {
+            if (!delivered.compareAndSet(false, true)) return;
+            if (timeoutRef[0] != null) main.removeCallbacks(timeoutRef[0]);
+            rawCb.onResult(u, h, f);
+        };
+        timeoutRef[0] = () -> {
+            if (delivered.compareAndSet(false, true) && !token.cancelled())
+                rawCb.onResult(null, null, null);
+        };
+        main.postDelayed(timeoutRef[0], 30_000L);
         LinkedHashMap<String, String> jx = new LinkedHashMap<>();
         List<ParseBean> extBeans = new ArrayList<>();
         if (only != null) {
@@ -713,9 +782,12 @@ final class PlayResolve {
                 }
             } catch (Throwable ignored) {}
             try {
-                // 插件解析器（type2/3）逐个试，拿到地址就停
+                // 插件解析器（type2/3）逐个试，拿到地址就停；
+                // 总耗时过 25 秒不再开新的，免得逐个挂满拖死起播
+                long extDeadline = System.currentTimeMillis() + 25_000L;
                 for (ParseBean bean : extBeans) {
-                    if (parsedUrl != null || token.cancelled()) break;
+                    if (parsedUrl != null || token.cancelled()
+                            || System.currentTimeMillis() > extDeadline) break;
                     JSONObject r = extensionParse(bean, flag, pageUrl);
                     if (r == null) continue;
                     JSONObject data = r.optJSONObject("data");
