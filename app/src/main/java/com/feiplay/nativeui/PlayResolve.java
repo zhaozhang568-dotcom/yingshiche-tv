@@ -263,7 +263,7 @@ final class PlayResolve {
         for (Quality q : out) {
             if (q.name.equals(name) && q.url.equals(url)) return;
         }
-        out.add(new Quality(name, url, headers));
+        out.add(new Quality(name, normalizeUrl(url), headers));
     }
 
     /** 按记忆的画质名选档（照上游带画质名走）：同名命中用它，找不到回第一档。 */
@@ -388,13 +388,14 @@ final class PlayResolve {
                 || u.startsWith("rtsp://") || u.startsWith("rtmp://");
     }
 
-    /** 地址归一（照原版 normalizeUrl）：video:// 剥前缀、// 补 https、proxy:// 换本机代理。 */
+    /** 地址归一：video:// 剥前缀、// 补 https、本机代理（proxy:// 及
+     *  写死的 127.0.0.1:任意端口/proxy）统一换成本壳代理。 */
     static String normalizeUrl(String raw) {
         String url = raw == null ? "" : raw.trim();
         if (url.startsWith("video://")) url = url.substring(8);
         if (url.startsWith("//")) url = "https:" + url;
-        if (url.startsWith("proxy://")) url = DefaultConfig.checkReplaceProxy(url);
-        return url;
+        url = DefaultConfig.checkReplaceProxy(url);
+        return url == null ? "" : url;
     }
 
     private static final java.util.Set<String> MEDIA_EXT = new java.util.HashSet<>(
@@ -593,7 +594,7 @@ final class PlayResolve {
                     if (!done.compareAndSet(false, true) || token.cancelled()) return;
                     jsonToken.cancel();
                     sniffToken.cancel();
-                    resolved.url = winUrl;
+                    resolved.url = normalizeUrl(winUrl);
                     resolved.headers = winHeaders == null
                             ? new HashMap<>() : winHeaders;
                     applyUrlAuth(resolved);

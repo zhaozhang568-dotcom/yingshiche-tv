@@ -186,8 +186,18 @@ public class DefaultConfig {
     }
 
     public static String checkReplaceProxy(String urlOri) {
+        if (urlOri == null) return null;
+        String address = ControlManager.get().getAddress(true);
+        if (address == null || address.isEmpty()) return urlOri;
         if (urlOri.startsWith("proxy://"))
-            return urlOri.replace("proxy://", ControlManager.get().getAddress(true) + "proxy?");
+            return urlOri.replace("proxy://", address + "proxy?");
+        // 解析/聚合常把别家壳的本地代理端口写死（如 127.0.0.1:12360/proxy?do=…），
+        // 本壳代理在 9978，照原样喂播放器必然连接被拒。只认本机 /proxy 路径，
+        // 参数原样保留；弹幕/Node 等本机其它路径不碰。
+        java.util.regex.Matcher m = Pattern.compile(
+                "^(https?://)(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?(/proxy\\?.*)$",
+                Pattern.CASE_INSENSITIVE).matcher(urlOri);
+        if (m.matches()) return address + m.group(4).substring(1);
         return urlOri;
     }
 
