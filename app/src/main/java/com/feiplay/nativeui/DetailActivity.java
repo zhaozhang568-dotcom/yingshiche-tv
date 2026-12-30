@@ -194,7 +194,7 @@ public class DetailActivity extends TvActivity {
     private String pendingAutoSwitchReason;
     private long backgroundSince = 0;
     private long lastWatchdogAt = 0;
-    private long startupSince = 0;      // 本集起播请求发出时刻（解析也算等待）
+    private long startupSince = 0;      // 起播计时起点：解析阶段从请求算、真正起播时重置
     private boolean awaitingStart = false; // 还没出画（解析/起播缓冲中）
     private boolean playResolving = false; // 本集还在解析（看门狗给足解析等待）
     private long bufferingSince = 0;    // 播放中进入缓冲的时刻，0=没在缓冲
@@ -7138,7 +7138,9 @@ public class DetailActivity extends TvActivity {
             startPos = Math.min(startPos, Math.max(0, knownDur - margin));
         }
         awaitingStart = true;
-        if (startupSince == 0) startupSince = System.currentTimeMillis();
+        // 起播计时无条件从现在算：解析耗时不算进起播等待，
+        // 解析跑了几十秒才成功时不许立刻被起播档位误判换源
+        startupSince = System.currentTimeMillis();
         // 有磁盘预缓存分片时走只读缓存消费（helper 内 hasCachedData 判定），无则直连
         androidx.media3.exoplayer.source.MediaSource source = cacheKey != null
                 ? ExoMediaSourceHelper.getInstance(this)
@@ -7321,11 +7323,14 @@ public class DetailActivity extends TvActivity {
                 : (pos * 100 >= effectiveEnd * 60 || wallRemaining <= 60_000);
         if (!l1) return;
         // 解析卡住超 90 秒视为失败走退避，不许 resolving 标志把预载永久堵死
-        // （解析等待已拉长：JSON 35 秒+嗅探单候选 30 秒，45 秒会误杀慢解析）
+        // （解析等待已拉长：JSON 35 秒+嗅探单候选 30 秒，45 秒会误杀慢解析）。
+        // 超时同步取消解析令牌：不取消的话旧解析/嗅探还在后台跑、
+        // 占着解析池和嗅探会话，新预载和点播解析一起被拖慢。
         if (preloadResolving && preloadResolveStartedAt > 0
                 && System.currentTimeMillis() - preloadResolveStartedAt > 90_000) {
             preloadResolving = false;
             preloadGeneration++;
+            if (preloadResolveToken != null) preloadResolveToken.cancel();
             notePreloadFailure(next);
         }
         boolean preloadBackoff = preloadFailForIdx == next
@@ -7675,9 +7680,10 @@ public class DetailActivity extends TvActivity {
         }
         // 解析等待给足：JSON 解析+网页嗅探本身就可能跑几十秒，
         // 解析中途不许看门狗抢先换源（默认档 45 秒会误触发）；
-        // 解析阶段至少等 120 秒，解析完起播缓冲仍按等待档位。
+        // 解析阶段至少等 180 秒，解析完起播计时重置（startPlayback），
+        // 起播缓冲仍按等待档位。
         long startupWaitMs = Math.max(waitSec[0] * 1000L,
-                playResolving ? 120_000L : 0L);
+                playResolving ? 180_000L : 0L);
         if (awaitingStart && startupSince > 0
                 && now - startupSince > startupWaitMs) {
             startAutoSwitch("起播等太久");
@@ -8264,12 +8270,10 @@ public class DetailActivity extends TvActivity {
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int code = event.getKeyCode();
             if (code == KeyEvent.KEYCODE_BACK) {
-                // 返回先停在飞的解析/嗅探/自动换源：失败换源时多路搜索
-                // 和隐藏 WebView 还在跑，不停就卡半天才返回。
-                cancelAutoSwitch();
-                if (playResolveToken != null) playResolveToken.cancel();
-                if (preloadResolveToken != null) preloadResolveToken.cancel();
-                WebSniffer.cancelActive();
+                // 返回分层先行：关面板/藏控件/退全屏只是收界面，
+                // 不取消正在进行的解析/嗅探/自动换源（旧版无条件先
+                // 取消，解析中按返回关个面板就把起播误杀、状态还
+                // 不复位挂着等看门狗）。
                 if (fullscreen && cancelSegmentPrompt()) return true; // 智能跳过倒计时先取消
                 if (panelVisible()) {
                     // 子面板返回回上一级面板（从哪进回哪），一级面板才收回胶囊。
@@ -8277,7 +8281,7 @@ public class DetailActivity extends TvActivity {
                     else closePanel();
                     return true;
                 }
-                // 返回分层（照原版蜂蜜）：面板先关 → 底部栏在先藏栏 → 栏没了才退小屏
+                // 返回分层：面板先关 → 底部栏在先藏栏 → 栏没了才退小屏
                 if (fullscreen && controlsVisible) {
                     setControlsVisible(false);
                     playerFrame.requestFocus();
@@ -8287,6 +8291,23 @@ public class DetailActivity extends TvActivity {
                     return true;
                 }
                 if (fullscreen) { setFullscreen(false); return true; }
+                // 真正退页（自动换源中也走这里）：才停在飞的解析/
+                // 嗅探/自动换源，失败换源时多路搜索和隐藏 WebView
+                // 还在跑，不停就卡半天才返回。取消时状态一并复位
+                // 并刷状态行，不留 awaitingStart 挂着误触发看门狗。
+                boolean wasAutoSwitching = autoSwitching;
+                boolean wasResolving = playResolving || awaitingStart;
+                cancelAutoSwitch();
+                if (playResolveToken != null) playResolveToken.cancel();
+                if (preloadResolveToken != null) preloadResolveToken.cancel();
+                WebSniffer.cancelActive();
+                awaitingStart = false;
+                playResolving = false;
+                startupSince = 0;
+                bufferingSince = 0;
+                if (statusTv != null && (wasAutoSwitching || wasResolving))
+                    statusTv.setText(wasAutoSwitching
+                            ? "已取消自动换源" : "已取消解析，可按刷新重试");
                 return super.dispatchKeyEvent(event);
             }
             if (dramaMode && code == KeyEvent.KEYCODE_MENU && !panelVisible()) {
