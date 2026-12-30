@@ -6,6 +6,7 @@ import android.text.TextUtils;
 
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.bean.ParseBean;
+import com.github.tvbox.osc.server.RemoteServer;
 import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.parser.JsonParallel;
 
@@ -20,7 +21,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
@@ -582,11 +582,13 @@ final class PlayResolve {
                 return;
             }
         }
-        // 接口要解析列表（jx=1 / VIP flag，如腾讯视频线）时照手机端
-        // 超级解析竞速：JSON 并发与默认解析嗅探谁先拿到验活通过的
-        // 地址谁起播（见下面 type0 分支）。指定解析器（parse:名字）
-        // 已在上面处理，
-        // playUrl 非空的源解析前缀不走这条。
+        // 接口要解析列表（jx=1 / VIP flag，如腾讯视频线）时串行解析：
+        // JSON 并发先跑完，赢家直接起播；只有 JSON 明确失败、或赢家
+        // 本地地址探活明确 404/410，才落默认解析网页嗅探兜底。
+        // 不再并行竞速嗅探抢答：嗅探赢家不验活、JSON 好地址被探活
+        // 误杀后落嗅探再失败换源，就是之前起播失败的根因。
+        // 指定解析器（parse:名字）已在上面处理，playUrl 非空的
+        // 源解析前缀不走这条。
         boolean userJxList = result.optInt("jx", 0) == 1
                 || (playUrl.isEmpty()
                         && isVipFlag(effectiveFlag));
@@ -611,91 +613,24 @@ final class PlayResolve {
             } catch (Throwable ignored) {}
             if (def != null && def.getType() == 0
                     && !TextUtils.isEmpty(def.getUrl())) {
-                // 不能只跑默认 type0 网页嗅探：嗅探候选逐个试、单候选
-                // 等待又长，之前 JSON 并发秒回的腾讯线会被拖成半天
-                // 嗅探。照手机端超级解析的竞速口径：JSON 并发先跑，
-                // 2.5 秒没结果才把默认解析嗅探并行拉起来兜底，
-                // 谁先拿到验活通过的地址谁起播，另一边立刻取消。
-                // JSON 赢家是本地死地址（探活不过）不算赢，等嗅探；
-                // 两边都失败才报错/直连，不再串行等满两段。
                 final ParseBean defBean = def;
                 Map<String, String> defHeaders = parseBeanHeaders(defBean);
                 final Map<String, String> sniffHeaders =
                         defHeaders.isEmpty() ? mainHeaders : defHeaders;
                 final String sniffClick =
                         TextUtils.isEmpty(click) ? defBean.getClick() : click;
-                Token jsonToken = new Token();
-                Token sniffToken = new Token();
-                token.setCancelAction(() -> {
-                    jsonToken.cancel();
-                    sniffToken.cancel();
-                });
-                boolean[] done = {false};
-                boolean[] jsonDone = {false};
-                boolean[] sniffStarted = {false};
-                boolean[] sniffDone = {false};
-                String[] sniffError = {null};
-                Runnable[] startSniffRace = new Runnable[1];
-                Runnable[] finishIfBothFailed = new Runnable[1];
-                finishIfBothFailed[0] = () -> {
-                    if (done[0] || token.cancelled()) return;
-                    if (!jsonDone[0] || !sniffDone[0]) return;
-                    done[0] = true;
-                    if (isWebPage(pageUrl)) {
-                        cb.onDone(null, TextUtils.isEmpty(sniffError[0])
-                                ? "网页嗅探没找到视频，换一条线路"
-                                : sniffError[0], true);
-                    } else {
-                        if (stage != null) stage.onStage("direct");
-                        resolved.url = attachSiteKey(pageUrl, sourceKey);
-                        resolved.headers = urlHeaders == null
-                                ? new HashMap<>() : urlHeaders;
-                        applyUrlAuth(resolved);
-                        cb.onDone(resolved, null, false);
-                    }
-                };
-                startSniffRace[0] = () -> {
-                    if (done[0] || sniffStarted[0] || token.cancelled())
-                        return;
-                    sniffStarted[0] = true;
-                    if (stage != null) stage.onStage("sniff");
-                    webSniff(activity, sniffToken, pageUrl,
-                            defBean.getUrl(), sniffHeaders, sniffClick,
-                            sourceKey, interactive, defBean.getName(),
-                            (sniffedUrl, sniffedHeaders, sniffedFrom,
-                             error) -> {
-                                if (done[0] || token.cancelled()) return;
-                                if (!TextUtils.isEmpty(sniffedUrl)) {
-                                    done[0] = true;
-                                    jsonToken.cancel();
-                                    resolved.from = sniffedFrom == null
-                                            ? "" : sniffedFrom;
-                                    resolved.url = attachSiteKey(
-                                            normalizeUrl(sniffedUrl),
-                                            sourceKey);
-                                    resolved.headers =
-                                            sniffedHeaders == null
-                                                    ? new HashMap<>()
-                                                    : sniffedHeaders;
-                                    applyUrlAuth(resolved);
-                                    cb.onDone(resolved, null, false);
-                                } else {
-                                    sniffDone[0] = true;
-                                    sniffError[0] = error;
-                                    finishIfBothFailed[0].run();
-                                }
-                            });
-                };
                 if (stage != null) stage.onStage("json");
-                jsonParse(main, jsonToken, pageUrl, "", null,
+                jsonParse(main, token, pageUrl, "", null,
                         effectiveFlag,
                         (parsedUrl, parsedHeaders, parsedFrom) -> {
-                            if (done[0] || token.cancelled()) return;
+                            if (token.cancelled()) return;
                             if (TextUtils.isEmpty(parsedUrl)) {
-                                jsonDone[0] = true;
-                                // JSON 已失败就别再等延时，立刻嗅探
-                                startSniffRace[0].run();
-                                finishIfBothFailed[0].run();
+                                // JSON 明确失败才落网页嗅探兜底
+                                startSniff(activity, main, token, resolved,
+                                        pageUrl, defBean.getUrl(),
+                                        sniffHeaders, sniffClick,
+                                        sourceKey, interactive, stage,
+                                        urlHeaders, defBean.getName(), cb);
                                 return;
                             }
                             String candidate = attachSiteKey(
@@ -704,12 +639,11 @@ final class PlayResolve {
                                     parsedHeaders == null
                                             ? new HashMap<>()
                                             : parsedHeaders;
-                            probeLoopback(main, jsonToken, candidate,
+                            probeLoopback(main, token, candidate,
                                     candidateHeaders, ok -> {
-                                if (done[0] || token.cancelled()) return;
+                                if (token.cancelled()) return;
                                 if (ok) {
-                                    done[0] = true;
-                                    sniffToken.cancel();
+                                    // JSON 赢家直接起播，不等嗅探
                                     resolved.from = parsedFrom == null
                                             ? "" : parsedFrom;
                                     resolved.url = candidate;
@@ -717,14 +651,16 @@ final class PlayResolve {
                                     applyUrlAuth(resolved);
                                     cb.onDone(resolved, null, false);
                                 } else {
-                                    // 本地死地址不算赢，等嗅探兜底
-                                    jsonDone[0] = true;
-                                    startSniffRace[0].run();
-                                    finishIfBothFailed[0].run();
+                                    // 本地地址明确 404/410 才落嗅探兜底
+                                    startSniff(activity, main, token,
+                                            resolved, pageUrl,
+                                            defBean.getUrl(), sniffHeaders,
+                                            sniffClick, sourceKey,
+                                            interactive, stage, urlHeaders,
+                                            defBean.getName(), cb);
                                 }
                             });
                         });
-                main.postDelayed(() -> startSniffRace[0].run(), 2500);
                 return;
             }
             if (def != null && def.getType() != 0) {
@@ -790,7 +726,7 @@ final class PlayResolve {
                 // JSON 并发抢答只认第一个非空地址，不验活：赢家给的
                 // 本地代理地址在有些盒子上直接 404（处理器没挂上），
                 // 接受了就 EXO 出错、重解析还是它、切 MPV 同地址
-                // 还是 404。本地地址先探活，404 就当没解析成，
+                // 还是 404。本地地址先探活，明确 404/410 才当没解析成，
                 // 落到网页嗅探（默认解析器）兜底。远程地址不探，
                 // 防一次性签名地址被探活请求烧掉。
                 probeLoopback(main, token, candidate, candidateHeaders, ok -> {
@@ -857,9 +793,11 @@ final class PlayResolve {
                     });
     }
 
-    /** 本地 /proxy 地址没带 siteKey 时补上当前站源：本壳 proxyLocal
-     *  靠它找对应爬虫处理 do=tencent 等动作，没带只能猜首页源，
-     *  猜错就 404。已带 siteKey 或非本地代理地址原样返回。 */
+    /** 本壳 RemoteServer 端口的 /proxy 地址没带 siteKey 时补上当前
+     *  站源：本壳 proxyLocal 靠它找对应爬虫处理 do=tencent 等动作，
+     *  没带只能猜首页源，猜错就 404。外部 JAR/Node 自己在本机起的
+     *  本地代理（别的端口）不追加、不动它的地址；已带 siteKey 或
+     *  非本地代理地址原样返回。 */
     static String attachSiteKey(String url, String sourceKey) {
         if (TextUtils.isEmpty(url) || TextUtils.isEmpty(sourceKey)) return url;
         try {
@@ -869,7 +807,8 @@ final class PlayResolve {
                     || "localhost".equalsIgnoreCase(host)
                     || "::1".equals(host);
             String path = uri.getPath();
-            if (!loopback || path == null || !path.endsWith("/proxy"))
+            if (!loopback || uri.getPort() != RemoteServer.serverPort
+                    || path == null || !path.endsWith("/proxy"))
                 return url;
             String query = uri.getRawQuery();
             if (query != null && query.contains("siteKey=")) return url;
@@ -884,9 +823,12 @@ final class PlayResolve {
         void onResult(boolean ok);
     }
 
-    /** 本地地址探活：非本地地址直接放行；本地地址 GET 一次，
-     *  2xx/3xx 算活，4xx/5xx 或连不上算死。探活本身出意外放行，
-     *  不因探活把能播的地址误杀。主线程回调。 */
+    /** 本地地址探活（fail-open）：非本地地址直接放行；本地地址
+     *  GET 一次，只有明确 404/410 才判死落嗅探。超时、连不上、
+     *  5xx、重定向一律放行给播放器真播，不拿探活误杀好地址
+     *  （探活 4 秒超时/重定向/m3u8 头判定误杀后落嗅探失败换源，
+     *  是之前起播失败的根因之一）。不读响应体、不跟重定向，
+     *  防烧掉一次性签名地址。主线程回调。 */
     private static void probeLoopback(Handler main, Token token, String url,
                                       Map<String, String> headers,
                                       ProbeCallback cb) {
@@ -906,6 +848,7 @@ final class PlayResolve {
                     conn = (HttpURLConnection) new URL(url).openConnection();
                     conn.setConnectTimeout(4000);
                     conn.setReadTimeout(4000);
+                    conn.setInstanceFollowRedirects(false);
                     conn.setRequestProperty("User-Agent",
                             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                                     + "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -924,29 +867,10 @@ final class PlayResolve {
                         }
                     }
                     int code = conn.getResponseCode();
-                    ok = code >= 200 && code < 400;
-                    if (ok) {
-                        // 状态码 200 也可能是代理回的纯文本错误页：
-                        // m3u8 地址必须真回播放列表才算活，否则落嗅探
-                        // 用默认解析器兜底，不拿错误页去起播换源。
-                        boolean wantM3u8 = url.contains("kind=m3u8")
-                                || url.contains(".m3u8");
-                        try (InputStream in = conn.getInputStream()) {
-                            byte[] buf = new byte[512];
-                            int n = in.read(buf);
-                            if (wantM3u8) {
-                                String head = n > 0
-                                        ? new String(buf, 0, n, "UTF-8")
-                                        : "";
-                                ok = head.contains("#EXTM3U");
-                            }
-                        } catch (Throwable ignored) {
-                            if (wantM3u8) ok = false;
-                        }
-                    }
+                    ok = code != 404 && code != 410;
                 } catch (Throwable e) {
-                    // 连不上本地代理 = 地址是死的，落嗅探兜底
-                    ok = false;
+                    // 超时/异常一律放行，交给播放器真播判定
+                    ok = true;
                 } finally {
                     if (conn != null) conn.disconnect();
                 }
@@ -1126,6 +1050,10 @@ final class PlayResolve {
             if (flags == null) return false;
             for (int i = 0; i < flags.length(); i++) {
                 String f = flags.optString(i);
+                // 空串条目跳过：flag.contains("") 恒真，会把任意
+                // 解析器误判成匹配当前线路
+                if (f == null || f.trim().isEmpty()) continue;
+                f = f.trim();
                 if (flag.equals(f) || flag.contains(f) || f.contains(flag))
                     return true;
                 // ext 里常写 qq/qiyi/youku/mgtv，线路 flag 是中文名
