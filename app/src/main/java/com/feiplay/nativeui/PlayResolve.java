@@ -574,8 +574,23 @@ final class PlayResolve {
                         && isVipFlag(result.optString("flag", "")));
         if (userJxList && specifiedName.isEmpty() && playUrl.isEmpty()) {
             ParseBean def = null;
-            try { def = ApiConfig.get().getDefaultParse(); }
-            catch (Throwable ignored) {}
+            try {
+                def = ApiConfig.get().getDefaultParse();
+                // 解析器 ext 里声明了处理这个 flag（如腾讯视频）的
+                // type0 优先（如手机端提示的 4K官解）：TV 默认解析
+                // 是自动选的，不一定就是它，按 flag 对上才算调用对。
+                String flag = result.optString("flag", "");
+                List<ParseBean> beans =
+                        ApiConfig.get().getParseBeanList();
+                if (beans != null) for (ParseBean b : beans) {
+                    if (b != null && b.getType() == 0
+                            && !TextUtils.isEmpty(b.getUrl())
+                            && parserMatchesFlag(b, flag)) {
+                        def = b;
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {}
             if (def != null && def.getType() == 0
                     && !TextUtils.isEmpty(def.getUrl())) {
                 startSniff(activity, main, token, resolved,
