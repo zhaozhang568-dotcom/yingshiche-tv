@@ -66,6 +66,21 @@ public class Utils {
      * User-Agent/Referer/Cookie（顶层与 header/headers 对象里），
      * 一份到底，不拼源 headers、不强制改 UA/Referer。
      */
+    public static JSONObject fixJsonVodHeader(JSONObject headers, String input, String url) throws JSONException {
+        if (headers == null)
+            headers = new JSONObject();
+        if (input.contains("www.mgtv.com")) {
+            headers.put("Referer", " ");
+            headers.put("User-Agent", " Mozilla/5.0");
+        } else if (url.contains("titan.mgtv")) {
+            headers.put("Referer", " ");
+            headers.put("User-Agent", " Mozilla/5.0");
+        } else if (input.contains("bilibili")) {
+            headers.put("Referer", " https://www.bilibili.com/");
+            headers.put("User-Agent", " " + UaWinChrome);
+        }
+        return headers;
+    }
     public static JSONObject jsonParse(String input, String json) throws JSONException {
         JSONObject jsonPlayData = new JSONObject(json);
         JSONObject data = jsonPlayData.optJSONObject("data");
@@ -84,6 +99,7 @@ public class Utils {
         JSONObject headers = new JSONObject();
         collectWinnerHeader(headers, jsonPlayData);
         if (data != null) collectWinnerHeader(headers, data);
+        headers = Utils.fixJsonVodHeader(headers, input, url);
         JSONObject taskResult = new JSONObject();
         taskResult.put("header", headers);
         String playUrl = jsonPlayData.optString("playUrl",

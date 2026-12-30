@@ -199,7 +199,7 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
 //                    libLoader.loadLibrary("ijksdl");
 //                    libLoader.loadLibrary("ijkplayer");
                 } catch (Throwable e) {
-                    // 不吞错：库缺件/架构不对必须让手动入口明确报错，
+                    // TV 适配保留：库缺件/架构不对必须让手动入口明确报错，
                     // 不能假装已加载后在 native_init 处无声崩掉
                     mIsLibLoaded = false;
                     if (e instanceof UnsatisfiedLinkError) throw (UnsatisfiedLinkError) e;

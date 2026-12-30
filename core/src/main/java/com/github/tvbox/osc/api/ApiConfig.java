@@ -93,6 +93,8 @@ public class ApiConfig {
     private List<IJKCode> ijkCodes;
     private String spider = null;
     private String currentPyKey = "";
+    // 手机端同款：当前播放站源，proxyLocal 无 siteKey 时按它分发
+    private volatile String currentPlaySourceKey = "";
     private String currentLivePyKey = "";
     private String loadedLiveConfigUrl = "";
     // 刷新真拉新：调用方（首页/直播长按刷新、设置回来）都传 useCache=true，
@@ -2410,55 +2412,68 @@ public class ApiConfig {
     }
 
     /**
-     * 本地 proxy 分流（整段重写，照参考实现顺序）：
-     * 1) 请求自带 siteKey 的站 spider 最高（py/js 站走自己的爬虫，
-     *    type3 走 spider.proxy）；只认请求自带的 siteKey，
-     *    不注入当前播放站源冒充，不按首页源猜。
-     * 2) do=js/py 明确分流进 js/py 爬虫。
-     * 3) 其余（do=tencent/qiyi/youku 等）逐个 jar 试全局处理器。
-     * 4) 直连兜底。
-     * 站 spider 抛错/返回空继续往下落，不直接 404。
-     * 返回 Object[] 第四项 headers 由服务端透传。
+     * 本地 proxy 分发（照手机端 ApiConfig.proxyLocal 顺序搬入）：
+     * 当前播放站源（setCurrentPlaySourceKey）兜底 siteKey；
+     * 带 siteKey 的 py/js 按该站爬虫；type3 站 spider 优先，
+     * 其次 jar 全局处理器，再直连兜底；do=js/py/live 分流。
+     * TV 适配：站 spider 抛错/返回空继续往下落 jar/直连，
+     * 不直接 404（保留 TV 既有容错）；无 VPM 模块桥。
      */
     public Object[] proxyLocal(Map<String, String> param) {
         if (param == null) return null;
+        SourceBean source = getCurrentProxySource(param);
+        String api = source == null || source.getApi() == null ? "" : source.getApi();
         String siteKey = param.get("siteKey");
         String action = param.get("do");
 
-        if (!TextUtils.isEmpty(siteKey)) {
-            SourceBean source = getSource(siteKey);
-            Object[] byKey = proxyBySiteKey(source, siteKey, param);
-            if (byKey != null) return byKey;
-            if (source != null && source.getType() == 3
-                    && !isLiveSpiderApi(source.getApi() == null
-                            ? "" : source.getApi())) {
-                try {
-                    Object[] result = getCSP(source).proxy(param);
-                    if (result != null) return result;
-                } catch (Throwable th) {
-                    LOG.e("echo-proxy site spider error: " + th.getMessage());
-                }
+        Object[] byKey = proxyBySiteKey(source, siteKey, param);
+        if (byKey != null) return byKey;
+
+        boolean isJs = "js".equals(action);
+        boolean isPy = "py".equals(action);
+        boolean isLive = Hawk.get(HawkConfig.PLAYER_IS_LIVE, false);
+        boolean isApiJs = api.contains(".js");
+        boolean isApiPy = api.contains(".py");
+
+        boolean canUseType3 = !TextUtils.isEmpty(siteKey)
+                && source != null && source.getType() == 3
+                && !isJs && !isPy && !isLive && !isApiJs && !isApiPy;
+        if (canUseType3) {
+            try {
+                Object[] result = getCSP(source).proxy(param);
+                if (result != null) return result;
+            } catch (Throwable th) {
+                LOG.e("echo-proxy site spider error: " + th.getMessage());
             }
-        }
-
-        if ("js".equals(action)) {
             try {
-                Object[] result = jsLoader().proxyInvoke(param);
+                Object[] result = jarLoader().proxyInvoke(param);
                 if (result != null) return result;
             } catch (Throwable ignored) {}
-        } else if ("py".equals(action)) {
-            try {
-                Object[] result = pyLoader().proxyInvoke(param,
-                        getCurrentPyKey());
-                if (result != null) return result;
-            } catch (Throwable ignored) {}
+            return proxyDirect(param);
         }
 
+        if (isJs) {
+            try { return jsLoader().proxyInvoke(param); }
+            catch (Throwable ignored) { return null; }
+        }
+        if (isLive) {
+            String liveApi = currentLiveSpider != null ? currentLiveSpider : "";
+            try {
+                if (liveApi.contains(".py"))
+                    return pyLoader().proxyInvoke(param, currentLivePyKey);
+                if (liveApi.contains(".js"))
+                    return jsLoader().proxyInvoke(param);
+                return jarLoader().proxyInvoke(param);
+            } catch (Throwable ignored) { return null; }
+        }
+        if (isPy || isApiPy) {
+            try { return pyLoader().proxyInvoke(param, getCurrentPyKey()); }
+            catch (Throwable ignored) { return null; }
+        }
         try {
             Object[] result = jarLoader().proxyInvoke(param);
             if (result != null) return result;
         } catch (Throwable ignored) {}
-
         return proxyDirect(param);
     }
 
@@ -2512,8 +2527,31 @@ public class ApiConfig {
         }
     }
 
-    /** do=py 用最近实际用过的 py 站，不按首页源猜。 */
+    private SourceBean getCurrentProxySource(Map<String, String> param) {
+        String siteKey = param.get("siteKey");
+        if (TextUtils.isEmpty(siteKey)) {
+            siteKey = currentPlaySourceKey;
+            if (!TextUtils.isEmpty(siteKey)) param.put("siteKey", siteKey);
+        }
+        SourceBean sourceBean = TextUtils.isEmpty(siteKey) ? null : getSource(siteKey);
+        return sourceBean == null ? getHomeSourceBean() : sourceBean;
+    }
+
+    public void setCurrentPlaySourceKey(String sourceKey) {
+        currentPlaySourceKey = sourceKey == null ? "" : sourceKey;
+    }
+
     private String getCurrentPyKey() {
+        SourceBean sourceBean = getCurrentProxySource(new HashMap<String, String>());
+        if (sourceBean != null && sourceBean.getApi() != null
+                && sourceBean.getApi().contains(".py")) {
+            if (!sourceBean.getKey().equals(currentPyKey)) {
+                currentPyKey = sourceBean.getKey();
+                pyLoader().getSpider(currentPyKey, sourceBean.getApi(), sourceBean.getExt());
+                pyLoader().setRecentPyKey(currentPyKey);
+            }
+            return currentPyKey;
+        }
         return currentPyKey;
     }
 

@@ -13,6 +13,7 @@ import androidx.media3.decoder.ffmpeg.FfmpegLibrary;
 import androidx.media3.exoplayer.DecoderCounters;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import xyz.doikki.videoplayer.player.PlaybackEventLog;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -47,6 +48,7 @@ public final class MobilePlaybackDiagnostics implements AnalyticsListener {
         latestRenderedFps = 0;
         videoFormat = null;
         videoDecoderCounters = null;
+        PlaybackEventLog.clear();
     }
 
     @Override
@@ -64,34 +66,40 @@ public final class MobilePlaybackDiagnostics implements AnalyticsListener {
 
     @Override
     public void onVideoCodecError(EventTime time, Exception error) {
+        PlaybackEventLog.log("视频编解码器告警 " + error.getClass().getSimpleName());
         Log.w("Koreplay-codec", "video codec warning: " + error.getClass().getSimpleName());
     }
 
     @Override
     public void onVideoDecoderInitialized(EventTime time, String name, long at, long duration) {
         videoDecoder = name;
+        PlaybackEventLog.log("视频解码器初始化 " + name);
         Log.i("Koreplay-decoder", "video=" + name);
     }
 
     @Override
     public void onAudioDecoderInitialized(EventTime time, String name, long at, long duration) {
         audioDecoder = name;
+        PlaybackEventLog.log("音频解码器初始化 " + name);
         Log.i("Koreplay-decoder", "audio=" + name);
     }
 
     @Override
     public void onVideoInputFormatChanged(EventTime time, Format format, @Nullable DecoderReuseEvaluation reuse) {
         videoFormat = format;
+        PlaybackEventLog.log("视频流 " + describeFormat(format));
         Log.i("Koreplay-decoder", "videoFormat=" + Format.toLogString(format));
     }
 
     @Override
     public void onAudioInputFormatChanged(EventTime time, Format format, @Nullable DecoderReuseEvaluation reuse) {
         audioTrackInfo = describeFormat(format);
+        PlaybackEventLog.log("音频流 " + audioTrackInfo);
     }
 
     @Override
     public void onAudioUnderrun(EventTime time, int bufferSize, long bufferSizeMs, long elapsedSinceLastFlushMs) {
+        PlaybackEventLog.log("音频欠载（卡顿/无声的可能原因）");
     }
 
     @Override
@@ -134,10 +142,13 @@ public final class MobilePlaybackDiagnostics implements AnalyticsListener {
                 }
             }
         }
+        PlaybackEventLog.log("轨道就绪：视频 " + video + " 条，音频 " + audio + " 条"
+                + (unsupportedAudio > 0 ? "（其中 " + unsupportedAudio + " 条设备不支持）" : ""));
         if (audio > 0) {
             audioTrackInfo = audioDetail.toString();
         } else {
             audioTrackInfo = "未识别到音轨";
+            PlaybackEventLog.log("警告：媒体中没有任何音轨");
         }
     }
 
@@ -154,18 +165,22 @@ public final class MobilePlaybackDiagnostics implements AnalyticsListener {
     @Override
     public void onPlayerError(EventTime time, PlaybackException failure) {
         error = failure.getErrorCodeName();
+        PlaybackEventLog.log("播放错误 " + error);
         Throwable cause = failure.getCause();
         while (cause != null) {
+            PlaybackEventLog.log("错误原因 " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
             cause = cause.getCause();
         }
     }
 
     public void onSoftwareRecovery() {
         recovery = "视频解码失败后已尝试 FFmpeg";
+        PlaybackEventLog.log("硬解失败，自动切 FFmpeg 软解重试");
         Log.i("Koreplay-decoder", "recovery=ffmpeg-video");
     }
 
     public void onHlsRetry() {
+        PlaybackEventLog.log("容器解析失败，自动按 HLS 重试");
     }
 
     @Nullable public Format getVideoFormat() { return videoFormat; }

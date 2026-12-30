@@ -21,7 +21,7 @@ import androidx.media3.datasource.HttpUtil;
 import androidx.media3.datasource.TransferListener;
 import androidx.media3.common.util.Assertions;
 import androidx.media3.common.util.Util;
-import java.util.function.Predicate;
+import com.google.common.base.Predicate;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -221,7 +221,7 @@ public final class OkHttpDataSource extends BaseDataSource implements HttpDataSo
 
         MediaType mediaType = responseBody.contentType();
         String contentType = mediaType != null ? mediaType.toString() : "";
-        if (contentTypePredicate != null && !contentTypePredicate.test(contentType)) {
+        if (contentTypePredicate != null && !contentTypePredicate.apply(contentType)) {
             closeConnectionQuietly();
             throw new InvalidContentTypeException(contentType, dataSpec);
         }

@@ -62,8 +62,8 @@ import java.util.regex.Pattern;
 
 
 import org.json.JSONObject;
-import com.yingshiche.player.ExoEngine;
-import com.yingshiche.player.PlaySpec;
+import com.yingshiche.mobileplayer.TvExoSource;
+import com.yingshiche.mobileplayer.TvPlaySpec;
 import java.util.TimeZone;
 
 /**
@@ -2543,7 +2543,7 @@ public class LiveActivity extends TvActivity {
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
         player = new ExoPlayer.Builder(this, renderers)
                 // 与详情同款选轨器：多音轨默认先语言再 AAC 优先
-                .setTrackSelector(new ExoEngine.DecodeTrackSelector(this))
+                .setTrackSelector(TvExoSource.decodeTrackSelector(this))
                 .setLoadControl(Ui.playerLoadControl())
                 .build();
         bindRenderView();
@@ -2743,7 +2743,7 @@ public class LiveActivity extends TvActivity {
                 if (e.getKey().equalsIgnoreCase("User-Agent")) hasUa = true;
             }
         }
-        if (!hasUa) reqHeaders.put("User-Agent", PlaySpec.PLAYBACK_UA);
+        if (!hasUa) reqHeaders.put("User-Agent", TvPlaySpec.PLAYBACK_UA);
         String fmt = format;
         if (TextUtils.isEmpty(fmt) && url.contains("/proxy?")
                 && (url.contains("type=live") || url.contains("type=play")
@@ -2756,7 +2756,7 @@ public class LiveActivity extends TvActivity {
             else if (lowerUrl.contains(".mpd")) fmt = "dash";
         }
         if (!TextUtils.isEmpty(fmt))
-            reqHeaders.put(PlaySpec.HEADER_FORMAT, fmt);
+            reqHeaders.put(TvPlaySpec.HEADER_FORMAT, fmt);
         if (!"hls".equals(format) || !url.equals(curPlayUrl)) retriedAsHls = false;
         curPlayUrl = url;
         curPlayHeaders = headers;
@@ -2776,7 +2776,7 @@ public class LiveActivity extends TvActivity {
             armFirstFrameWatchdog(8000L);
             armStallWatchdog(connectTimeoutMs());
         }
-        player.setMediaSource(ExoEngine.mediaSource(this, url, reqHeaders));
+        player.setMediaSource(TvExoSource.mediaSource(this, url, reqHeaders));
         player.prepare();
         player.setPlaybackSpeed(replayProgram != null ? replaySpeed : 1f);
         if (activityResumed && !resumePausedRecovery) {
@@ -3114,12 +3114,12 @@ public class LiveActivity extends TvActivity {
         if (headers != null) {
             for (Map.Entry<String, String> e : headers.entrySet()) {
                 if (e.getKey() == null || e.getValue() == null) continue;
-                if (e.getKey().equalsIgnoreCase(PlaySpec.HEADER_FORMAT)) continue;
+                if (e.getKey().equalsIgnoreCase(TvPlaySpec.HEADER_FORMAT)) continue;
                 try { rb.header(e.getKey(), e.getValue()); } catch (Throwable ignored) {}
                 if (e.getKey().equalsIgnoreCase("User-Agent")) hasUa = true;
             }
         }
-        if (!hasUa) rb.header("User-Agent", PlaySpec.PLAYBACK_UA);
+        if (!hasUa) rb.header("User-Agent", TvPlaySpec.PLAYBACK_UA);
     }
 
     private String fetchPrefetchText(okhttp3.OkHttpClient client, String url,

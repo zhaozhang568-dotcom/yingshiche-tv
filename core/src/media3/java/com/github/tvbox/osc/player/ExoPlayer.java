@@ -8,8 +8,11 @@ import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.LOG;
 import androidx.media3.common.C;
 import androidx.media3.common.DolbyVisionOutputPolicy;
+import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.common.Format;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.RenderersFactory;
@@ -33,6 +36,7 @@ import java.util.Set;
 
 import xyz.doikki.videoplayer.exo.ExoMediaPlayer;
 import xyz.doikki.videoplayer.exo.ShortDramaLoadControl;
+import xyz.doikki.videoplayer.exo.MobileDecodeTrackSelector;
 
 public class ExoPlayer extends ExoMediaPlayer {
 
@@ -75,9 +79,9 @@ public class ExoPlayer extends ExoMediaPlayer {
     @Override
     public void initPlayer() {
         com.github.tvbox.osc.security.ExecutionGuard.require("media3");
-        setDecodeModes(Hawk.get(AUDIO_DECODE_KEY, Hawk.get(HawkConfig.EXO_FFMPEG_AUDIO, false)
-                        ? 2 : 0),
-                Hawk.get(VIDEO_DECODE_KEY, 0));
+        setDecodeModes(Hawk.get(AUDIO_DECODE_KEY, Hawk.get(HawkConfig.EXO_FFMPEG_AUDIO, true)
+                        ? MobileDecodeTrackSelector.SOFTWARE : MobileDecodeTrackSelector.AUTO),
+                Hawk.get(VIDEO_DECODE_KEY, MobileDecodeTrackSelector.AUTO));
         super.initPlayer();
         mInternalPlayer.setTextOffsetMs(internalSubtitleDelayUs / 1000);
         mInternalPlayer.addListener(new Player.Listener() {
@@ -118,6 +122,7 @@ public class ExoPlayer extends ExoMediaPlayer {
     }
 
     /** 缓冲策略（EXO_BUFFER_MODE）：0 标准，1 快速起播，2 流畅优先 */
+    // TV 适配保留：32 位/小堆电视缓冲字节上限按堆封，手机逻辑其余照搬
     private static DefaultLoadControl buildLoadControl() {
         int mode = Hawk.get(HawkConfig.EXO_BUFFER_MODE, 0);
         DefaultLoadControl.Builder builder = new DefaultLoadControl.Builder();
@@ -164,7 +169,20 @@ public class ExoPlayer extends ExoMediaPlayer {
     }
 
     private RenderersFactory buildRenderersFactory(Context context) {
-        return new DefaultRenderersFactory(context)
+        DefaultRenderersFactory factory = new DefaultRenderersFactory(context) {
+            @Override
+            protected AudioSink buildAudioSink(
+                    Context context,
+                    boolean enableFloatOutput,
+                    boolean enableAudioOutputPlaybackParameters) {
+                return new DefaultAudioSink.Builder(context)
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParameters)
+                        .setAudioProcessors(new AudioProcessor[]{AudioCapture.createProcessor()})
+                        .build();
+            }
+        };
+        return factory
                 .setEnableDecoderFallback(true)
                 .setDolbyVisionOutputPolicy(dolbyVisionOutputPolicy)
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
@@ -177,10 +195,17 @@ public class ExoPlayer extends ExoMediaPlayer {
 
         List<Integer> rendererOrder = new ArrayList<>();
         for (int i = 0; i < mappedInfo.getRendererCount(); i++) rendererOrder.add(i);
+        MobileDecodeTrackSelector decodeSelector = trackSelector instanceof MobileDecodeTrackSelector
+                ? (MobileDecodeTrackSelector) trackSelector : null;
+        if (decodeSelector != null) rendererOrder.sort((a, b) -> Boolean.compare(
+                decodeSelector.prefersRenderer(mappedInfo.getRendererName(b), mappedInfo.getRendererType(b)),
+                decodeSelector.prefersRenderer(mappedInfo.getRendererName(a), mappedInfo.getRendererType(a))));
         Set<TrackGroup> seen = new HashSet<>();
         for (int rendererIndex : rendererOrder) {
             int type = mappedInfo.getRendererType(rendererIndex);
             if (type != C.TRACK_TYPE_AUDIO && type != C.TRACK_TYPE_VIDEO && type != C.TRACK_TYPE_TEXT) continue;
+            if (decodeSelector != null && type != C.TRACK_TYPE_TEXT
+                    && !decodeSelector.allowsRenderer(mappedInfo.getRendererName(rendererIndex), type)) continue;
 
             TrackGroupArray groups = mappedInfo.getTrackGroups(rendererIndex);
             for (int groupIndex = 0; groupIndex < groups.length; groupIndex++) {

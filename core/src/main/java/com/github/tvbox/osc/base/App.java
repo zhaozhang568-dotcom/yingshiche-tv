@@ -89,8 +89,7 @@ public class App extends MultiDexApplication {
             Hawk.put(HawkConfig.PLAYER_IS_LIVE, false);
         if (!Hawk.contains(HawkConfig.PLAY_TYPE)) {
             Hawk.put(HawkConfig.PLAY_TYPE, 2);
-        } else if (Hawk.get(HawkConfig.PLAY_TYPE, 2) == 0
-                || Hawk.get(HawkConfig.PLAY_TYPE, 2) == 1) { // IJK 库已删，旧值迁移 EXO
+        } else if (Hawk.get(HawkConfig.PLAY_TYPE, 2) == 0) { // 1=IJK 2=EXO 3=MPV 手动选择保留
             Hawk.put(HawkConfig.PLAY_TYPE, 2);
         }
         // 详细运行日志默认关闭：排查爬虫源 / 接口问题时用户自己去「设置 → 日志与诊断」打开

@@ -130,7 +130,7 @@
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity
-            android:name="com.yingshiche.player.EngineActivity"
+            android:name="com.yingshiche.mobileplayer.TvEngineActivity"
             android:exported="false"
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboardHidden" />
