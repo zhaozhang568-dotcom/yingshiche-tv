@@ -146,6 +146,9 @@ public class SettingsActivity extends TvActivity {
     private List<Row> pendingLogvarRows; // 弹幕页：预览卡建完再插 LogVar 组
     private boolean initialPanePending = false;
     private ScrollView logScroll; // 日志查看的独立滚动区（可聚焦，方向键滚动）
+    private static final int REQ_NODE_TREE = 4202;
+    private int pendingNodeImportSlot = -1; // 授权文件访问后自动续导入
+    private int pendingNodeImportPort = 0;
     private final java.util.Map<Integer, android.content.res.ColorStateList> rowColorCache =
             new java.util.HashMap<>();
 
@@ -3007,8 +3010,10 @@ public class SettingsActivity extends TvActivity {
         }
     }
     /** 表单：输入框 + 按钮行，焦点封顶，返回回右栏列表。 */
-    /** Node 项目入口：开放四个项目，各自目录/入口文件与独立端口，互不影响地启停。 */
+    /** Node 项目：照手机端导入关联原目录（不复制），也可手填路径启动；
+     *  四个项目各用各的端口，互不影响。 */
     private void showNodeProjectForm(int slot) {
+        formBackOverride = null;
         int defPort = YscNodeProject.defaultPort(slot);
         // 项目 1 兼容旧单项目存的路径/端口，其余槽位各存各的。
         String path = Prefs.str("ysc_node_project" + (slot + 1) + "_path",
@@ -3019,29 +3024,295 @@ public class SettingsActivity extends TvActivity {
         showForm(new String[]{"Node 项目 " + (slot + 1) + " 目录或入口文件 /storage/emulated/0/…",
                         "端口（四个项目各用各的，默认 " + defPort + "）"},
                 new String[]{path, port},
-                new String[]{"启动项目", "停止项目", "取消"}, r -> {
-                    if ("1".equals(r[0])) {
-                        YscNodeProject.stop(slot, msg -> { main.post(() -> {
-                            backToRightList(); setStatus(msg);
-                        }); return kotlin.Unit.INSTANCE; });
-                        return;
-                    }
-                    if (!"0".equals(r[0])) { backToRightList(); return; }
+                new String[]{"启动项目", "导入项目", "安装依赖", "停止项目", "日志", "取消"}, r -> {
                     String p = r.length > 1 ? r[1].trim() : "";
                     int pt;
                     try { pt = Integer.parseInt(r.length > 2 ? r[2].trim() : String.valueOf(defPort)); }
                     catch (Throwable e) { pt = defPort; }
                     if (pt < 1 || pt > 65535) pt = defPort;
+                    if ("3".equals(r[0])) {
+                        YscNodeProject.stop(slot, msg -> { main.post(() -> {
+                            backToRightList(); setStatus(msg);
+                        }); return kotlin.Unit.INSTANCE; });
+                        return;
+                    }
+                    if ("4".equals(r[0])) { showNodeProjectLog(slot); return; }
+                    if (!"0".equals(r[0]) && !"1".equals(r[0]) && !"2".equals(r[0])) {
+                        backToRightList(); return;
+                    }
+                    // 先存当前填写，授权/选目录回来不丢。
                     Hawk.put("ysc_node_project" + (slot + 1) + "_path", p);
                     Hawk.put("ysc_node_project" + (slot + 1) + "_port", String.valueOf(pt));
                     if (slot == 0) {
                         Hawk.put("ysc_node_project_path", p);
                         Hawk.put("ysc_node_project_port", String.valueOf(pt));
                     }
+                    if (!hasStorageAccess()) {
+                        // 照手机端：先授权文件访问，Node 才能直读原目录；
+                        // 导入授权回来自动续选目录，启动/安装回来再点一次。
+                        if ("1".equals(r[0])) {
+                            pendingNodeImportSlot = slot;
+                            pendingNodeImportPort = pt;
+                        }
+                        setStatus("先开启文件访问权限，Node 才能直接读取项目目录；"
+                                + "开启后返回本页" + ("1".equals(r[0]) ? "自动继续导入。" : "再点一次。"));
+                        requestStorageAccess();
+                        return;
+                    }
+                    if ("1".equals(r[0])) { launchNodeImport(slot, pt); return; }
                     backToRightList();
-                    setStatus("Node 项目 " + (slot + 1) + " 启动中…");
-                    YscNodeProject.start(this, slot, p, pt, msg -> { main.post(() -> setStatus(msg)); return kotlin.Unit.INSTANCE; });
+                    if ("2".equals(r[0])) {
+                        setStatus("Node 项目 " + (slot + 1) + " 安装依赖中…");
+                        YscNodeProject.installDependencies(this, slot, p,
+                                msg -> { main.post(() -> setStatus(msg));
+                                    return kotlin.Unit.INSTANCE; });
+                    } else {
+                        setStatus("Node 项目 " + (slot + 1) + " 启动中…");
+                        YscNodeProject.start(this, slot, p, pt,
+                                msg -> { main.post(() -> setStatus(msg));
+                                    return kotlin.Unit.INSTANCE; });
+                    }
                 });
+    }
+
+    /** 导入项目：系统目录选择器优先；盒子没有 DocumentsUI 时用内置
+     *  目录浏览器（照手机端兜底），选中只登记原目录不复制。 */
+    private void launchNodeImport(int slot, int port) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        boolean resolvable = false;
+        try {
+            resolvable = !getPackageManager().queryIntentActivities(intent,
+                    android.content.pm.PackageManager.MATCH_DEFAULT_ONLY).isEmpty();
+        } catch (Throwable ignored) {}
+        if (resolvable) {
+            pendingNodeImportSlot = slot;
+            pendingNodeImportPort = port;
+            try {
+                startActivityForResult(intent, REQ_NODE_TREE);
+                setStatus("选择 Node 项目根目录，导入只登记原目录，不复制文件。");
+                return;
+            } catch (Throwable ignored) {
+                pendingNodeImportSlot = -1;
+            }
+        }
+        String saved = Prefs.str("ysc_node_project" + (slot + 1) + "_path", "");
+        File start = saved.isEmpty() ? null : new File(YscNodeProject.normalizePath(saved));
+        if (start != null && start.isFile()) start = start.getParentFile();
+        if (start == null || !start.isDirectory())
+            start = android.os.Environment.getExternalStorageDirectory();
+        showNodeDirectoryBrowser(slot, port, start);
+    }
+
+    /** 内置目录浏览器：遥控上下选目录，首行选择当前目录，返回回项目表单。 */
+    private void showNodeDirectoryBrowser(int slot, int port, File dir) {
+        mode = MODE_FORM;
+        clearRightTransient();
+        reusePaneOnBack = false;
+        formInputs.clear();
+        formButtons.clear();
+        formBackOverride = () -> showNodeProjectForm(slot);
+        TextView head = Ui.text(this, "选择 Node 项目 " + (slot + 1) + " 目录", 18, Ui.TEXT);
+        head.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.bottomMargin = Ui.dp(this, 6);
+        transientArea.addView(head, hlp);
+        TextView cur = Ui.text(this, dir.getAbsolutePath()
+                + (new File(dir, "package.json").isFile() ? "（含 package.json）" : ""),
+                13, Ui.MUTED);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.bottomMargin = Ui.dp(this, 12);
+        transientArea.addView(cur, clp);
+        addNodeBrowserButton("选择此目录导入（只登记原目录，不复制）",
+                () -> importNodeDirectory(slot, port, dir));
+        File parent = dir.getParentFile();
+        if (parent != null)
+            addNodeBrowserButton(".. 上一级", () -> showNodeDirectoryBrowser(slot, port, parent));
+        File[] children = null;
+        try { children = dir.listFiles(); } catch (Throwable ignored) {}
+        java.util.List<File> dirs = new ArrayList<>();
+        if (children != null) {
+            for (File f : children)
+                if (f.isDirectory() && !f.getName().startsWith(".")) dirs.add(f);
+        }
+        dirs.sort((a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        for (File child : dirs) {
+            String mark = new File(child, "package.json").isFile() ? "  (含 package.json)" : "";
+            addNodeBrowserButton(child.getName() + mark,
+                    () -> showNodeDirectoryBrowser(slot, port, child));
+        }
+        if (dirs.isEmpty()) {
+            TextView empty = Ui.text(this, children == null
+                    ? "读不到这个目录，请确认文件访问权限已开启。"
+                    : "此目录下没有子目录，可直接选择此目录导入。", 13, Ui.MUTED);
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            elp.topMargin = Ui.dp(this, 8);
+            transientArea.addView(empty, elp);
+        }
+        addNodeBrowserButton("取消", () -> showNodeProjectForm(slot));
+        if (!formButtons.isEmpty()) {
+            formButtons.get(0).requestFocus();
+            formButtons.get(0).post(() -> formButtons.get(0).requestFocus());
+        }
+    }
+
+    private void addNodeBrowserButton(String text, Runnable click) {
+        Button b = Ui.capsule(this, text);
+        b.setTag("choiceV");
+        b.setBackground(cardBg(89, 14));
+        b.setTextColor(rowTextColor(Color.WHITE));
+        b.setTextSize(Ui.sp(this, 15));
+        b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        b.setPadding(Ui.dp(this, PAD_DP), Ui.dp(this, 12),
+                Ui.dp(this, PAD_DP), Ui.dp(this, 12));
+        b.setMinWidth(0);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, 8);
+        transientArea.addView(b, lp);
+        formButtons.add(b);
+        b.setOnClickListener(v -> click.run());
+        b.setOnFocusChangeListener((v, focused) -> {
+            if (focused) scrollRightTo(v);
+        });
+    }
+
+    /** 登记导入（后台识别 package.json/入口），成功回接口配置列表。 */
+    private void importNodeDirectory(int slot, int port, File dir) {
+        setStatus("正在识别项目目录…");
+        new Thread(() -> {
+            try {
+                YscNodeProject.ProjectInfo info =
+                        YscNodeProject.importProject(slot, dir.getAbsolutePath(), port);
+                main.post(() -> {
+                    if (isDestroyed()) return;
+                    finishAsyncForm("接口配置",
+                            "已导入 Node 项目 " + (slot + 1) + "：" + info.name
+                                    + "（原目录 " + info.directory + "，启动方式 "
+                                    + info.description + "，端口 " + port + "）"
+                                    + (info.warning.isEmpty() ? "，点项目行启动。"
+                                            : "。" + info.warning + "。"));
+                });
+            } catch (Throwable e) {
+                main.post(() -> {
+                    if (isDestroyed()) return;
+                    setStatus("导入失败：" + (e.getMessage() == null
+                            ? e.getClass().getSimpleName() : e.getMessage()));
+                    showNodeProjectForm(slot);
+                });
+            }
+        }, "node-import").start();
+    }
+
+    /** 项目日志：启动/安装输出与失败原因，上下滚动，返回回项目表单。 */
+    private void showNodeProjectLog(int slot) {
+        mode = MODE_FORM;
+        clearRightTransient();
+        reusePaneOnBack = false;
+        formInputs.clear();
+        formButtons.clear();
+        formBackOverride = () -> showNodeProjectForm(slot);
+        TextView head = Ui.text(this, "Node 项目 " + (slot + 1) + " 日志", 18, Ui.TEXT);
+        head.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.bottomMargin = Ui.dp(this, 10);
+        transientArea.addView(head, hlp);
+        String text = YscNodeProject.logText(slot);
+        if (text.isEmpty()) text = "暂无日志，启动或安装依赖后这里显示输出与失败原因。";
+        TextView tv = Ui.text(this, text, 12.5f, Ui.MUTED);
+        tv.setSingleLine(false);
+        tv.setTypeface(android.graphics.Typeface.MONOSPACE);
+        tv.setLineSpacing(0, 1.44f);
+        tv.setPadding(Ui.dp(this, 14), Ui.dp(this, 14),
+                Ui.dp(this, 14), Ui.dp(this, 14));
+        logScroll = new ScrollView(this);
+        logScroll.setFocusable(true);
+        logScroll.setVerticalScrollBarEnabled(false);
+        logScroll.setSmoothScrollingEnabled(false);
+        logScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        logScroll.setClipChildren(true);
+        logScroll.addView(tv, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        int avail = rightScroll.getHeight();
+        int logH = avail > 0 ? Math.max(Ui.dp(this, 200), avail - Ui.dp(this, 118))
+                : Ui.dp(this, 320);
+        transientArea.addView(logScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, logH));
+        Button back = Ui.capsule(this, "返回项目");
+        back.setBackground(cardBg(128, 14));
+        back.setTextColor(rowTextColor(Color.WHITE));
+        back.setTextSize(Ui.sp(this, 15));
+        back.setPadding(Ui.dp(this, 6), 0, Ui.dp(this, 6), 0);
+        back.setMinWidth(0);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 46));
+        blp.topMargin = Ui.dp(this, 14);
+        transientArea.addView(back, blp);
+        formButtons.add(back);
+        back.setOnClickListener(v -> showNodeProjectForm(slot));
+        logScroll.requestFocus();
+        logScroll.post(() -> logScroll.scrollTo(0, tv.getHeight()));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // 文件访问授权页返回且已开启：自动续上刚才的项目导入。
+        if (pendingNodeImportSlot >= 0 && hasStorageAccess()
+                && !isFinishing() && !isDestroyed()) {
+            int slot = pendingNodeImportSlot;
+            int port = pendingNodeImportPort > 0
+                    ? pendingNodeImportPort : YscNodeProject.defaultPort(slot);
+            pendingNodeImportSlot = -1;
+            main.post(() -> {
+                if (!isFinishing() && !isDestroyed()) launchNodeImport(slot, port);
+            });
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_NODE_TREE) return;
+        int slot = pendingNodeImportSlot;
+        int port = pendingNodeImportPort;
+        pendingNodeImportSlot = -1;
+        if (slot < 0) return;
+        if (port <= 0) port = YscNodeProject.defaultPort(slot);
+        Uri uri = data == null ? null : data.getData();
+        if (resultCode != RESULT_OK || uri == null) {
+            setStatus("已取消导入 Node 项目。");
+            showNodeProjectForm(slot);
+            return;
+        }
+        try {
+            getContentResolver().takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (Throwable ignored) {}
+        final int fSlot = slot, fPort = port;
+        setStatus("正在解析项目目录…");
+        new Thread(() -> {
+            try {
+                File dir = YscNodeProject.resolveTreeUri(this, uri);
+                main.post(() -> {
+                    if (!isDestroyed()) importNodeDirectory(fSlot, fPort, dir);
+                });
+            } catch (Throwable e) {
+                main.post(() -> {
+                    if (isDestroyed()) return;
+                    setStatus("导入失败：" + (e.getMessage() == null
+                            ? e.getClass().getSimpleName() : e.getMessage()));
+                    showNodeProjectForm(fSlot);
+                });
+            }
+        }, "node-import-uri").start();
     }
 
     private void showForm(String[] hints, String[] values, String[] buttons,
@@ -8513,6 +8784,8 @@ public class SettingsActivity extends TvActivity {
                 "修复：MPV 还是有声音画面卡住，调色改轻量方式，画面冻住自动换解码方式",
                 "修复：播放地址写死别家本地代理端口时换成本壳代理，解析线路能正常播放",
                 "版本提升：电视版 v1.7.6",
+                "更新：Node 项目新增导入项目，选目录登记原目录启动，可安装依赖、看项目日志",
+                "修复：Node 项目填写路径不能启动，识别 start 脚本和常见入口，失败给出具体原因",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
