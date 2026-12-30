@@ -225,21 +225,25 @@ object MobilePlayResolver {
         backend: Backend,
         allowInteractiveChallenge: Boolean = true,
     ): Result = coroutineScope {
-        val candidates = listOf(0, 1).flatMap { type ->
+        val candidates = listOf(1, 0).flatMap { type ->
             val all = configuration.parsers.filter { it.type == type }
             all.filter { it.matchesFlag(flag) }.ifEmpty { all }
         }
         if (candidates.isEmpty()) throw IOException("没有可用的网页或 JSON 解析器")
-        // Cold start: unlimited parallel WebViews/requests fail fast and all die.
-        // Cap concurrency and retry one round (what manual refresh used to do).
+        // TV: JSON and web-sniff candidates race concurrently, first success wins.
+        // Separate gates: type0 WebViews are slow on TV and must never occupy
+        // all permits and starve type1 JSON parsers behind them (that made
+        // super-parse look like serial web sniffing and EXO got sniff results).
+        // JSON gate 4, sniff gate 2; retry rounds unchanged.
         var failure: Throwable? = null
         repeat(3) { round ->
             if (round > 0) delay(800L * round)
-            val gate = Semaphore(4)
+            val jsonGate = Semaphore(4)
+            val sniffGate = Semaphore(2)
             val results = Channel<kotlin.Result<Result>>(Channel.UNLIMITED)
             val jobs = candidates.map { parser -> launch {
                 try {
-                    val result = gate.withPermit {
+                    val result = (if (parser.type == 1) jsonGate else sniffGate).withPermit {
                         resolveParser(parser, input, headers, sourceKey, flag, click.ifBlank { parser.click }, timeoutMs, configuration, backend, allowInteractiveChallenge)
                     }
                     results.send(kotlin.Result.success(result))
