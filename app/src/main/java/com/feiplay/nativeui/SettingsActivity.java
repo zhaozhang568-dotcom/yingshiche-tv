@@ -8786,6 +8786,7 @@ public class SettingsActivity extends TvActivity {
                 "版本提升：电视版 v1.7.6",
                 "更新：Node 项目新增导入项目，选目录登记原目录启动，可安装依赖、看项目日志",
                 "修复：Node 项目填写路径不能启动，识别 start 脚本和常见入口，失败给出具体原因",
+                "修复：Node 项目启动报缺少 libnode_runner.so，执行器与运行时文件随包补齐",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
