@@ -582,10 +582,10 @@ final class PlayResolve {
                 return;
             }
         }
-        // 接口要解析列表（jx=1 / VIP flag，如腾讯视频线）时照手机端：
-        // 只先跑默认解析器（如 4K解析），不让 JSON 并发抢答先拿一个
-        // 本地代理坏地址就起播、默认解析器根本轮不到。默认失败再落
-        // 后面的并发/嗅探兜底。指定解析器（parse:名字）已在上面处理，
+        // 接口要解析列表（jx=1 / VIP flag，如腾讯视频线）时照手机端
+        // 超级解析竞速：JSON 并发与默认解析嗅探谁先拿到验活通过的
+        // 地址谁起播（见下面 type0 分支）。指定解析器（parse:名字）
+        // 已在上面处理，
         // playUrl 非空的源解析前缀不走这条。
         boolean userJxList = result.optInt("jx", 0) == 1
                 || (playUrl.isEmpty()
@@ -611,13 +611,120 @@ final class PlayResolve {
             } catch (Throwable ignored) {}
             if (def != null && def.getType() == 0
                     && !TextUtils.isEmpty(def.getUrl())) {
-                Map<String, String> defHeaders = parseBeanHeaders(def);
-                startSniff(activity, main, token, resolved,
-                        pageUrl, def.getUrl(),
-                        defHeaders.isEmpty() ? mainHeaders : defHeaders,
-                        TextUtils.isEmpty(click) ? def.getClick() : click,
-                        sourceKey, interactive, stage, urlHeaders,
-                        def.getName(), cb);
+                // 不能只跑默认 type0 网页嗅探：嗅探候选逐个试、单候选
+                // 等待又长，之前 JSON 并发秒回的腾讯线会被拖成半天
+                // 嗅探。照手机端超级解析的竞速口径：JSON 并发先跑，
+                // 2.5 秒没结果才把默认解析嗅探并行拉起来兜底，
+                // 谁先拿到验活通过的地址谁起播，另一边立刻取消。
+                // JSON 赢家是本地死地址（探活不过）不算赢，等嗅探；
+                // 两边都失败才报错/直连，不再串行等满两段。
+                final ParseBean defBean = def;
+                Map<String, String> defHeaders = parseBeanHeaders(defBean);
+                final Map<String, String> sniffHeaders =
+                        defHeaders.isEmpty() ? mainHeaders : defHeaders;
+                final String sniffClick =
+                        TextUtils.isEmpty(click) ? defBean.getClick() : click;
+                Token jsonToken = new Token();
+                Token sniffToken = new Token();
+                token.setCancelAction(() -> {
+                    jsonToken.cancel();
+                    sniffToken.cancel();
+                });
+                boolean[] done = {false};
+                boolean[] jsonDone = {false};
+                boolean[] sniffStarted = {false};
+                boolean[] sniffDone = {false};
+                String[] sniffError = {null};
+                Runnable[] startSniffRace = new Runnable[1];
+                Runnable[] finishIfBothFailed = new Runnable[1];
+                finishIfBothFailed[0] = () -> {
+                    if (done[0] || token.cancelled()) return;
+                    if (!jsonDone[0] || !sniffDone[0]) return;
+                    done[0] = true;
+                    if (isWebPage(pageUrl)) {
+                        cb.onDone(null, TextUtils.isEmpty(sniffError[0])
+                                ? "网页嗅探没找到视频，换一条线路"
+                                : sniffError[0], true);
+                    } else {
+                        if (stage != null) stage.onStage("direct");
+                        resolved.url = attachSiteKey(pageUrl, sourceKey);
+                        resolved.headers = urlHeaders == null
+                                ? new HashMap<>() : urlHeaders;
+                        applyUrlAuth(resolved);
+                        cb.onDone(resolved, null, false);
+                    }
+                };
+                startSniffRace[0] = () -> {
+                    if (done[0] || sniffStarted[0] || token.cancelled())
+                        return;
+                    sniffStarted[0] = true;
+                    if (stage != null) stage.onStage("sniff");
+                    webSniff(activity, sniffToken, pageUrl,
+                            defBean.getUrl(), sniffHeaders, sniffClick,
+                            sourceKey, interactive, defBean.getName(),
+                            (sniffedUrl, sniffedHeaders, sniffedFrom,
+                             error) -> {
+                                if (done[0] || token.cancelled()) return;
+                                if (!TextUtils.isEmpty(sniffedUrl)) {
+                                    done[0] = true;
+                                    jsonToken.cancel();
+                                    resolved.from = sniffedFrom == null
+                                            ? "" : sniffedFrom;
+                                    resolved.url = attachSiteKey(
+                                            normalizeUrl(sniffedUrl),
+                                            sourceKey);
+                                    resolved.headers =
+                                            sniffedHeaders == null
+                                                    ? new HashMap<>()
+                                                    : sniffedHeaders;
+                                    applyUrlAuth(resolved);
+                                    cb.onDone(resolved, null, false);
+                                } else {
+                                    sniffDone[0] = true;
+                                    sniffError[0] = error;
+                                    finishIfBothFailed[0].run();
+                                }
+                            });
+                };
+                if (stage != null) stage.onStage("json");
+                jsonParse(main, jsonToken, pageUrl, "", null,
+                        effectiveFlag,
+                        (parsedUrl, parsedHeaders, parsedFrom) -> {
+                            if (done[0] || token.cancelled()) return;
+                            if (TextUtils.isEmpty(parsedUrl)) {
+                                jsonDone[0] = true;
+                                // JSON 已失败就别再等延时，立刻嗅探
+                                startSniffRace[0].run();
+                                finishIfBothFailed[0].run();
+                                return;
+                            }
+                            String candidate = attachSiteKey(
+                                    normalizeUrl(parsedUrl), sourceKey);
+                            Map<String, String> candidateHeaders =
+                                    parsedHeaders == null
+                                            ? new HashMap<>()
+                                            : parsedHeaders;
+                            probeLoopback(main, jsonToken, candidate,
+                                    candidateHeaders, ok -> {
+                                if (done[0] || token.cancelled()) return;
+                                if (ok) {
+                                    done[0] = true;
+                                    sniffToken.cancel();
+                                    resolved.from = parsedFrom == null
+                                            ? "" : parsedFrom;
+                                    resolved.url = candidate;
+                                    resolved.headers = candidateHeaders;
+                                    applyUrlAuth(resolved);
+                                    cb.onDone(resolved, null, false);
+                                } else {
+                                    // 本地死地址不算赢，等嗅探兜底
+                                    jsonDone[0] = true;
+                                    startSniffRace[0].run();
+                                    finishIfBothFailed[0].run();
+                                }
+                            });
+                        });
+                main.postDelayed(() -> startSniffRace[0].run(), 2500);
                 return;
             }
             if (def != null && def.getType() != 0) {
