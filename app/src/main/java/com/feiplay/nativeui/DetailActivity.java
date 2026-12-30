@@ -6980,8 +6980,8 @@ public class DetailActivity extends TvActivity {
                         if (generation != playGeneration) return;
                         if ("json".equals(stage))
                             statusTv.setText("正在网页解析「" + ep.name + "」…");
-                        else if ("sniff".equals(stage))
-                            statusTv.setText("正在网页嗅探「" + ep.name + "」…");
+                        else if ("parse".equals(stage))
+                            statusTv.setText("正在并发解析「" + ep.name + "」…");
                         else if ("direct".equals(stage))
                             statusTv.setText("解析没返回，试着直连播放…");
                     },
