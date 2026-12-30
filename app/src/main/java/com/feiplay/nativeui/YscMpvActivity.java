@@ -41,21 +41,12 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
     private Runnable startWatchdog;
     private int surfaceW = 0;
     private int surfaceH = 0;
-    // 画面冻住看门狗：以 avsync 偏离、vf 帧率塌陷、丢帧激增等真实信号判定，
-    // 自动降 vo/hwdec 阶梯。estimated-frame-number 声音在走它就涨，测不到冻帧，不用。
-    // 阶梯持久化键 v2：含义改为「健康播放验证可播后才存」，旧键直接弃用不读，
-    // 免得未验证的旧阶梯把后续播放钉死。
-    private static final String STAGE_KEY = "ysc_mpv_stage_v2";
+    // 画面冻住看门狗：声音在走（进度前进）但帧号不动，自动降 vo/hwdec 阶梯
     private int mpvStage = 0;
     private Runnable freezeWatchdog;
+    private long lastFrame = -1;
     private long lastPos = -1;
-    private long lastDropTotal = -1;
     private int freezeCount = 0;
-    private int healthyCount = 0;
-    private boolean stagePersisted = false;
-    private boolean largeChecked = false;
-    private long preparedAt = 0;
-    private long seekGraceUntil = 0;
     private boolean lutSuppressed = false;
 
     @Override
@@ -68,7 +59,7 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
         title = getIntent() == null ? "" : getIntent().getStringExtra("title");
         if (title == null) title = "";
         try {
-            Object v = Hawk.get(STAGE_KEY, null);
+            Object v = Hawk.get("ysc_mpv_stage", null);
             if (v instanceof Number) mpvStage = Math.max(0, Math.min(3, ((Number) v).intValue()));
         } catch (Throwable ignored) {}
         try {
@@ -127,11 +118,6 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
                 @Override public void onPrepared() {
                     runOnUiThread(() -> {
                         prepared = true;
-                        preparedAt = System.currentTimeMillis();
-                        healthyCount = 0;
-                        freezeCount = 0;
-                        lastPos = -1;
-                        lastDropTotal = -1;
                         try { Hawk.put("ysc_native_kernel_error", 0L); }
                         catch (Throwable ignored) {}
                         if (startWatchdog != null) {
@@ -155,36 +141,9 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
                         startFreezeWatchdog();
                     });
                 }
-                @Override public void onVideoSizeChanged(int width, int height) {
-                    // 持久化的软解阶梯遇大画面先跳回直出硬解，不被旧阶梯钉死；
-                    // 只查起播这一次，本会话内冻帧降到软解后不再弹回，避免来回跳
-                    if (largeChecked || width <= 0 || height <= 0) return;
-                    largeChecked = true;
-                    if (mpvStage == 3 && (width >= 1920 || height >= 1080)
-                            && player != null) {
-                        mpvStage = 0;
-                        lutSuppressed = false;
-                        stagePersisted = false;
-                        healthyCount = 0;
-                        freezeCount = 0;
-                        prepared = false;
-                        PlaybackEventLog.log("MPV 大画面 " + width + "x" + height
-                                + "，软解阶梯跳回直出硬解验证");
-                        status.setVisibility(View.VISIBLE);
-                        status.setText("正在换硬解播放…");
-                        player.applyDegradeStage(0);
-                    }
-                }
+                @Override public void onVideoSizeChanged(int width, int height) {}
             });
             player.setDegradeStage(mpvStage);
-            try {
-                android.graphics.Rect frame = holder.getSurfaceFrame();
-                if (frame != null && frame.width() > 0 && frame.height() > 0) {
-                    surfaceW = frame.width();
-                    surfaceH = frame.height();
-                    player.setSurfaceSize(surfaceW, surfaceH);
-                }
-            } catch (Throwable ignored) {}
             player.initPlayer();
             player.setDisplay(holder);
             player.setDataSource(url, headers);
@@ -214,11 +173,8 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
         if (w <= 0 || h <= 0 || (w == surfaceW && h == surfaceH)) return;
         surfaceW = w;
         surfaceH = h;
-        if (player == null) return;
-        // 所有阶梯尺寸变化都要更新：直出/copy/软解写 android-surface-size
-        // （直出不 detach，防把 vo 打冻）；embed 不写该项，靠重绑 Surface 更新
-        player.setSurfaceSize(w, h);
-        if (prepared && mpvStage != 0) {
+        // 直出/embed 阶梯起播期 detach/attach 会把 vo 打冻，只 copy/软解阶梯重绑
+        if (player != null && prepared && (mpvStage == 1 || mpvStage == 3)) {
             try {
                 player.setDisplay(null);
                 player.setDisplay(holder);
@@ -229,89 +185,47 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
 
     private void startFreezeWatchdog() {
         stopFreezeWatchdog();
+        lastFrame = -1;
         lastPos = -1;
-        lastDropTotal = -1;
         freezeCount = 0;
         freezeWatchdog = new Runnable() {
             @Override public void run() {
                 if (player == null || !prepared) return;
                 try {
-                    long now = System.currentTimeMillis();
                     Boolean pausedCache = player.mpvGetPropertyBoolean("paused-for-cache");
-                    // 暂停/缓冲/seek 中不误判：重置计数与丢帧基线，下一周期再看
-                    if (!player.isPlaying() || Boolean.TRUE.equals(pausedCache)
-                            || player.isBufferingState() || player.isSeekPending()
-                            || now < seekGraceUntil || now - preparedAt < 5000) {
+                    if (!player.isPlaying() || Boolean.TRUE.equals(pausedCache)) {
+                        lastFrame = -1;
                         lastPos = -1;
-                        lastDropTotal = -1;
                         freezeCount = 0;
                     } else {
+                        Long frame = player.mpvGetPropertyLong("estimated-frame-number");
                         long pos = player.getCurrentPosition();
-                        long posDelta = lastPos < 0 ? -1 : pos - lastPos;
-                        // 真实冻帧信号（任一命中即记一票，持续两个采样周期才降级）
-                        Double avsync = player.mpvGetPropertyDouble("avsync");
-                        Double vfFps = player.mpvGetPropertyDouble("estimated-vf-fps");
-                        Double containerFps =
-                                player.mpvGetPropertyDouble("container-fps");
-                        Long voDrop = player.mpvGetPropertyLong("frame-drop-count");
-                        Long decDrop =
-                                player.mpvGetPropertyLong("decoder-frame-drop-count");
-                        long dropTotal = (voDrop == null ? 0 : voDrop)
-                                + (decDrop == null ? 0 : decDrop);
-                        long dropDelta = (voDrop == null && decDrop == null)
-                                || lastDropTotal < 0 ? -1 : dropTotal - lastDropTotal;
-                        boolean avsyncBad = avsync != null && Math.abs(avsync) >= 1.0;
-                        // 低帧率内容本身 vf 帧率就低，不拿它判冻帧
-                        boolean vfBad = vfFps != null && vfFps < 2.0
-                                && (containerFps == null || containerFps > 5.0);
-                        boolean dropBad = dropDelta >= 20;
-                        boolean signal = avsyncBad || vfBad || dropBad;
-                        if (posDelta >= 500 && signal) {
+                        if (frame != null && lastFrame >= 0
+                                && frame <= lastFrame && pos - lastPos > 1500) {
                             freezeCount++;
-                            healthyCount = 0;
-                            PlaybackEventLog.log("MPV 冻帧信号 阶梯=" + mpvStage
-                                    + " avsync=" + avsync + " vfFps=" + vfFps
-                                    + " 丢帧增量=" + dropDelta
-                                    + " 连续=" + freezeCount + " pos=" + pos);
-                        } else if (posDelta >= 500) {
-                            freezeCount = 0;
-                            healthyCount++;
-                            // 健康播放验证可播后才持久化阶梯，未验证不存
-                            if (!stagePersisted && healthyCount >= 2) {
-                                stagePersisted = true;
-                                try { Hawk.put(STAGE_KEY, mpvStage); }
-                                catch (Throwable ignored) {}
-                                PlaybackEventLog.log("MPV 阶梯验证可播，已保存 阶梯="
-                                        + mpvStage);
-                            }
                         } else {
-                            // 进度没在走（缓冲/刚起播等），不判冻帧也不算健康
                             freezeCount = 0;
                         }
+                        if (frame != null) lastFrame = frame;
                         lastPos = pos;
-                        lastDropTotal = (voDrop == null && decDrop == null)
-                                ? -1 : dropTotal;
                         if (freezeCount >= 2) {
                             freezeCount = 0;
+                            lastFrame = -1;
                             lastPos = -1;
-                            lastDropTotal = -1;
-                            healthyCount = 0;
                             if (mpvStage < 3) {
                                 mpvStage++;
                                 lutSuppressed = true;
-                                stagePersisted = false;
+                                try { Hawk.put("ysc_mpv_stage", mpvStage); }
+                                catch (Throwable ignored) {}
                                 prepared = false;
                                 status.setVisibility(View.VISIBLE);
                                 status.setText("画面卡住，正在换解码方式…");
-                                PlaybackEventLog.log("MPV 冻帧降级到阶梯 " + mpvStage
-                                        + "（验证可播后才保存）");
                                 player.applyDegradeStage(mpvStage);
                                 return; // 重载后 onPrepared 重新起看门狗
                             }
-                            // 阶梯用完不停表：继续采样记录，提示返回切内核
-                            PlaybackEventLog.log("MPV 阶梯已用完仍冻帧，继续监测");
                             status.setVisibility(View.VISIBLE);
                             status.setText("MPV 画面还是卡住，返回切回 EXO 内核");
+                            return;
                         }
                     }
                 } catch (Throwable ignored) {}
@@ -350,13 +264,9 @@ public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback
             try {
                 switch (event.getKeyCode()) {
                     case KeyEvent.KEYCODE_DPAD_LEFT:
-                        seekGraceUntil = System.currentTimeMillis() + 4000;
-                        freezeCount = 0;
                         player.seekTo(Math.max(0, player.getCurrentPosition() - 10_000));
                         return true;
                     case KeyEvent.KEYCODE_DPAD_RIGHT:
-                        seekGraceUntil = System.currentTimeMillis() + 4000;
-                        freezeCount = 0;
                         player.seekTo(player.getCurrentPosition() + 10_000);
                         return true;
                     case KeyEvent.KEYCODE_DPAD_CENTER:

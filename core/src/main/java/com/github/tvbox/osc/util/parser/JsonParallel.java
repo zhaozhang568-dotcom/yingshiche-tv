@@ -100,13 +100,7 @@ public class JsonParallel {
                 } catch (Throwable th) {
                     SpiderDebug.log(th);
                 }
-                if (result != null && result.length() > 0) {
-                    // 首胜不验活会选死地址（真机 EXO/MPV 同址 404）：
-                    // 明确 404/410 或 HLS 首分片死才排除，继续收其余候选；
-                    // 探活不确定 fail-open，不误杀活赢家。
-                    if (isDeadStream(result)) continue;
-                    return result;
-                }
+                if (result != null && result.length() > 0) return result;
             }
         } catch (Throwable th) {
             SpiderDebug.log(th);
@@ -124,65 +118,6 @@ public class JsonParallel {
             executor.shutdownNow();
         }
         return new JSONObject();
-    }
-
-    private static boolean isDeadStream(JSONObject result) {
-        try {
-            String u = result.optString("url", "").trim();
-            String playUrl = result.optString("playUrl", "").trim();
-            if (!playUrl.isEmpty() && !u.startsWith("http")) u = playUrl + u;
-            if (!u.startsWith("http://") && !u.startsWith("https://")) return false;
-            java.util.Map<String,String> h = new java.util.HashMap<>();
-            collectHeaders(h, result.opt("header"));
-            collectHeaders(h, result.opt("headers"));
-            if (!result.optString("ua","").isEmpty()) h.put("User-Agent", result.optString("ua"));
-            if (!h.containsKey("User-Agent"))
-                h.put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
-            OkHttpClient c = new OkHttpClient.Builder()
-                    .connectTimeout(4, TimeUnit.SECONDS)
-                    .readTimeout(4, TimeUnit.SECONDS).build();
-            boolean hls = u.toLowerCase().contains(".m3u8");
-            Request.Builder b = new Request.Builder().url(u);
-            for (java.util.Map.Entry<String,String> e : h.entrySet()) {
-                try { b.header(e.getKey(), e.getValue()); } catch (Throwable ignored) {}
-            }
-            if (hls) b.header("Range", "bytes=0-8191");
-            try (Response r = c.newCall(b.build()).execute()) {
-                int code = r.code();
-                if (code == 404 || code == 410) return true;
-                if (!hls || code >= 400) return false;
-                String body = r.body() == null ? "" : r.body().string();
-                if (!body.contains("#EXTM3U")) return true;
-                // 列表活但首分片死同样播不了：验首个非注释行
-                for (String line : body.split("\n")) {
-                    line = line.trim();
-                    if (line.isEmpty() || line.startsWith("#")) continue;
-                    String seg = line.startsWith("http") ? line
-                            : new java.net.URL(new java.net.URL(u), line).toString();
-                    Request.Builder sb = new Request.Builder().url(seg)
-                            .header("Range", "bytes=0-1023");
-                    for (java.util.Map.Entry<String,String> e : h.entrySet()) {
-                        try { sb.header(e.getKey(), e.getValue()); } catch (Throwable ignored) {}
-                    }
-                    try (Response sr = c.newCall(sb.build()).execute()) {
-                        return sr.code() == 404 || sr.code() == 410;
-                    } catch (Throwable t) { return false; }
-                }
-                return false;
-            }
-        } catch (Throwable t) { return false; }
-    }
-
-    private static void collectHeaders(java.util.Map<String,String> out, Object v) {
-        try {
-            if (v instanceof JSONObject) {
-                JSONObject o = (JSONObject) v;
-                java.util.Iterator<String> it = o.keys();
-                while (it.hasNext()) { String k = it.next(); out.put(k, o.optString(k, "")); }
-            } else if (v instanceof String && ((String) v).trim().startsWith("{")) {
-                collectHeaders(out, new JSONObject((String) v));
-            }
-        } catch (Throwable ignored) {}
     }
 
     public static void cancelTasks() {

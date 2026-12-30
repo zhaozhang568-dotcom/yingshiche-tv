@@ -78,8 +78,6 @@ public class MpvPlayer extends AbstractPlayer implements MPVLib.EventObserver, M
     private int mVideoHeight;
     // TV降级阶梯：0直出gpu 1copy gpu 2embed直出Surface 3软解gpu
     private volatile int mStage = 0;
-    private volatile int mSurfaceWidth = 0;
-    private volatile int mSurfaceHeight = 0;
 
     public MpvPlayer(Context context) {
         mAppContext = context.getApplicationContext();
@@ -166,7 +164,7 @@ public class MpvPlayer extends AbstractPlayer implements MPVLib.EventObserver, M
         mMpv.setOptionString("vo", voForStage(mStage));
         mMpv.setOptionString("gpu-context", "android");
         mMpv.setOptionString("opengl-es", "yes");
-        mMpv.setOptionString("force-window", "no");
+        mMpv.setOptionString("force-window", "yes");
         // 硬解链降级：直出失败自动换 copy 模式，再不行 mpv 内部回退软解，
         // 避免 4K HEVC 硬解初始化失败直接 END_FILE_ERROR 黑屏
         // TV优先直出Surface零拷贝：mediacodec-copy每帧回读再经GPU重绘，
@@ -175,13 +173,7 @@ public class MpvPlayer extends AbstractPlayer implements MPVLib.EventObserver, M
         mMpv.setOptionString("hwdec", hwdecForStage(mStage));
         // 弱GPU电视盒子：关高级GPU特性只做基本缩放合成，防vo卡死冻帧
         mMpv.setOptionString("gpu-dumb-mode", "yes");
-        // 显式告诉 vo 画面尺寸，防按小尺寸出画冻在左上角；embed 阶梯直出
-        // Surface 由其自身管理尺寸，不设此项（尺寸变化时重绑 Surface 更新）
-        if (mStage != 2 && mSurfaceWidth > 0 && mSurfaceHeight > 0) {
-            mMpv.setOptionString("android-surface-size",
-                    mSurfaceWidth + "x" + mSurfaceHeight);
-        }
-        mMpv.setOptionString("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1,avs3");
+        mMpv.setOptionString("hwdec-codecs", "all");
         mMpv.setOptionString("scale", "bilinear");
         mMpv.setOptionString("cscale", "bilinear");
         mMpv.setOptionString("dscale", "bilinear");
@@ -494,45 +486,13 @@ public class MpvPlayer extends AbstractPlayer implements MPVLib.EventObserver, M
         try { return mMpv.getPropertyBoolean(name); } catch (Throwable t) { return null; }
     }
 
-    public Double mpvGetPropertyDouble(String name) {
-        if (mMpv == null || name == null) return null;
-        try { return mMpv.getPropertyDouble(name); } catch (Throwable t) { return null; }
-    }
-
-    public boolean isSeekPending() { return mSeekPending; }
-
-    public boolean isBufferingState() { return mBuffering; }
-
-    public int videoWidth() { return mVideoWidth; }
-
-    public int videoHeight() { return mVideoHeight; }
-
-    /**
-     * 画面尺寸变化时更新：直出/copy/软解阶梯写 android-surface-size 让 vo
-     * 按新尺寸重绘（不 detach，防直出阶梯被打冻）；embed 阶梯不写此项，
-     * 只记尺寸，由上层重绑 Surface 更新。init 前调用只记尺寸，setOptions 生效。
-     */
-    public void setSurfaceSize(int width, int height) {
-        if (width <= 0 || height <= 0) return;
-        boolean changed = width != mSurfaceWidth || height != mSurfaceHeight;
-        mSurfaceWidth = width;
-        mSurfaceHeight = height;
-        if (changed && mMpv != null && mStage != 2) {
-            try {
-                mMpv.setPropertyString("android-surface-size", width + "x" + height);
-                PlaybackEventLog.log("MPV 画面尺寸更新 " + width + "x" + height
-                        + " 阶梯=" + mStage);
-            } catch (Throwable ignored) {}
-        }
-    }
-
     public void mpvSetPropertyLong(String name, long value) {
         if (mMpv == null || name == null) return;
         try { mMpv.setPropertyString(name, String.valueOf(value)); } catch (Throwable ignored) {}
     }
 
     /**
-     * 画面冻住（上层看门狗以 avsync/vf帧率/丢帧真实信号判定）时调用：换 vo/hwdec 组合
+     * 画面冻住（声音在走、帧号不动）时由上层看门狗调用：换 vo/hwdec 组合
      * 并带进度重载同一地址。阶梯：直出gpu -> copy gpu -> embed直出Surface
      * -> 软解gpu。先摘 CPU 滤镜（lut3d 等），避免滤镜逼硬解回读继续冻。
      */
@@ -546,13 +506,6 @@ public class MpvPlayer extends AbstractPlayer implements MPVLib.EventObserver, M
         try { mMpv.detachSurface(); } catch (Throwable ignored) {}
         mMpv.setPropertyString("vo", voForStage(mStage));
         mMpv.setPropertyString("hwdec", hwdecForStage(mStage));
-        mMpv.setPropertyString("hwdec-codecs",
-                "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1,avs3");
-        mMpv.setPropertyString("force-window", "no");
-        if (mStage != 2 && mSurfaceWidth > 0 && mSurfaceHeight > 0) {
-            mMpv.setPropertyString("android-surface-size",
-                    mSurfaceWidth + "x" + mSurfaceHeight);
-        }
         mMpv.setPropertyString("framedrop", "decoder+vo");
         if (mSurface != null && mSurface.isValid()) {
             try { mMpv.attachSurface(mSurface); } catch (Throwable ignored) {}
