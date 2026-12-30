@@ -1825,7 +1825,7 @@ public class SourceViewModel extends ViewModel {
                             mergePushHeaders(result, pushUrl);
                             result.put("proKey", progressKey);
                             result.put("subtKey", subtitleKey);
-                            if (!result.has("flag"))
+                            if (TextUtils.isEmpty(result.optString("flag", "").trim()))
                                 result.put("flag", playFlag);
                             if (TextUtils.isEmpty(result.optString("url", "")) && shouldDirectPlay(sourceBean, requestUrl)) {
                                 postPlayResult(requestSeq, createDirectPlayResult(url, pushUrl, progressKey, subtitleKey, playFlag));
@@ -1912,7 +1912,7 @@ public class SourceViewModel extends ViewModel {
                                 mergePushHeaders(result, pushUrl);
                                 result.put("proKey", progressKey);
                                 result.put("subtKey", subtitleKey);
-                                if (!result.has("flag"))
+                                if (TextUtils.isEmpty(result.optString("flag", "").trim()))
                                     result.put("flag", playFlag);
                                 postPlayResult(requestSeq, result);
                                 trace("play", sourceBean, "解析结果", result.toString() + " elapsedMs=" + (System.currentTimeMillis() - startedAt));
