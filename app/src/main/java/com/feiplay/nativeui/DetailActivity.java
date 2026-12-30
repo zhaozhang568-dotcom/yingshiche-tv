@@ -7589,7 +7589,9 @@ public class DetailActivity extends TvActivity {
                 String keys = "";
                 try {
                     android.net.Uri u = android.net.Uri.parse(currentPlayUrl);
-                    keys = String.join(",", u.getQueryParameterNames());
+                    keys = String.join(",", u.getQueryParameterNames())
+                            + " do=" + u.getQueryParameter("do")
+                            + " vidlen=" + String.valueOf(u.getQueryParameter("vid")).length();
                 } catch (Throwable ignored2) {}
                 diag = "（" + (pe == null ? "?" : pe.getErrorCodeName())
                         + " " + (host == null ? "" : host) + " " + keys + "）";

@@ -100,7 +100,16 @@ public class JsonParallel {
                 } catch (Throwable th) {
                     SpiderDebug.log(th);
                 }
-                if (result != null && result.length() > 0) return result;
+                if (result != null && result.length() > 0) {
+                    // 本机代理地址（别家壳写死端口）且不带真地址参数的，
+                    // 本壳代理接不住、喂播放器必 500，不能算赢家，继续等下一家。
+                    String ru = result.optString("url", "");
+                    boolean localProxy = ru.contains("127.0.0.1") || ru.contains("localhost");
+                    boolean hasReal = ru.contains("h=http") || ru.contains("h=https")
+                            || ru.contains("url=http") || ru.contains("url=https");
+                    if (localProxy && !hasReal) continue;
+                    return result;
+                }
             }
         } catch (Throwable th) {
             SpiderDebug.log(th);
