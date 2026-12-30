@@ -10,9 +10,6 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.widget.FrameLayout;
 import android.widget.TextView;
-import android.widget.Toast;
-
-import com.orhanobut.hawk.Hawk;
 
 import org.json.JSONObject;
 
@@ -24,8 +21,7 @@ import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 
 /**
  * IJK 内核播放页：设置里切到 IJK 时详情/直播起播进这里。
- * 左右快退/快进 10 秒；确认/菜单/上下呼出控件（暂停、进度、
- * 切 EXO/IJK/MPV、返回），控件显示时返回收起、隐藏时返回退出。
+ * 方向键左右快退/快进 10 秒，确认暂停/播放，返回退出。
  */
 public class YscIjkActivity extends TvActivity implements SurfaceHolder.Callback {
     private IjkMediaPlayer player;
@@ -35,9 +31,6 @@ public class YscIjkActivity extends TvActivity implements SurfaceHolder.Callback
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean prepared = false;
     private long startPosition = 0;
-    private String title = "";
-    private String headersJson = "";
-    private YscNativeControls controls;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -46,11 +39,9 @@ public class YscIjkActivity extends TvActivity implements SurfaceHolder.Callback
         if (url == null) url = "";
         startPosition = getIntent() == null ? 0
                 : getIntent().getLongExtra("position", 0);
-        title = getIntent() == null ? "" : getIntent().getStringExtra("title");
-        if (title == null) title = "";
+        String title = getIntent() == null ? "" : getIntent().getStringExtra("title");
         try {
             String raw = getIntent() == null ? null : getIntent().getStringExtra("headers");
-            if (raw != null) headersJson = raw;
             if (raw != null && !raw.isEmpty()) {
                 JSONObject obj = new JSONObject(raw);
                 Iterator<String> keys = obj.keys();
@@ -73,38 +64,7 @@ public class YscIjkActivity extends TvActivity implements SurfaceHolder.Callback
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.CENTER;
         root.addView(status, lp);
-        controls = new YscNativeControls(this, new YscNativeControls.Host() {
-            @Override public boolean isPlaying() {
-                return player != null && prepared && player.isPlaying();
-            }
-            @Override public long positionMs() {
-                return player == null ? 0 : player.getCurrentPosition();
-            }
-            @Override public long durationMs() {
-                return player == null ? 0 : player.getDuration();
-            }
-            @Override public void togglePlay() {
-                if (player == null || !prepared) return;
-                if (player.isPlaying()) player.pause(); else player.start();
-            }
-            @Override public void seekBy(long deltaMs) {
-                if (player == null || !prepared) return;
-                long target = Math.max(0, player.getCurrentPosition() + deltaMs);
-                long dur = player.getDuration();
-                if (dur > 0) target = Math.min(target, dur);
-                player.seekTo(target);
-            }
-            @Override public String currentKernel() { return "ijk"; }
-            @Override public void switchKernel(String kernel) {
-                switchToKernel(kernel);
-            }
-            @Override public void exit() { finish(); }
-        }, title);
-        controls.attachTo(root);
         setContentView(root);
-        // 进全屏先亮控件（与详情全屏一致），起播后自动隐藏；
-        // 之后点按画面/确认键再呼出，不用返回缩小再全屏。
-        controls.show();
         if (url.isEmpty()) status.setText("没有播放地址，返回换一条线路");
     }
 
@@ -158,39 +118,27 @@ public class YscIjkActivity extends TvActivity implements SurfaceHolder.Callback
         prepared = false;
     }
 
-    /** 控件里切内核：偏好与详情/直播/设置同一键。切 MPV 带当前
-     *  地址和进度直接进 MPV 页；切 EXO 写回切标记（时刻/进度/地址/
-     *  请求头）后返回，详情/直播回前台据此用 EXO 续播，不再要
-     *  用户返回详情手动再选一次。 */
-    private void switchToKernel(String kernel) {
-        try {
-            long pos = player == null ? 0 : player.getCurrentPosition();
-            Hawk.put("ysc_player_kernel", kernel);
-            Toast.makeText(this, "播放器："
-                    + ("mpv".equals(kernel) ? "MPV" : "EXO"),
-                    Toast.LENGTH_SHORT).show();
-            if ("mpv".equals(kernel)) {
-                startActivity(new android.content.Intent(this,
-                        YscMpvActivity.class)
-                        .putExtra("url", url)
-                        .putExtra("title", title)
-                        .putExtra("position", Math.max(0, pos))
-                        .putExtra("headers", headersJson));
-            } else {
-                Hawk.put("ysc_native_switch_exo_at",
-                        System.currentTimeMillis());
-                Hawk.put("ysc_native_switch_exo_pos", Math.max(0, pos));
-                Hawk.put("ysc_native_switch_exo_url", url);
-                Hawk.put("ysc_native_switch_exo_headers", headersJson);
-            }
-            finish();
-        } catch (Throwable ignored) {}
-    }
-
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        // 起播未完成/出错时也能呼出控件切回 EXO，不被 prepared 挡住
-        if (controls != null && controls.handleKey(event)) return true;
+        if (event.getAction() == KeyEvent.ACTION_DOWN && player != null && prepared) {
+            try {
+                switch (event.getKeyCode()) {
+                    case KeyEvent.KEYCODE_DPAD_LEFT:
+                        player.seekTo(Math.max(0, player.getCurrentPosition() - 10_000));
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_RIGHT:
+                        player.seekTo(player.getCurrentPosition() + 10_000);
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_CENTER:
+                    case KeyEvent.KEYCODE_ENTER:
+                    case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                        if (player.isPlaying()) player.pause(); else player.start();
+                        return true;
+                    default:
+                        break;
+                }
+            } catch (Throwable ignored) {}
+        }
         return super.dispatchKeyEvent(event);
     }
 
@@ -204,7 +152,6 @@ public class YscIjkActivity extends TvActivity implements SurfaceHolder.Callback
 
     @Override
     protected void onDestroy() {
-        if (controls != null) controls.dispose();
         release();
         handler.removeCallbacksAndMessages(null);
         super.onDestroy();
