@@ -202,6 +202,8 @@ public class DetailActivity extends TvActivity {
     private boolean keepErrorStage = false; // 内部重解析/换源起播不重置阶梯
     private long playingStableSince = 0;
     private Runnable errorRecoverRunnable;
+    // EXO 出错恢复阶梯走完自动切 MPV 一次（同集同地址不重复切，防来回循环）
+    private String mpvFallbackKey = "";
     // 已拉起 IJK/MPV 独立播放页：详情 EXO 必须停住，回前台不许自己续播抢地址
     private boolean nativeKernelLaunched = false;
     // 失败过的站源/线路记账（10 分钟内不再重复试，防换源循环）
@@ -6831,6 +6833,7 @@ public class DetailActivity extends TvActivity {
         if (!keepErrorStage) {
             cancelAutoSwitch();
             errorStage = 0;
+            mpvFallbackKey = "";
             // 手动换集/刷新：失败记账清零（照上游 resetFallback），
             // 自动换线路/换源的内部起播带 keepErrorStage，不清账防循环。
             failedSourceAt.clear();
@@ -7660,7 +7663,7 @@ public class DetailActivity extends TvActivity {
         if (player.isPlaying()) {
             bufferingSince = 0;
             if (playingStableSince == 0) playingStableSince = now;
-            else if (now - playingStableSince > 10_000) { errorStage = 0; }
+            else if (now - playingStableSince > 10_000) { errorStage = 0; mpvFallbackKey = ""; }
         } else {
             playingStableSince = 0;
         }
@@ -7762,8 +7765,27 @@ public class DetailActivity extends TvActivity {
             playEpisode(epIdx, true);
             return;
         }
-        // 自恢复+重解析都救不回：不自动换播放器（哥哥定：不要上来
-        // 就换播放器），直接自动换线路/换源；MPV/IJK 只手动切换。
+        // 自恢复+重解析都救不回：自动切 MPV 内核试同一地址一次
+        // （不改手动内核偏好，IJK 不自动切防原生崩）。MPV 也失败
+        // 返回详情时 EXO 已停住、mpvFallbackKey 已记账，不来回循环；
+        // 用户手动刷新/换集清账后可再试。不是上来就换播放器：
+        // 自恢复和重解析都走完才轮到它，恢复秒播版原样阶梯。
+        String fbKey = epIdx + "|" + (currentPlayUrl == null ? "" : currentPlayUrl);
+        if (currentPlayUrl != null && !currentPlayUrl.isEmpty()
+                && !fbKey.equals(mpvFallbackKey)) {
+            mpvFallbackKey = fbKey;
+            Movie.Video.UrlBean.UrlInfo.InfoBean ep =
+                    epIdx >= 0 && epIdx < episodes().size()
+                            ? episodes().get(epIdx) : null;
+            String msg = "播放出错，切换 MPV 内核…";
+            playErrorText = msg;
+            if (statusTv != null) statusTv.setText(msg);
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+            resumePos = resumeAt;
+            resumeForEpisode = epIdx;
+            if (launchNativeKernel("mpv", currentPlayUrl,
+                    currentPlayHeaders, ep, resumeAt)) return;
+        }
         if (autoSwitchEnabled() && !autoSwitching) {
             startAutoSwitch("播放出错");
         } else {
@@ -8869,9 +8891,10 @@ public class DetailActivity extends TvActivity {
         if (!fromNative && wasPlayingBeforePause && player != null
                 && episodeIndex >= 0 && !player.isPlaying()) player.play();
         wasPlayingBeforePause = false;
-        // MPV 出错返回详情：内核偏好是 EXO 时自动重新用 EXO 播放，
-        // 不停在黑屏等手动；手动 MPV 偏好不擅自改，控件里切回
-        // EXO 时由切换逻辑重播。
+        // MPV 出错返回详情：内核偏好是 EXO（自动切 MPV 兜底）时
+        // 自动重新用 EXO 播放，不停在黑屏等手动；手动 MPV 偏好
+        // 不擅自改，控件里切回 EXO 时由切换逻辑重播。记账防循环：
+        // mpvFallbackKey 已记同集同地址，EXO 再出错走换源不回 MPV。
         if (fromNative) {
             // 原生页控件里切回 EXO：带原生页当前进度直接用 EXO 续播，
             // 不再停在详情等用户手动再选一次内核。
