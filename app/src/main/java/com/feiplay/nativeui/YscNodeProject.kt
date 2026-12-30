@@ -315,7 +315,8 @@ object YscNodeProject {
         val bad = listOf(
             "PROXY", "REDIS", "DATABASE", "_DB_", "MYSQL", "POSTGRES",
             "MONGO", "ELASTIC", "RABBIT", "KAFKA", "SMTP", "MAIL",
-            "UPSTREAM", "REMOTE", "TARGET",
+            "UPSTREAM", "REMOTE", "TARGET", "ADMIN", "MANAGEMENT",
+            "METRICS", "DEBUG",
         )
         return bad.none { name.contains(it) }
     }
@@ -871,6 +872,9 @@ object YscNodeProject {
                         var failure: String? = null
                         var stopped = false
                         val listenedPorts = linkedSetOf<Int>()
+                        // EADDRINUSE 原文可能只在 stderr/ERROR 事件里，
+                        // 超时后 failure 会被超时文案覆盖，先累积下来。
+                        val attemptOutput = StringBuilder()
                         try {
                             val result = NodeProjectRuntime.get().execute(
                                 app,
@@ -915,9 +919,20 @@ object YscNodeProject {
                                     }
                                     RuntimeEventKind.STDOUT,
                                     RuntimeEventKind.STDERR,
-                                    RuntimeEventKind.STATUS ->
+                                    RuntimeEventKind.STATUS -> {
+                                        if (event.kind !=
+                                            RuntimeEventKind.STATUS) {
+                                            attemptOutput.append(event.message)
+                                                .append('\n')
+                                            if (attemptOutput.length > 16000) {
+                                                attemptOutput.delete(0, 8000)
+                                            }
+                                        }
                                         appendLog(slot, event.message)
+                                    }
                                     RuntimeEventKind.ERROR -> {
+                                        attemptOutput.append(event.message)
+                                            .append('\n')
                                         appendLog(slot, "出错：${event.message}")
                                         val missingName =
                                             missingModuleName(event.message)
@@ -968,14 +983,21 @@ object YscNodeProject {
                         }
                         // 端口被占用重启多少次都一样：说清谁占着、项目
                         // 实际要听哪个口，不进自动重启循环干等。
-                        if (failure.contains("EADDRINUSE") ||
-                            failure.contains("address already in use",
+                        val failureText = failure + "\n" + attemptOutput
+                        if (failureText.contains("EADDRINUSE") ||
+                            failureText.contains("address already in use",
                                 ignoreCase = true)
                         ) {
-                            val occupied = Regex("(?::|port\s+)(\d{2,5})\b")
-                                .findAll(failure)
-                                .map { it.groupValues[1].toInt() }
-                                .firstOrNull { it in 1..65535 }
+                            val occupied = Regex(
+                                "(?:address already in use|EADDRINUSE)" +
+                                    "[^\n]{0,80}?(?::(\d{2,5})\b" +
+                                    "|port\s+(\d{2,5})\b)",
+                                RegexOption.IGNORE_CASE)
+                                .find(failureText)?.let {
+                                    it.groupValues[1]
+                                        .ifBlank { it.groupValues[2] }
+                                        .toInt()
+                                }?.takeIf { it in 1..65535 }
                             val occupant = occupied?.let { op ->
                                 slots.withIndex().firstOrNull { (i, s) ->
                                     i != slot && s.job?.isActive == true &&
