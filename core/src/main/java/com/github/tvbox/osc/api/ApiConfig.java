@@ -2359,9 +2359,7 @@ public class ApiConfig {
 
         // 带 siteKey 的 py/js 请求按该站点自己的爬虫处理，直播的 do=py&siteKey=xx 不能落到点播爬虫上
         Object[] byKey = proxyBySiteKey(source, siteKey, param);
-        if (byKey != null && !isProxyError(byKey)) return byKey;
-        // 站源爬虫处理不了这个 do（如 do=tencent 是 jar 全局处理器）
-        // 回了错误不许就此 404/500，继续落下面的全局处理器链。
+        if (byKey != null) return byKey;
 
         boolean isJs = "js".equals(action);
         boolean isPy = "py".equals(action);
@@ -2382,10 +2380,10 @@ public class ApiConfig {
                 Spider spider = getCSP(source);
 
                 Object[] result = spider.proxy(param);
-                if (result != null && !isProxyError(result)) return result;
+                if (result != null) return result;
 
                 result = jarLoader().proxyInvoke(param);
-                if (result != null && !isProxyError(result)) return result;
+                if (result != null) return result;
 
                 result = proxyDirect(param);
                 if (result != null) return result;
@@ -2393,12 +2391,6 @@ public class ApiConfig {
                 return null;
             } catch (Throwable th) {
                 LOG.e("echo-proxy siteKey error: " + th.getMessage());
-                // 站源爬虫抛错不许连带全局处理器一起跳过
-                try {
-                    Object[] result = jarLoader().proxyInvoke(param);
-                    if (result != null && !isProxyError(result))
-                        return result;
-                } catch (Throwable ignored) {}
                 return null;
             }
         }
@@ -2424,23 +2416,10 @@ public class ApiConfig {
         }
 
         if (isApiPy) {
-            Object[] result = pyLoader().proxyInvoke(param, getCurrentPyKey());
-            if (result != null && !isProxyError(result)) return result;
-            // py 站源处理不了的 do（如 do=tencent）落 jar 全局处理器，
-            // 不因带了当前站源就把解析出来的本地代理地址打死。
-            if (!isPy && !isLive) return jarLoader().proxyInvoke(param);
-            return result;
+            return pyLoader().proxyInvoke(param, getCurrentPyKey());
         }
 
         return jarLoader().proxyInvoke(param);
-    }
-
-    /** 代理结果是不是错误响应（空/残缺/4xx/5xx），错误要继续落下一处理器。 */
-    private static boolean isProxyError(Object[] rs) {
-        if (rs == null || rs.length < 3) return true;
-        if (rs[0] instanceof Number)
-            return ((Number) rs[0]).intValue() >= 400;
-        return false;
     }
 
     private Object[] proxyBySiteKey(SourceBean source, String siteKey, Map<String, String> param) {
