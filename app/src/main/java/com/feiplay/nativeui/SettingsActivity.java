@@ -8511,6 +8511,8 @@ public class SettingsActivity extends TvActivity {
                 "修复：播放出错恢复不了自动切 MPV 内核，切内核后详情不再后台抢地址",
                 "修复：MPV 有声音画面卡住，硬解改直出、弱机型关高级 GPU 特性，高清片不挂 LUT 保流畅",
                 "修复：MPV 还是有声音画面卡住，调色改轻量方式，画面冻住自动换解码方式",
+                "修复：播放地址写死别家本地代理端口时换成本壳代理，解析线路能正常播放",
+                "版本提升：电视版 v1.7.6",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
