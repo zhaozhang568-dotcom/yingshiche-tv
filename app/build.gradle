@@ -17,8 +17,8 @@ android {
         applicationId 'com.yingshiche.mobile.tv'
         minSdk 26
         targetSdk 28
-        versionCode 1007006
-        versionName '1.7.6'
+        versionCode 1007007
+        versionName '1.7.7'
         multiDexEnabled true
         missingDimensionStrategy 'playbackEngine', 'media3'
         // 主包只打 64 位；32 位单独出包，不混在一个包里
