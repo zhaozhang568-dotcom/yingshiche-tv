@@ -694,6 +694,39 @@ final class PlayResolve {
         return url;
     }
 
+    /** 地址自带 user:pass 或与接口同域名时转 Authorization 头，
+     *  地址本身剥掉账号（播放器/WebView 裸带 userinfo 会 401）。 */
+    private static void applyUrlAuth(Resolved resolved) {
+        if (resolved == null || TextUtils.isEmpty(resolved.url)) return;
+        if (resolved.headers == null) resolved.headers = new HashMap<>();
+        String auth = UrlAuth.basicAuthHeader(resolved.url);
+        if (auth != null) {
+            resolved.url = UrlAuth.stripBasicAuth(resolved.url);
+        } else {
+            try {
+                String api = com.orhanobut.hawk.Hawk.get(
+                        com.github.tvbox.osc.util.HawkConfig.API_URL, "");
+                String apiAuth = UrlAuth.basicAuthHeader(api);
+                if (apiAuth != null) {
+                    String playHost = new java.net.URI(resolved.url).getHost();
+                    String apiHost = new java.net.URI(
+                            UrlAuth.stripBasicAuth(api)).getHost();
+                    if (playHost != null && playHost.equalsIgnoreCase(apiHost)) {
+                        auth = apiAuth;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (auth != null && !hasHeader(resolved.headers, "Authorization")) {
+            resolved.headers.put("Authorization", auth);
+        }
+    }
+
+    private static boolean hasHeader(Map<String, String> headers, String name) {
+        for (String k : headers.keySet()) if (k.equalsIgnoreCase(name)) return true;
+        return false;
+    }
+
     private interface JsonCallback {
         void onResult(String url, Map<String, String> headers, String from);
     }
