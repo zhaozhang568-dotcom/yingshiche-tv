@@ -1,6 +1,13 @@
 package com.feiplay.nativeui
 
+import android.content.ContentUris
 import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.storage.StorageManager
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import com.github.tvbox.osc.mobile.node.projects.api.NodeProjectRuntime
 import com.github.tvbox.osc.mobile.node.projects.api.RuntimeEventKind
 import com.github.tvbox.osc.mobile.node.projects.api.RuntimeRequest
@@ -10,23 +17,38 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.io.File
 
 /**
- * Node 项目入口（部署本地弹幕等）：开放四个项目槽位，各自填项目
- * 目录/入口文件 + 独立端口，互不影响地启动/停止，用包内 Node
- * 运行时以服务模式常驻运行。项目 1 就绪后壳子弹幕地址为空时
- * 自动填 http://127.0.0.1:<端口>，其余项目只提示填法不覆盖。
+ * Node 项目（照手机端项目管理器口径）：导入只登记关联原目录，不复制
+ * 项目文件；识别 package.json 的 name/scripts/main 与常见入口，启动
+ * 优先 npm start 脚本语义（简单 node 入口直跑），四个槽位各用各的
+ * 端口互不影响。项目 1 就绪后壳子弹幕地址为空时自动填本机地址。
  */
 object YscNodeProject {
     const val SLOT_COUNT = 4
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** 一次识别结果：导入登记与启动共用同一口径。 */
+    class ProjectInfo(
+        @JvmField val name: String,
+        @JvmField val directory: String,
+        @JvmField val description: String,
+        @JvmField val warning: String,
+        val executable: String,
+        val arguments: List<String>,
+        @JvmField val hasPackageJson: Boolean,
+        @JvmField val hasLockfile: Boolean,
+    )
 
     private class Slot {
         @Volatile var job: Job? = null
         @Volatile var runningPort: Int = 0
         @Volatile var requestedPort: Int = 0
         @Volatile var lastError: String = ""
+        @Volatile var projectName: String = ""
+        val logLines = java.util.ArrayDeque<String>()
     }
 
     private val slots = Array(SLOT_COUNT) { Slot() }
@@ -50,11 +72,17 @@ object YscNodeProject {
     fun statusText(slot: Int): String {
         if (slot !in 0 until SLOT_COUNT) return "未运行"
         val s = slots[slot]
+        val name = s.projectName.ifBlank {
+            runCatching { Hawk.get<String>("ysc_node_project${slot + 1}_name", "") }
+                .getOrNull().orEmpty()
+        }
         return when {
-            s.job?.isActive == true && s.runningPort > 0 -> "运行中 · 端口 ${s.runningPort}"
+            s.job?.isActive == true && s.runningPort > 0 ->
+                "运行中 · 端口 ${s.runningPort}" + if (name.isNotBlank()) " · $name" else ""
             s.job?.isActive == true -> "启动中 · 端口 ${s.requestedPort}"
-            s.lastError.isNotEmpty() -> "未运行"
-            slot == 0 -> "部署本地弹幕"
+            s.lastError.isNotEmpty() -> "未运行 · 上次失败"
+            name.isNotBlank() -> "已导入 $name · 未运行"
+            slot == 0 -> "导入项目部署本地弹幕"
             else -> "未运行"
         }
     }
@@ -64,7 +92,7 @@ object YscNodeProject {
     fun statusText(): String {
         val running = slots.withIndex()
             .filter { it.value.job?.isActive == true }
-        if (running.isEmpty()) return "部署本地弹幕等 · 可开 $SLOT_COUNT 个"
+        if (running.isEmpty()) return "导入项目部署本地弹幕等 · 可开 $SLOT_COUNT 个"
         val ports = running.joinToString("、") {
             val p = if (it.value.runningPort > 0) it.value.runningPort
             else it.value.requestedPort
@@ -72,6 +100,365 @@ object YscNodeProject {
         }
         return "运行中 ${running.size}/$SLOT_COUNT · $ports"
     }
+
+    @JvmStatic
+    fun lastError(slot: Int): String =
+        if (slot in 0 until SLOT_COUNT) slots[slot].lastError else ""
+
+    /** 最近日志（启动/安装输出），设置页查看用。 */
+    @JvmStatic
+    fun logText(slot: Int): String {
+        if (slot !in 0 until SLOT_COUNT) return ""
+        val s = slots[slot]
+        synchronized(s.logLines) { return s.logLines.joinToString("\n") }
+    }
+
+    private fun appendLog(slot: Int, line: String) {
+        val clean = line.trim()
+        if (clean.isEmpty()) return
+        val s = slots[slot]
+        synchronized(s.logLines) {
+            clean.lineSequence().forEach { s.logLines.addLast(it.take(500)) }
+            while (s.logLines.size > 120) s.logLines.removeFirst()
+        }
+    }
+
+    // ------------------------------------------------------------ 识别
+
+    private val fallbackEntries = listOf(
+        "index.js", "index.mjs", "index.cjs",
+        "server.js", "server.mjs", "server.cjs", "app.js",
+    )
+    private val entryExtensions = listOf(".js", ".mjs", ".cjs")
+
+    /** 手填路径归一：去引号、file://、~/、相对路径按内部存储根、反斜杠。 */
+    @JvmStatic
+    fun normalizePath(raw: String): String {
+        var p = raw.trim()
+        if (p.length >= 2 &&
+            ((p.first() == '"' && p.last() == '"') ||
+                (p.first() == '\'' && p.last() == '\''))
+        ) p = p.substring(1, p.length - 1).trim()
+        if (p.startsWith("file://", ignoreCase = true)) {
+            p = runCatching { Uri.parse(p).path }.getOrNull().orEmpty()
+        }
+        p = p.replace('\\', '/')
+        val root = Environment.getExternalStorageDirectory().absolutePath
+        return when {
+            p.isEmpty() -> p
+            p == "~" -> root
+            p.startsWith("~/") -> root + p.substring(1)
+            p.startsWith("/") -> p
+            else -> "$root/$p"
+        }
+    }
+
+    private fun resolveWithin(root: File, relative: String): File? {
+        if (relative.isBlank() || relative.contains('\u0000')) return null
+        if (relative.startsWith("/") || relative.startsWith("\\") ||
+            Regex("^[A-Za-z]:").containsMatchIn(relative)
+        ) return null
+        val candidate = runCatching {
+            File(root, relative.replace('\\', '/')).canonicalFile
+        }.getOrNull() ?: return null
+        val boundary = runCatching { root.canonicalFile }.getOrNull() ?: return null
+        return if (candidate.path.startsWith(boundary.path + File.separator)) {
+            candidate
+        } else null
+    }
+
+    private fun resolveMain(root: File, main: String): File? {
+        val candidates = listOf(
+            main, "$main.js", "$main.mjs", "$main.cjs",
+            "$main/index.js", "$main/index.mjs", "$main/index.cjs",
+        )
+        return candidates.asSequence()
+            .mapNotNull { resolveWithin(root, it) }
+            .firstOrNull { it.isFile }
+    }
+
+    /** 简单命令分词（引号感知）；含 shell 构造返回 null，走 npm 语义。 */
+    private fun tokenizeSimple(script: String): List<String>? {
+        if (script.any { it in "&|;<>$`(){}*?~\n\r" }) return null
+        val args = mutableListOf<String>()
+        val current = StringBuilder()
+        var quote: Char? = null
+        var started = false
+        var i = 0
+        while (i < script.length) {
+            val c = script[i]
+            when {
+                quote != null -> {
+                    if (c == quote) quote = null else current.append(c)
+                }
+                c == '\'' || c == '"' -> { quote = c; started = true }
+                c == '\\' && i + 1 < script.length -> {
+                    i++; current.append(script[i]); started = true
+                }
+                c.isWhitespace() -> {
+                    if (started) { args += current.toString(); current.setLength(0); started = false }
+                }
+                else -> { current.append(c); started = true }
+            }
+            i++
+        }
+        if (quote != null) return null
+        if (started) args += current.toString()
+        return args
+    }
+
+    /**
+     * 识别项目（照手机端）：目录不存在/读不了/入口识别不到都给具体原因，
+     * 不再笼统一句「找不到入口」。识别不到入口抛 IllegalArgumentException。
+     */
+    @JvmStatic
+    fun inspect(rawPath: String): ProjectInfo {
+        val path = normalizePath(rawPath)
+        require(path.isNotEmpty()) { "路径是空的，先导入项目或填写项目目录。" }
+        val target = File(path)
+        if (!target.exists()) {
+            throw IllegalArgumentException(
+                "目录不存在或应用读不到：$path。" +
+                    "请确认项目已传到电视，并到「存储与缓存」开启文件访问权限。")
+        }
+        // 直接填入口文件（.js/.mjs/.cjs）：项目根取其所在目录。
+        if (target.isFile) {
+            require(entryExtensions.any { target.name.lowercase().endsWith(it) }) {
+                "填的是文件但不是 Node 入口（.js/.mjs/.cjs）：${target.name}，" +
+                    "请填项目目录或入口文件。"
+            }
+            val dir = target.parentFile
+                ?: throw IllegalArgumentException("入口文件没有所在目录：$path")
+            return ProjectInfo(
+                name = dir.name.ifBlank { target.name },
+                directory = dir.absolutePath,
+                description = "node ${target.name}",
+                warning = "",
+                executable = "node",
+                arguments = listOf(target.absolutePath),
+                hasPackageJson = File(dir, "package.json").isFile,
+                hasLockfile = File(dir, "package-lock.json").isFile,
+            )
+        }
+        require(target.isDirectory) { "填的路径不是目录：$path" }
+        require(target.canRead() && target.list() != null) {
+            "应用无法直接读取所选目录：$path。" +
+                "请到「存储与缓存」开启文件访问权限后重试。"
+        }
+        val root = target.canonicalFile
+        val pkgFile = File(root, "package.json")
+        var name = root.name.ifBlank { "未命名项目" }
+        var scripts = emptyMap<String, String>()
+        var main: String? = null
+        var hasDeps = false
+        val warnings = mutableListOf<String>()
+        if (pkgFile.isFile) {
+            require(pkgFile.length() <= 2L * 1024 * 1024) {
+                "package.json 超过 2 MB，无法安全读取。"
+            }
+            val json = try {
+                JSONObject(
+                    pkgFile.readText(Charsets.UTF_8).removePrefix("\uFEFF"))
+            } catch (e: Exception) {
+                throw IllegalArgumentException(
+                    "package.json 解析失败：${e.message}，修复后再导入/启动。")
+            }
+            json.optString("name").takeIf { it.isNotBlank() }?.let { name = it }
+            main = json.optString("main").takeIf { it.isNotBlank() }
+            scripts = json.optJSONObject("scripts")?.let { obj ->
+                obj.keys().asSequence()
+                    .mapNotNull { k -> obj.optString(k).takeIf { it.isNotBlank() }?.let { k to it } }
+                    .toMap()
+            } ?: emptyMap()
+            hasDeps = (json.optJSONObject("dependencies")?.length() ?: 0) > 0 ||
+                (json.optJSONObject("devDependencies")?.length() ?: 0) > 0
+        }
+        if (hasDeps && !File(root, "node_modules").isDirectory) {
+            warnings += "依赖未安装（没有 node_modules），启动报缺模块时先点「安装依赖」"
+        }
+        val warning = warnings.joinToString("；")
+        val hasLock = File(root, "package-lock.json").isFile
+
+        // 1) npm start 脚本优先（手机端默认）：简单 node 入口直跑，
+        //    含 shell/生命周期保留 npm 语义。
+        val startScript = scripts["start"]
+        if (!startScript.isNullOrBlank()) {
+            val hasLifecycle = scripts.containsKey("prestart") ||
+                scripts.containsKey("poststart")
+            val parsed = if (hasLifecycle) null else tokenizeSimple(startScript)
+            if (parsed != null && parsed.size >= 2 && parsed[0] == "node" &&
+                !parsed[1].startsWith("-")
+            ) {
+                val entry = resolveMain(root, parsed[1])
+                if (entry != null) {
+                    return ProjectInfo(
+                        name, root.absolutePath,
+                        "npm start → node ${parsed[1]}", warning,
+                        "node", listOf(entry.absolutePath) + parsed.drop(2),
+                        pkgFile.isFile, hasLock,
+                    )
+                }
+                // start 指向的入口不存在时不硬失败，落到下面识别并提示。
+                warnings += "start 脚本入口不存在：${parsed[1]}"
+            }
+            return ProjectInfo(
+                name, root.absolutePath, "npm run start", warnings.joinToString("；"),
+                "npm", listOf("run", "start"), pkgFile.isFile, hasLock,
+            )
+        }
+        // 2) package.json main（带扩展名/目录 index 解析）。
+        val mainEntry = main?.let { resolveMain(root, it) }
+        if (main != null && mainEntry == null) {
+            warnings += "package.json 的 main 不存在：$main"
+        }
+        // 3) 常见入口回退。
+        val fallback = fallbackEntries.asSequence()
+            .map { File(root, it) }.firstOrNull { it.isFile }
+        val entry = mainEntry ?: fallback
+            ?: throw IllegalArgumentException(
+                "没识别到启动入口：${root.absolutePath} 里没有 start 脚本、" +
+                    "main 入口，也没有 ${fallbackEntries.joinToString("/")}。" +
+                    "请确认选的是项目根目录，或直接填入口文件路径。")
+        val rel = entry.relativeTo(root).invariantSeparatorsPath
+        return ProjectInfo(
+            name, root.absolutePath, "node $rel", warnings.joinToString("；"),
+            "node", listOf(entry.absolutePath), pkgFile.isFile, hasLock,
+        )
+    }
+
+    /**
+     * 导入登记（照手机端关联原目录）：只存路径/名称/端口，不复制文件；
+     * 同一目录已在别的槽位时复用提示，不重复登记。
+     * 返回给用户看的结果文案；识别失败抛异常由调用方提示。
+     */
+    @JvmStatic
+    fun importProject(slot: Int, rawPath: String, port: Int): ProjectInfo {
+        require(slot in 0 until SLOT_COUNT) { "Node 项目编号不对，只能开 $SLOT_COUNT 个。" }
+        val info = inspect(rawPath)
+        val canonical = File(info.directory).canonicalPath
+        for (other in 0 until SLOT_COUNT) {
+            if (other == slot) continue
+            val existing = runCatching {
+                Hawk.get<String>("ysc_node_project${other + 1}_path", "")
+            }.getOrNull().orEmpty()
+            if (existing.isNotBlank() &&
+                runCatching { File(normalizePath(existing)).canonicalPath }
+                    .getOrNull() == canonical
+            ) {
+                throw IllegalArgumentException(
+                    "此目录已导入为 Node 项目 ${other + 1}，直接在那边启动即可。")
+            }
+        }
+        Hawk.put("ysc_node_project${slot + 1}_path", info.directory)
+        Hawk.put("ysc_node_project${slot + 1}_port", port.toString())
+        Hawk.put("ysc_node_project${slot + 1}_name", info.name)
+        if (slot == 0) {
+            Hawk.put("ysc_node_project_path", info.directory)
+            Hawk.put("ysc_node_project_port", port.toString())
+        }
+        slots[slot].projectName = info.name
+        slots[slot].lastError = ""
+        appendLog(slot, "已导入 ${info.name}（${info.directory}），启动方式 ${info.description}")
+        return info
+    }
+
+    /** 系统目录选择器 URI → 本机目录（照手机端 SafDirectoryResolver 口径）。 */
+    @JvmStatic
+    fun resolveTreeUri(context: Context, uri: Uri): File {
+        if (uri.scheme == "file") {
+            return File(uri.path ?: throw IllegalArgumentException("目录地址无效"))
+        }
+        require(uri.scheme == "content" && DocumentsContract.isTreeUri(uri)) {
+            "请选择本机项目目录，不能选择单个文件"
+        }
+        val authority = uri.authority
+            ?: throw IllegalArgumentException("目录地址缺少文件提供方")
+        val documentId = DocumentsContract.getTreeDocumentId(uri)
+        require(documentId.isNotBlank() && !documentId.contains('\u0000')) {
+            "文件提供方返回了无效的目录 ID"
+        }
+        val primary = Environment.getExternalStorageDirectory()
+        return when (authority) {
+            "com.android.externalstorage.documents" -> {
+                require(documentId.contains(':')) {
+                    "无法识别本机存储目录 ID：$documentId"
+                }
+                val volume = documentId.substringBefore(':')
+                val relative = documentId.substringAfter(':')
+                val root = if (volume.equals("primary", ignoreCase = true)) primary
+                else storageRoots(context).entries
+                    .firstOrNull { it.key.equals(volume, ignoreCase = true) }?.value
+                    ?: throw IllegalArgumentException(
+                        "存储卷 $volume 未挂载或无法访问，请重新选择本机可读目录")
+                if (relative.isEmpty()) root.canonicalFile
+                else resolveWithin(root, relative)
+                    ?: throw IllegalArgumentException("所选目录超出存储卷范围：$documentId")
+            }
+            "com.android.providers.downloads.documents" -> when {
+                documentId == "downloads" -> File(primary, "Download").canonicalFile
+                documentId.startsWith("raw:") ->
+                    File(documentId.removePrefix("raw:")).canonicalFile
+                documentId.startsWith("msd:") || documentId.startsWith("msf:") ||
+                    documentId.toLongOrNull() != null -> {
+                    val row = documentId.substringAfter(':').toLongOrNull()
+                        ?: throw IllegalArgumentException("下载目录 ID 无效：$documentId")
+                    val candidates = listOf(
+                        DocumentsContract.buildDocumentUriUsingTree(uri, documentId),
+                        ContentUris.withAppendedId(
+                            MediaStore.Files.getContentUri("external"), row),
+                    )
+                    val path = candidates.firstNotNullOfOrNull { candidate ->
+                        runCatching {
+                            context.contentResolver
+                                .query(candidate, arrayOf("_data"), null, null, null)
+                                ?.use { cursor ->
+                                    val col = cursor.getColumnIndex("_data")
+                                    if (col >= 0 && cursor.moveToFirst() &&
+                                        !cursor.isNull(col)
+                                    ) cursor.getString(col) else null
+                                }
+                        }.getOrNull()
+                    }?.takeIf { it.isNotBlank() }
+                        ?: throw IllegalArgumentException(
+                            "下载提供方未开放此目录的本机路径。" +
+                                "请从内部存储或 SD 卡入口重新选择同一目录。")
+                    File(path).canonicalFile
+                }
+                else -> throw IllegalArgumentException(
+                    "无法解析此下载目录的本机路径。请从内部存储或 SD 卡入口重新选择。")
+            }
+            else -> throw IllegalArgumentException(
+                "文件提供方 $authority 未提供受支持的本机目录路径。" +
+                    "云盘和虚拟目录不能直接运行，请选择内部存储或 SD 卡中的项目。")
+        }
+    }
+
+    private fun storageRoots(context: Context): Map<String, File> {
+        val manager = context.getSystemService(StorageManager::class.java)
+            ?: return emptyMap()
+        val roots = linkedMapOf<String, File>()
+        for (volume in manager.storageVolumes) {
+            if (volume.isPrimary) continue
+            val uuid = volume.uuid ?: continue
+            val directory = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                volume.directory
+            } else {
+                context.getExternalFilesDirs(null).filterNotNull().firstOrNull {
+                    manager.getStorageVolume(it)?.uuid.equals(uuid, ignoreCase = true)
+                }?.let { external ->
+                    val root = external.parentFile?.parentFile?.parentFile?.parentFile
+                    root?.takeIf {
+                        File(it, "Android/data/${context.packageName}/files")
+                            .canonicalFile == external.canonicalFile
+                    }
+                }
+            }
+            if (directory != null) roots[uuid] = directory
+        }
+        return roots
+    }
+
+    // ------------------------------------------------------------ 启停
 
     @JvmStatic
     fun start(context: Context, path: String, port: Int, onStatus: (String) -> Unit) =
@@ -103,16 +490,20 @@ object YscNodeProject {
                     return@launch
                 }
                 val state = slots[slot]
+                // 先识别再停旧任务：路径填错时不误杀正在跑的项目。
+                val info = inspect(path)
                 runCatching { NodeProjectRuntime.get().stop(taskId(slot)) }
                 state.job?.cancel()
-                val target = File(path.trim())
-                val (dir, entry) = resolveEntry(target)
-                    ?: throw IllegalArgumentException(
-                        "找不到 Node 项目入口：请填项目目录（含 index.js）或入口 js 文件路径")
                 state.lastError = ""
                 state.runningPort = 0
                 state.requestedPort = port
-                onStatus("$label 启动中：${entry.name}，端口 $port…")
+                state.projectName = info.name
+                Hawk.put("ysc_node_project${slot + 1}_name", info.name)
+                appendLog(slot, "启动 ${info.name}：${info.description}，端口 $port")
+                if (info.warning.isNotBlank()) appendLog(slot, info.warning)
+                onStatus(
+                    "$label 启动中：${info.name}（${info.description}），端口 $port…" +
+                        if (info.warning.isNotBlank()) " ${info.warning}。" else "")
                 state.job = scope.launch {
                     try {
                         val result = NodeProjectRuntime.get().execute(
@@ -120,20 +511,21 @@ object YscNodeProject {
                             RuntimeRequest(
                                 taskId = taskId(slot),
                                 projectId = taskId(slot),
-                                workingDirectory = dir.absolutePath,
-                                executable = "node",
-                                arguments = listOf(entry.absolutePath),
+                                workingDirectory = info.directory,
+                                executable = info.executable,
+                                arguments = info.arguments,
                                 environment = mapOf("PORT" to port.toString()),
                                 serviceMode = true,
                                 expectedPort = port,
                                 startupTimeoutMs = 60_000,
                                 operation = "run",
-                                projectDirectory = dir.absolutePath,
+                                projectDirectory = info.directory,
                             )
                         ) { event ->
                             when (event.kind) {
                                 RuntimeEventKind.READY -> {
                                     state.runningPort = event.port ?: port
+                                    appendLog(slot, "已监听端口 ${state.runningPort}")
                                     val shell = Hawk.get("danmaku_shell_base", "") ?: ""
                                     if (slot == 0 && shell.isBlank()) {
                                         Hawk.put("danmaku_shell_base",
@@ -143,25 +535,121 @@ object YscNodeProject {
                                         onStatus("$label 已启动，端口 ${state.runningPort}，本机地址 http://127.0.0.1:${state.runningPort}。")
                                     }
                                 }
-                                RuntimeEventKind.ERROR ->
-                                    onStatus("$label 出错：" + event.message.take(120))
+                                RuntimeEventKind.STDOUT,
+                                RuntimeEventKind.STDERR,
+                                RuntimeEventKind.STATUS ->
+                                    appendLog(slot, event.message)
+                                RuntimeEventKind.ERROR -> {
+                                    appendLog(slot, "出错：${event.message}")
+                                    onStatus("$label 出错：" + event.message.take(160) +
+                                        "（详情看项目日志）")
+                                }
                                 else -> {}
                             }
                         }
                         state.runningPort = 0
                         if (!result.stopped) {
-                            state.lastError = result.error ?: "进程已退出"
-                            onStatus("$label 已退出：" + state.lastError.take(120))
+                            state.lastError = result.error
+                                ?: "进程已退出（退出码 ${result.exitCode}）"
+                            appendLog(slot, "已退出：${state.lastError}")
+                            onStatus("$label 已退出：" + state.lastError.take(160) +
+                                "（详情看项目日志）")
                         }
                     } catch (t: Throwable) {
                         state.runningPort = 0
                         state.lastError = t.message ?: t.javaClass.simpleName
-                        onStatus("$label 启动失败：" + state.lastError.take(120))
+                        appendLog(slot, "启动失败：${state.lastError}")
+                        onStatus("$label 启动失败：" + state.lastError.take(160) +
+                            "（详情看项目日志）")
                     }
                 }
             } catch (t: Throwable) {
                 slots[slot].lastError = t.message ?: t.javaClass.simpleName
-                onStatus("$label 启动失败：" + slots[slot].lastError.take(120))
+                appendLog(slot, "启动失败：${slots[slot].lastError}")
+                onStatus("$label 启动失败：" + slots[slot].lastError.take(200))
+            }
+        }
+    }
+
+    /** 安装依赖（照手机端：有锁文件 npm ci，否则 npm install；不自动装）。 */
+    @JvmStatic
+    fun installDependencies(
+        context: Context,
+        slot: Int,
+        path: String,
+        onStatus: (String) -> Unit,
+    ) {
+        if (slot !in 0 until SLOT_COUNT) {
+            onStatus("Node 项目编号不对，只能开 $SLOT_COUNT 个。")
+            return
+        }
+        val app = context.applicationContext
+        val label = "Node 项目 ${slot + 1}"
+        scope.launch {
+            try {
+                if (isRunning(slot)) {
+                    onStatus("$label 正在运行，先停止项目再安装依赖。")
+                    return@launch
+                }
+                val info = inspect(path)
+                require(info.hasPackageJson) {
+                    "项目中没有 package.json，无法执行 npm 安装。"
+                }
+                val command = if (info.hasLockfile) "ci" else "install"
+                val state = slots[slot]
+                state.lastError = ""
+                appendLog(slot, "npm $command（${info.name}）")
+                onStatus("$label 正在安装依赖（npm $command），输出看项目日志…")
+                state.job = scope.launch {
+                    try {
+                        val result = NodeProjectRuntime.get().execute(
+                            app,
+                            RuntimeRequest(
+                                taskId = taskId(slot) + "-install",
+                                projectId = taskId(slot),
+                                workingDirectory = info.directory,
+                                executable = "npm",
+                                arguments = listOf(
+                                    command, "--no-audit", "--no-fund",
+                                    "--foreground-scripts"),
+                                serviceMode = false,
+                                operation = "install",
+                                executionTimeoutMs = 20 * 60_000L,
+                                projectDirectory = info.directory,
+                            )
+                        ) { event ->
+                            when (event.kind) {
+                                RuntimeEventKind.STDOUT,
+                                RuntimeEventKind.STDERR,
+                                RuntimeEventKind.STATUS ->
+                                    appendLog(slot, event.message)
+                                RuntimeEventKind.ERROR ->
+                                    appendLog(slot, "出错：${event.message}")
+                                else -> {}
+                            }
+                        }
+                        if (result.stopped) {
+                            onStatus("$label 安装依赖已停止。")
+                        } else if (result.exitCode == 0 && result.error == null) {
+                            appendLog(slot, "依赖安装完成")
+                            onStatus("$label 依赖安装完成，可以启动项目了。")
+                        } else {
+                            state.lastError = result.error
+                                ?: "npm $command 退出码 ${result.exitCode}"
+                            appendLog(slot, "安装失败：${state.lastError}")
+                            onStatus("$label 安装依赖失败：" +
+                                state.lastError.take(160) + "（详情看项目日志）")
+                        }
+                    } catch (t: Throwable) {
+                        state.lastError = t.message ?: t.javaClass.simpleName
+                        appendLog(slot, "安装失败：${state.lastError}")
+                        onStatus("$label 安装依赖失败：" +
+                            state.lastError.take(160) + "（详情看项目日志）")
+                    }
+                }
+            } catch (t: Throwable) {
+                slots[slot].lastError = t.message ?: t.javaClass.simpleName
+                onStatus("$label 安装依赖失败：" + slots[slot].lastError.take(200))
             }
         }
     }
@@ -179,35 +667,18 @@ object YscNodeProject {
         scope.launch {
             val stopped = runCatching { NodeProjectRuntime.get().stop(taskId(slot)) }
                 .getOrDefault(false)
+            val stoppedInstall = runCatching {
+                NodeProjectRuntime.get().stop(taskId(slot) + "-install")
+            }.getOrDefault(false)
             val state = slots[slot]
             state.job?.cancel()
             state.job = null
             state.runningPort = 0
             state.requestedPort = 0
-            onStatus(if (stopped) "$label 已停止。" else "$label 未在运行。")
+            appendLog(slot, "已停止")
+            onStatus(
+                if (stopped || stoppedInstall) "$label 已停止。"
+                else "$label 未在运行。")
         }
-    }
-
-    private fun resolveEntry(target: File): Pair<File, File>? {
-        if (target.isFile && target.name.lowercase().endsWith(".js")) {
-            return (target.parentFile ?: return null) to target
-        }
-        if (!target.isDirectory) return null
-        for (name in listOf("index.js", "main.js", "app.js", "server.js")) {
-            val f = File(target, name)
-            if (f.isFile) return target to f
-        }
-        // package.json 的 main 字段
-        val pkg = File(target, "package.json")
-        if (pkg.isFile) {
-            runCatching {
-                val main = org.json.JSONObject(pkg.readText()).optString("main", "")
-                if (main.isNotBlank()) {
-                    val f = File(target, main)
-                    if (f.isFile) return target to f
-                }
-            }
-        }
-        return null
     }
 }
