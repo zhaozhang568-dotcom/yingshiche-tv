@@ -2092,8 +2092,13 @@ public class ApiConfig {
 
 
     public static boolean isNodeJsSource(SourceBean sourceBean) {
+        // Node 隔离：只有 Node 接口合并进来的 nodejs_ 站点才走 Node 工厂，
+        // 普通接口站点（哪怕 api 形似 /spider/）一律走原版 js/py/jar 链，
+        // Node 不劫持普通解析播放。
         String api = sourceBean == null ? "" : sourceBean.getApi();
-        return api.startsWith("/spider/") && !api.contains("://");
+        String key = sourceBean == null ? "" : sourceBean.getKey();
+        return key != null && key.startsWith("nodejs_")
+                && api != null && api.startsWith("/spider/") && !api.contains("://");
     }
 
     public interface NodeSpiderFactory {

@@ -5568,49 +5568,6 @@ public class SettingsActivity extends TvActivity {
 
     private List<Row> playbackRows() {
         List<Row> rows = new ArrayList<>();
-        String kernel = Prefs.str("ysc_player_kernel", "exo");
-        int kernelIdx = "ijk".equals(kernel) ? 1 : ("mpv".equals(kernel) ? 2 : 0);
-        String[] kernelNames = {"EXO", "IJK", "MPV"};
-        rows.add(new Row("播放内核", kernelNames[kernelIdx] + " ›", () ->
-                showChoice("播放内核", kernelNames, kernelIdx, pick -> {
-                    Hawk.put("ysc_player_kernel", pick == 1 ? "ijk" : (pick == 2 ? "mpv" : "exo"));
-                    // 内核行没挂 choices 就地更新：标 stale 强制重建面板，
-                    // 否则复用缓存仍显示旧内核（如切了 IJK/MPV 还显示 EXO，与 LUT 同修）
-                    stalePanes.add("播放设置");
-                    backToRightList();
-                    setStatus("播放内核：" + kernelNames[pick]);
-                })));
-        // LUT 调色（MPV 内核生效，与手机端同风格）：风格 + 强度
-        String lutStyle = YscLut.style();
-        int lutIdx = 0;
-        for (int i = 0; i < YscLut.STYLE_KEYS.length; i++)
-            if (YscLut.STYLE_KEYS[i].equals(lutStyle)) lutIdx = i;
-        final int curLutIdx = lutIdx;
-        rows.add(new Row("LUT 调色", YscLut.label() + " ›", () ->
-                showChoice("LUT 调色（MPV 内核）", YscLut.STYLE_NAMES, curLutIdx, pick -> {
-                    Hawk.put("ysc_lut_style", YscLut.STYLE_KEYS[pick]);
-                    // LUT 行没挂 choices 就地更新、强度行还随开关增减：
-                    // 标 stale 强制重建面板，否则复用缓存仍显示旧值（如选了调色还显示关闭）
-                    stalePanes.add("播放设置");
-                    backToRightList();
-                    setStatus("LUT 调色：" + YscLut.STYLE_NAMES[pick] + "，MPV 播放时生效");
-                })));
-        if (!"off".equals(lutStyle)) {
-            float[] lutLevels = {0.25f, 0.5f, 0.75f, 1f};
-            String[] lutLevelNames = {"25%", "50%", "75%", "100%"};
-            int lutLevelIdx = 3;
-            for (int i = 0; i < lutLevels.length; i++)
-                if (Math.abs(lutLevels[i] - YscLut.intensity()) < Math.abs(lutLevels[lutLevelIdx] - YscLut.intensity()))
-                    lutLevelIdx = i;
-            final int curLutLevelIdx = lutLevelIdx;
-            rows.add(new Row("LUT 强度", lutLevelNames[lutLevelIdx] + " ›", () ->
-                    showChoice("LUT 强度", lutLevelNames, curLutLevelIdx, pick -> {
-                        Hawk.put("ysc_lut_intensity", lutLevels[pick]);
-                        stalePanes.add("播放设置");
-                        backToRightList();
-                        setStatus("LUT 强度：" + lutLevelNames[pick]);
-                    })));
-        }
         Float sp = Hawk.get(HawkConfig.PLAY_SPEED, 1f);
         float speed = sp == null ? 1f : sp;
         int speedIdx = 1;
