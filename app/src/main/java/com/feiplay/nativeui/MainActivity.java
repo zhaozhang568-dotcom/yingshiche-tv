@@ -90,6 +90,7 @@ public class MainActivity extends TvActivity {
     private String shownApiUrl = "";
     // 横幅内容签名：没变不整横幅重刷（onResume/applyHomeLayout 高频调用）
     private String bannerSignature = "";
+    private String heroBatchSignature = "";
     // 海报预取去重（有界）：同一批图不反复 preload
     private final java.util.Set<String> prefetchedPics =
             new java.util.LinkedHashSet<>();
@@ -102,6 +103,7 @@ public class MainActivity extends TvActivity {
     private int pageCount = 1;
     private boolean loadingList = false;
     private boolean configLoading = false;
+    private String loadingApiUrl = "";
     private int configGeneration = 0;
     private int listGeneration = 0;
     private String lastSortSourceKey = "";
@@ -168,7 +170,7 @@ public class MainActivity extends TvActivity {
                     return size() > (Ui.lite32() ? 8 : 16);
                 }
             };
-    private String categorySnapshotKey(String api, String srcKey, String catId) {
+    private static String categorySnapshotKey(String api, String srcKey, String catId) {
         return api + "|" + srcKey + "|" + catId;
     }
     private int lastPosterPos = -1;
@@ -190,7 +192,7 @@ public class MainActivity extends TvActivity {
             long now = System.currentTimeMillis();
             // 天气还没取到时 5 秒一刷，取到立刻显示，不等下一分钟；
             // 有天气后对齐到下一分钟整点再刷，不每秒跑、不整页重绘。
-            if (YscWeather.text().isEmpty()) {
+            if (YscWeather.needsRefresh()) {
                 main.postDelayed(this, 5000);
             } else {
                 main.postDelayed(this, 60000 - (now % 60000) + 50);
@@ -1654,7 +1656,7 @@ public class MainActivity extends TvActivity {
                     Ui.prefetchDirectImage(this, na.logo, 720, 200);
             }
         }
-        HeroArt.load(this, sourceKey, heroItems, (k, a) -> {
+        HeroArt.Callback heroCallback = (k, a) -> {
             // 流畅：刮削逐部回来只刷对应那张卡，不整行重载图片
             if (isFinishing() || isDestroyed() || !bannerVisible()) return;
             if (k.equals(bannerItemKey)) {
@@ -1684,7 +1686,26 @@ public class MainActivity extends TvActivity {
                     return;
                 }
             }
-        });
+        };
+        // 首批海报优先：当前横幅立即刮，其余横幅/右侧卡延后分批，
+        // 不与分类列表和海报图片抢带宽；同批只排一次延后任务。
+        HeroArt.load(this, sourceKey,
+                heroItems.subList(0, 1), heroCallback);
+        if (heroItems.size() > 1) {
+            String sig = sourceKey + "|" + HeroArt.keyOf(sourceKey, heroItems.get(0))
+                    + "|" + heroItems.size();
+            if (!sig.equals(heroBatchSignature)) {
+                heroBatchSignature = sig;
+                java.util.List<Movie.Video> rest =
+                        new ArrayList<>(heroItems.subList(1, heroItems.size()));
+                String batchSource = sourceKey;
+                main.postDelayed(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!batchSource.equals(sourceKey)) return;
+                    HeroArt.load(this, batchSource, rest, heroCallback);
+                }, Ui.lite32() ? 6000 : 4000);
+            }
+        }
     }
 
     private int bwPrefetch() {
@@ -2117,132 +2138,204 @@ public class MainActivity extends TvActivity {
         showHomeCacheFor(Hawk.get(HawkConfig.API_URL, ""));
     }
 
+    // 启动视频期间预解析首页快照：主页进来直接消费，不再现解析 JSON。
+    private static class ParsedHomeCache {
+        String api, sourceKey, name, catId;
+        int catIndex;
+        List<MovieSort.SortData> cats;
+        List<Movie.Video> videos;
+        java.util.Map<String, List<Movie.Video>> feeds;
+    }
+    private static final Object HOME_PREHEAT_LOCK = new Object();
+    private static String preheatHomeApi = "";
+    private static boolean preheatHomeRunning = false;
+    private static ParsedHomeCache preheatedHome = null;
+
+    /** 启动页低优先级调用：后台预解析当前接口首页快照，只做一次。 */
+    static void preheatHomeCache() {
+        String api = Hawk.get(HawkConfig.API_URL, "");
+        if (TextUtils.isEmpty(api)
+                || !Prefs.bool("kp_cache_home_instant", true)) return;
+        synchronized (HOME_PREHEAT_LOCK) {
+            if (api.equals(preheatHomeApi)
+                    && (preheatHomeRunning || preheatedHome != null)) return;
+            preheatHomeApi = api;
+            preheatHomeRunning = true;
+            preheatedHome = null;
+        }
+        Thread t = new Thread(() -> {
+            ParsedHomeCache parsed = null;
+            try { parsed = parseHomeCache(api); } catch (Throwable ignored) {}
+            synchronized (HOME_PREHEAT_LOCK) {
+                if (api.equals(preheatHomeApi)) {
+                    preheatedHome = parsed;
+                    preheatHomeRunning = false;
+                    HOME_PREHEAT_LOCK.notifyAll();
+                }
+            }
+        }, "home-cache-preheat");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
+    private static ParsedHomeCache parseHomeCache(String api) throws Exception {
+        String json = Hawk.get(homeCacheKey(api), "");
+        if (TextUtils.isEmpty(json)) json = Hawk.get("native_home_cache", "");
+        if (TextUtils.isEmpty(json)) return null;
+        org.json.JSONObject o = new org.json.JSONObject(json);
+        if (!api.equals(o.optString("api"))) return null;
+        String snapSourceKey = o.optString("sourceKey");
+        String snapName = o.optString("sourceName");
+        String snapCatId = o.optString("catId");
+        int snapCatIndex = o.optInt("catIndex", 0);
+        List<MovieSort.SortData> snapCats = new ArrayList<>();
+        org.json.JSONArray cats = o.optJSONArray("cats");
+        if (cats != null) {
+            for (int i = 0; i < cats.length(); i++) {
+                org.json.JSONObject c = cats.optJSONObject(i);
+                if (c == null) continue;
+                MovieSort.SortData sd = new MovieSort.SortData(
+                        c.optString("id"), c.optString("name"));
+                org.json.JSONArray fs = c.optJSONArray("filters");
+                if (fs != null) for (int j = 0; j < fs.length(); j++) {
+                    org.json.JSONObject fo = fs.optJSONObject(j);
+                    if (fo == null) continue;
+                    MovieSort.SortFilter f = new MovieSort.SortFilter();
+                    f.key = fo.optString("key");
+                    f.name = fo.optString("name");
+                    f.values = new java.util.LinkedHashMap<>();
+                    org.json.JSONArray vs = fo.optJSONArray("values");
+                    if (vs != null) for (int k = 0; k < vs.length(); k++) {
+                        org.json.JSONArray pair = vs.optJSONArray(k);
+                        if (pair != null && pair.length() >= 2)
+                            f.values.put(pair.optString(0), pair.optString(1));
+                    }
+                    if (!f.key.isEmpty() && !f.values.isEmpty())
+                        sd.filters.add(f);
+                }
+                org.json.JSONObject sel = c.optJSONObject("filterSelect");
+                if (sel != null) {
+                    java.util.Iterator<String> keys = sel.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        sd.filterSelect.put(k, sel.optString(k));
+                    }
+                }
+                snapCats.add(sd);
+            }
+        }
+        List<Movie.Video> snapVideos = new ArrayList<>();
+        // 旧版快照没记海报所属分类，分类与海报可能错位：
+        // 只信分类、海报丢弃等并行列表拉回，不再错位展示。
+        if (!snapCatId.isEmpty()) {
+            org.json.JSONArray vids = o.optJSONArray("videos");
+            if (vids != null) {
+                for (int i = 0; i < vids.length(); i++) {
+                    org.json.JSONObject v = vids.optJSONObject(i);
+                    if (v == null) continue;
+                    Movie.Video video = new Movie.Video();
+                    video.id = v.optString("id");
+                    video.name = v.optString("name");
+                    video.pic = v.optString("pic");
+                    video.note = v.optString("note");
+                    video.sourceKey = v.optString("sourceKey");
+                    video.tag = v.optString("tag");
+                    video.action = v.optString("action");
+                    snapVideos.add(video);
+                }
+            }
+        }
+        // 各分类第一页快照一并读回内存（过期/串源的不收）
+        java.util.Map<String, List<Movie.Video>> snapFeeds =
+                new java.util.LinkedHashMap<>();
+        org.json.JSONObject feedsObj = o.optJSONObject("feeds");
+        if (feedsObj != null && !snapSourceKey.isEmpty()) {
+            long nowMs = System.currentTimeMillis();
+            java.util.Iterator<String> feedKeys = feedsObj.keys();
+            while (feedKeys.hasNext()) {
+                String feedCatId = feedKeys.next();
+                org.json.JSONObject feed = feedsObj.optJSONObject(feedCatId);
+                if (feed == null) continue;
+                long at = feed.optLong("at", 0);
+                if (at > 0 && nowMs - at > 30L * 24 * 3600 * 1000)
+                    continue;
+                List<Movie.Video> feedVideos = new ArrayList<>();
+                org.json.JSONArray fv = feed.optJSONArray("videos");
+                if (fv != null) for (int i = 0; i < fv.length(); i++) {
+                    org.json.JSONObject v = fv.optJSONObject(i);
+                    if (v == null) continue;
+                    Movie.Video video = new Movie.Video();
+                    video.id = v.optString("id");
+                    video.name = v.optString("name");
+                    video.pic = v.optString("pic");
+                    video.note = v.optString("note");
+                    video.sourceKey = v.optString("sourceKey");
+                    video.tag = v.optString("tag");
+                    video.action = v.optString("action");
+                    video.year = v.optInt("year");
+                    video.type = v.optString("type");
+                    video.area = v.optString("area");
+                    video.yearText = v.optString("yearText");
+                    video.style = v.optString("style");
+                    feedVideos.add(video);
+                }
+                if (!feedVideos.isEmpty())
+                    snapFeeds.put(categorySnapshotKey(api,
+                            snapSourceKey, feedCatId), feedVideos);
+            }
+        }
+        if (snapCats.isEmpty() && snapVideos.isEmpty()) return null;
+        ParsedHomeCache parsed = new ParsedHomeCache();
+        parsed.api = api;
+        parsed.sourceKey = snapSourceKey;
+        parsed.name = snapName;
+        parsed.cats = snapCats;
+        parsed.videos = snapVideos;
+        parsed.feeds = snapFeeds;
+        parsed.catId = snapCatId;
+        parsed.catIndex = snapCatIndex;
+        return parsed;
+    }
+
     /**
      * 落盘快照异步解析后提交：分类带筛选定义时 JSON 不小，旧版在
      * 主线程整段解析（冷启动首帧/切接口都卡一下）。解析在后台，
      * 提交前核代次+接口：真实数据已到/又切了接口就丢弃旧快照。
-     * 无快照时什么都不做，调用方已先清屏/保留现状。
+     * 启动视频期间已预解析的直接消费，不重复解析。
      */
     private void showHomeCacheFor(String api) {
-        // 首页秒开开关真消费（kp_cache_home_instant）：关时不铺落盘快照
         if (TextUtils.isEmpty(api)
                 || !Prefs.bool("kp_cache_home_instant", true)) return;
         final int gen = homeCacheGen;
         new Thread(() -> {
             try {
-                String json = Hawk.get(homeCacheKey(api), "");
-                if (TextUtils.isEmpty(json)) json = Hawk.get("native_home_cache", "");
-                if (TextUtils.isEmpty(json)) return;
-                org.json.JSONObject o = new org.json.JSONObject(json);
-                if (!api.equals(o.optString("api"))) return;
-                String snapSourceKey = o.optString("sourceKey");
-                String snapName = o.optString("sourceName");
-                String snapCatId = o.optString("catId");
-                int snapCatIndex = o.optInt("catIndex", 0);
-                List<MovieSort.SortData> snapCats = new ArrayList<>();
-                org.json.JSONArray cats = o.optJSONArray("cats");
-                if (cats != null) {
-                    for (int i = 0; i < cats.length(); i++) {
-                        org.json.JSONObject c = cats.optJSONObject(i);
-                        if (c == null) continue;
-                        MovieSort.SortData sd = new MovieSort.SortData(
-                                c.optString("id"), c.optString("name"));
-                        org.json.JSONArray fs = c.optJSONArray("filters");
-                        if (fs != null) for (int j = 0; j < fs.length(); j++) {
-                            org.json.JSONObject fo = fs.optJSONObject(j);
-                            if (fo == null) continue;
-                            MovieSort.SortFilter f = new MovieSort.SortFilter();
-                            f.key = fo.optString("key");
-                            f.name = fo.optString("name");
-                            f.values = new java.util.LinkedHashMap<>();
-                            org.json.JSONArray vs = fo.optJSONArray("values");
-                            if (vs != null) for (int k = 0; k < vs.length(); k++) {
-                                org.json.JSONArray pair = vs.optJSONArray(k);
-                                if (pair != null && pair.length() >= 2)
-                                    f.values.put(pair.optString(0), pair.optString(1));
-                            }
-                            if (!f.key.isEmpty() && !f.values.isEmpty())
-                                sd.filters.add(f);
-                        }
-                        org.json.JSONObject sel = c.optJSONObject("filterSelect");
-                        if (sel != null) {
-                            java.util.Iterator<String> keys = sel.keys();
-                            while (keys.hasNext()) {
-                                String k = keys.next();
-                                sd.filterSelect.put(k, sel.optString(k));
-                            }
-                        }
-                        snapCats.add(sd);
-                    }
-                }
-                List<Movie.Video> snapVideos = new ArrayList<>();
-                // 旧版快照没记海报所属分类，分类与海报可能错位：
-                // 只信分类、海报丢弃等并行列表拉回，不再错位展示。
-                if (!snapCatId.isEmpty()) {
-                    org.json.JSONArray vids = o.optJSONArray("videos");
-                    if (vids != null) {
-                        for (int i = 0; i < vids.length(); i++) {
-                            org.json.JSONObject v = vids.optJSONObject(i);
-                            if (v == null) continue;
-                            Movie.Video video = new Movie.Video();
-                            video.id = v.optString("id");
-                            video.name = v.optString("name");
-                            video.pic = v.optString("pic");
-                            video.note = v.optString("note");
-                            video.sourceKey = v.optString("sourceKey");
-                            video.tag = v.optString("tag");
-                            video.action = v.optString("action");
-                            snapVideos.add(video);
+                ParsedHomeCache parsed = null;
+                synchronized (HOME_PREHEAT_LOCK) {
+                    long deadline = System.currentTimeMillis() + 10_000;
+                    while (preheatHomeRunning && api.equals(preheatHomeApi)
+                            && System.currentTimeMillis() < deadline) {
+                        try { HOME_PREHEAT_LOCK.wait(500); }
+                        catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
                         }
                     }
-                }
-                // 各分类第一页快照一并读回内存（过期/串源的不收）
-                java.util.Map<String, List<Movie.Video>> snapFeeds =
-                        new java.util.LinkedHashMap<>();
-                org.json.JSONObject feedsObj = o.optJSONObject("feeds");
-                if (feedsObj != null && !snapSourceKey.isEmpty()) {
-                    long nowMs = System.currentTimeMillis();
-                    java.util.Iterator<String> feedKeys = feedsObj.keys();
-                    while (feedKeys.hasNext()) {
-                        String feedCatId = feedKeys.next();
-                        org.json.JSONObject feed = feedsObj.optJSONObject(feedCatId);
-                        if (feed == null) continue;
-                        long at = feed.optLong("at", 0);
-                        if (at > 0 && nowMs - at > 30L * 24 * 3600 * 1000)
-                            continue;
-                        List<Movie.Video> feedVideos = new ArrayList<>();
-                        org.json.JSONArray fv = feed.optJSONArray("videos");
-                        if (fv != null) for (int i = 0; i < fv.length(); i++) {
-                            org.json.JSONObject v = fv.optJSONObject(i);
-                            if (v == null) continue;
-                            Movie.Video video = new Movie.Video();
-                            video.id = v.optString("id");
-                            video.name = v.optString("name");
-                            video.pic = v.optString("pic");
-                            video.note = v.optString("note");
-                            video.sourceKey = v.optString("sourceKey");
-                            video.tag = v.optString("tag");
-                            video.action = v.optString("action");
-                            video.year = v.optInt("year");
-                            video.type = v.optString("type");
-                            video.area = v.optString("area");
-                            video.yearText = v.optString("yearText");
-                            video.style = v.optString("style");
-                            feedVideos.add(video);
-                        }
-                        if (!feedVideos.isEmpty())
-                            snapFeeds.put(categorySnapshotKey(api,
-                                    snapSourceKey, feedCatId), feedVideos);
+                    if (preheatedHome != null && api.equals(preheatedHome.api)) {
+                        parsed = preheatedHome;
+                        preheatedHome = null;
+                        preheatHomeApi = "";
                     }
                 }
-                if (snapCats.isEmpty() && snapVideos.isEmpty()) return;
+                if (parsed == null) parsed = parseHomeCache(api);
+                if (parsed == null) return;
+                final ParsedHomeCache done = parsed;
                 main.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     if (gen != homeCacheGen) return;
                     if (!api.equals(Hawk.get(HawkConfig.API_URL, ""))) return;
-                    categorySnapshots.putAll(snapFeeds);
-                    commitHomeSnapshot(snapSourceKey, snapName, snapCats,
-                            snapVideos, snapCatId, snapCatIndex);
+                    categorySnapshots.putAll(done.feeds);
+                    commitHomeSnapshot(done.sourceKey, done.name, done.cats,
+                            done.videos, done.catId, done.catIndex);
                 });
             } catch (Throwable ignored) {}
         }, "home-cache-parse").start();
@@ -2506,6 +2599,12 @@ public class MainActivity extends TvActivity {
      * 回退缓存，不会刷一次空屏。普通加载/切换保持缓存优先保速度。
      */
     private void reloadConfig(boolean forceRefresh) {
+        String requestedApi = Hawk.get(HawkConfig.API_URL, "");
+        // onCreate 与 onResume 先后排队同接口加载只跑一轮，第二次不取消
+        // 第一轮重拉；切到别的接口或真刷新不受此限。
+        if (!forceRefresh && configLoading
+                && requestedApi.equals(loadingApiUrl)) return;
+        if (forceRefresh) ApiConfig.get().clearPreheat();
         // 旧版 configLoading 时直接 return：加载中切换接口被吞掉，
         // 还把海报清了空屏等；失败时 configLoading 还不复位，后面全吞。
         // 现在每次切换都新开一代，旧回调按代次丢弃，旧请求在 ApiConfig 取消。
@@ -2525,6 +2624,7 @@ public class MainActivity extends TvActivity {
         }
         if (TextUtils.isEmpty(apiUrl)) {
             configLoading = false;
+            loadingApiUrl = "";
             setStatus("还没填接口。按遥控器右键到「设置」，填接口地址后回来。");
             sourceBtn.setText("未加载");
             // 只填了直播源、没填点播接口也要预加载直播：旧版预加载只挂
@@ -2534,9 +2634,10 @@ public class MainActivity extends TvActivity {
             return;
         }
         configLoading = true;
+        loadingApiUrl = apiUrl;
         setStatus(apiVerifyNoticeDone ? "" : "正在验证接口…");
-        new Thread(() -> {
-            ApiConfig.get().loadConfig(!forceRefresh, new ApiConfig.LoadConfigCallback() {
+        ApiConfig.LoadConfigCallback configCallback =
+                new ApiConfig.LoadConfigCallback() {
                 @Override public void success() {
                     if (gen != configGeneration) return;
                     String spider = ApiConfig.get().getSpider();
@@ -2549,7 +2650,8 @@ public class MainActivity extends TvActivity {
                     SourceBean home = ApiConfig.get().getHomeSourceBean();
                     boolean needsJar = home == null || TextUtils.isEmpty(home.getKey())
                             || needsMainJar(home);
-                    ApiConfig.get().loadJar(!forceRefresh, spider, new ApiConfig.LoadConfigCallback() {
+                    ApiConfig.LoadConfigCallback jarCallback =
+                            new ApiConfig.LoadConfigCallback() {
                         @Override public void success() {
                             if (needsJar) main.post(() -> onConfigReady(gen));
                         }
@@ -2557,13 +2659,19 @@ public class MainActivity extends TvActivity {
                             if (needsJar) main.post(() -> onConfigReady(gen));
                         }
                         @Override public void notice(String msg) {}
-                    });
+                    };
+                    // 启动视频期间已预热 JAR 就消费，不重复下载加载。
+                    if (forceRefresh || !ApiConfig.get()
+                            .consumePreheatJar(spider, jarCallback)) {
+                        ApiConfig.get().loadJar(!forceRefresh, spider, jarCallback);
+                    }
                     if (!needsJar) main.post(() -> onConfigReady(gen));
                 }
                 @Override public void error(String msg) {
                     main.post(() -> {
                         if (gen != configGeneration) return;
                         configLoading = false;
+                        loadingApiUrl = "";
                         if ("接口已切换".equals(msg)) return;
                         if (rollbackApiSwitch(apiUrl)) return;
                         if (keepShownHomeContent()) return;
@@ -2575,8 +2683,13 @@ public class MainActivity extends TvActivity {
                         if (gen == configGeneration) setStatus(msg);
                     });
                 }
-            }, MainActivity.this);
-        }, "load-config").start();
+                };
+        // 启动视频期间预热的配置直接消费；没有预热才现加载。
+        if (forceRefresh || !ApiConfig.get().consumePreheat(apiUrl, configCallback)) {
+            new Thread(() -> ApiConfig.get().loadConfig(
+                    !forceRefresh, configCallback, MainActivity.this),
+                    "load-config").start();
+        }
     }
 
     /** 切换失败回滚：新地址已先落盘，不回滚重启还会加载坏接口。
@@ -2611,6 +2724,7 @@ public class MainActivity extends TvActivity {
     private void onConfigReady(int gen) {
         if (gen != configGeneration) return;
         configLoading = false;
+        loadingApiUrl = "";
         setStatus("");
         applySourcePrefs();
         SourceBean home = ApiConfig.get().getHomeSourceBean();
@@ -2637,26 +2751,34 @@ public class MainActivity extends TvActivity {
             Toast.makeText(this, "接口验证成功", Toast.LENGTH_SHORT).show();
         }
         loadSort();
-        // 首页就绪后空闲预取其他接口配置，下次切换直接命中缓存。
+        // 首页首批内容优先：其他接口预取延后分批、低并发错开，
+        // 不与分类/海报/横幅抢带宽；切接口/真刷新后旧批次作废。
         try {
             String current = Hawk.get(HawkConfig.API_URL, "");
             ArrayList<String> lines = Hawk.get(HawkConfig.API_LINE_LIST,
                     new ArrayList<String>());
             if (lines != null) {
-                int prefetched = 0;
+                java.util.List<String> urls = new ArrayList<>();
                 for (String line : lines) {
                     String url = HistoryHelper.getApiLineUrl(line);
-                    if (!TextUtils.isEmpty(url) && !url.equals(current)) {
+                    if (!TextUtils.isEmpty(url) && !url.equals(current)
+                            && !urls.contains(url)) urls.add(url);
+                    if (urls.size() >= (Ui.lite32() ? 1 : 3)) break;
+                }
+                for (int i = 0; i < urls.size(); i++) {
+                    final String url = urls.get(i);
+                    main.postDelayed(() -> {
+                        if (gen != configGeneration || isFinishing()
+                                || isDestroyed()) return;
+                        if (!current.equals(Hawk.get(HawkConfig.API_URL, "")))
+                            return;
                         ApiConfig.get().prefetchConfig(url);
-                        // 预取封顶：轻量档 1 条、64 位 8 条（31：旧版
-                        // 64 位全部接口一起预取抢带宽/线程）
-                        if (++prefetched >= (Ui.lite32() ? 1 : 8)) break;
-                    }
+                    }, (Ui.lite32() ? 12000 : 6000) + i * 1500L);
                 }
             }
         } catch (Throwable ignored) {}
-        // 首页就绪后空闲预加载直播，首次进直播不用现拉配置+订阅
-        main.postDelayed(LiveLoader::preload, Ui.lite32() ? 10000 : 2500);
+        // 直播预加载同样延后到首页稳定后，首次进直播仍不用现拉。
+        main.postDelayed(LiveLoader::preload, Ui.lite32() ? 15000 : 8000);
     }
 
     // ViewModel 与观察者只建一次：旧版每次切换新建 VM 加 observeForever，
