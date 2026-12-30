@@ -188,14 +188,9 @@ public class DetailActivity extends TvActivity {
     // 共用解析的独立取消令牌：换集/退页只取消自己这一轮，不串别的请求
     private TvPlayResolver.Token playResolveToken;
     private TvPlayResolver.Token preloadResolveToken;
-    // 失败恢复链（手机端 PlayerSession）：EXO/MPV 轮换、IJK 不自动、
-    // 本地代理先重解析、内核都试过换线路。内部恢复不重置会话。
+    // 失败停当前线路当前内核（删自动跳）：不自动切内核/换线/重解析。
     private final TvPlayerSession playSession = new TvPlayerSession();
-    private boolean internalRecovery = false;
-    private static final int REQ_KERNEL_FALLBACK = 4711;
     private long backgroundSince = 0;
-    /** 同地址瞬时错误有限重试计数（网络类同地址最多 2 次，404/403 不重试）。 */
-    private int sameAddressRetry = 0;
     private long lastWatchdogAt = 0;
     private long startupSince = 0;      // 起播计时起点：解析阶段从请求算、真正起播时重置
     private boolean awaitingStart = false; // 还没出画（解析/起播缓冲中）
@@ -204,6 +199,7 @@ public class DetailActivity extends TvActivity {
     private long playingStableSince = 0;
     private final List<String[]> externalSubs = new ArrayList<>(); // {标签, url}
     private String currentPlayUrl = "";
+    private boolean playErrorShown = false;
     private androidx.media3.common.PlaybackException lastPlayError;
     private boolean watchdogNotified = false;
     private Map<String, String> currentPlayHeaders = null;
@@ -3020,7 +3016,7 @@ public class DetailActivity extends TvActivity {
     /**
      * 播放内核手动选择：EXO 默认在本页播；MPV/IJK 手动进独立页
      * （手机端 MpvPlayer/IjkPlayer），只带已解析 url+headers+进度。
-     * 失败恢复照手机端：EXO/MPV 轮换，IJK 不自动。
+     * 内核只手动选，失败不自动轮换。
      */
     private void showKernelMenu(Runnable backTo) {
         List<String> labels = new ArrayList<>();
@@ -6833,9 +6829,8 @@ public class DetailActivity extends TvActivity {
         // 手动换集/刷新：同地址重试计数清零。刷新必须重新解析，
         // 不复用死地址/预载地址（下面 refresh 分支绕过预载，
         // 重新走 playerContent + 解析管线）。
-        sameAddressRetry = 0;
-        if (!internalRecovery) playSession.resetEpisode();
-        internalRecovery = false;
+        playSession.resetEpisode();
+        playErrorShown = false;
         if (refresh) {
             cancelPreload();
             currentPlayUrl = "";
@@ -7520,7 +7515,6 @@ public class DetailActivity extends TvActivity {
             bufferingSince = 0;
             if (playingStableSince == 0) playingStableSince = now;
             else if (now - playingStableSince > 10_000) {
-                sameAddressRetry = 0;
             }
         } else {
             playingStableSince = 0;
@@ -7560,135 +7554,15 @@ public class DetailActivity extends TvActivity {
     }
 
     /**
-     * 播放出错（照手机端 PlayerSession 失败链）：网络瞬时类同地址
-     * 有限重试最多 2 次；之后本地代理先重新解析、EXO/MPV 轮换
-     * （IJK 不自动）、内核都试过换线路；都试过分类报错停当前。
-     * 注意：含自动换内核/换线，与此前 TV「删自动跳」口径不同，
-     * 按哥哥最新规矩整套搬手机正常逻辑。
+     * 播放出错：停当前线路当前内核，分类报错只报一次。
+     * 不自动切 MPV/IJK、不自动换线路、不自动重新解析；
+     * 手动按刷新才重新解析一次，手动换线路/内核。
      */
     private void handlePlayError() {
-        if (isTransientPlayError(lastPlayError) && sameAddressRetry < 2
-                && player != null && episodeIndex >= 0) {
-            sameAddressRetry++;
-            long pos = Math.max(0, player.getCurrentPosition());
-            statusTv.setText("播放出错，同地址重试 " + sameAddressRetry
-                    + "/2…");
-            main.postDelayed(() -> {
-                if (destroyed || player == null) return;
-                try {
-                    if (pos > 0) player.seekTo(pos);
-                    player.prepare();
-                    player.play();
-                } catch (Throwable ignored) {}
-            }, 1500L * sameAddressRetry);
-            return;
-        }
-        if (recoverPlayback()) return;
+        if (playErrorShown) return;
+        playErrorShown = true;
         showPlayError(classifyPlayError(lastPlayError)
                 + "，已停在当前线路，可按刷新或手动换线路/内核");
-    }
-
-    /** 手机端失败链在详情页的落点：重解析 / 切 MPV / 换线路。 */
-    private boolean recoverPlayback() {
-        if (episodeIndex < 0 || player == null) return false;
-        boolean hasNextLine = nextUntriedLine() >= 0;
-        TvPlayerSession.Action action = playSession.onFailure(
-                TvPlayerSession.ENGINE_EXO, currentPlayUrl, hasNextLine);
-        long pos = Math.max(0, player.getCurrentPosition());
-        switch (action) {
-            case REPARSE:
-                statusTv.setText("播放失败，正在重新解析…");
-                internalRecovery = true;
-                resumePos = pos;
-                resumeForEpisode = episodeIndex;
-                playEpisode(episodeIndex, true);
-                return true;
-            case SWITCH_MPV:
-                if (TextUtils.isEmpty(currentPlayUrl)) return false;
-                statusTv.setText("EXO 播不了，已自动切 MPV…");
-                Toast.makeText(this, "EXO 播不了，已自动切 MPV",
-                        Toast.LENGTH_SHORT).show();
-                player.pause();
-                wasPlayingBeforePause = true;
-                TvKernel.launch(this, TvKernel.Type.MPV, currentPlayUrl,
-                        currentPlayHeaders, pos,
-                        vodName == null ? "" : vodName, true,
-                        REQ_KERNEL_FALLBACK);
-                return true;
-            case NEXT_LINE:
-                return switchToNextLine(pos);
-            default:
-                return false;
-        }
-    }
-
-    private int nextUntriedLine() {
-        for (int i = 0; i < lines().size(); i++) {
-            if (i != lineIndex && !playSession.lineTried(i)) return i;
-        }
-        return -1;
-    }
-
-    private boolean switchToNextLine(long pos) {
-        playSession.markLineTried(lineIndex);
-        int next = nextUntriedLine();
-        if (next < 0 || episodeIndex < 0) return false;
-        lineIndex = next;
-        if (lineAdapter != null) lineAdapter.notifyDataSetChanged();
-        episodeAdapter.notifyDataSetChanged();
-        refreshEpRangeBar();
-        int ep = Math.min(episodeIndex, Math.max(0, episodes().size() - 1));
-        statusTv.setText("播放失败，正在自动切换线路…");
-        Toast.makeText(this, "播放失败，正在自动切换线路",
-                Toast.LENGTH_SHORT).show();
-        internalRecovery = true;
-        resumePos = pos;
-        resumeForEpisode = ep;
-        playEpisode(ep, true);
-        return true;
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode,
-                                    android.content.Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_KERNEL_FALLBACK || destroyed) return;
-        if (data == null || !data.getBooleanExtra(TvEngineActivity.EXTRA_FAILED, false))
-            return;
-        long pos = player == null ? 0 : Math.max(0, player.getCurrentPosition());
-        if (data.getBooleanExtra("reparse", false)) {
-            statusTv.setText("播放失败，正在重新解析…");
-            internalRecovery = true;
-            resumePos = pos;
-            resumeForEpisode = episodeIndex;
-            playEpisode(episodeIndex, true);
-            return;
-        }
-        // MPV/EXO 都试过：换线路，都试过停当前报错
-        if (!switchToNextLine(pos)) {
-            showPlayError(classifyPlayError(lastPlayError)
-                    + "，内核与线路都试过，可按刷新或手动换线路/内核");
-        }
-    }
-
-    private boolean isTransientPlayError(
-            androidx.media3.common.PlaybackException e) {
-        if (e == null) return false;
-        Throwable cause = e;
-        while (cause != null) {
-            if (cause instanceof androidx.media3.datasource.HttpDataSource
-                    .InvalidResponseCodeException) {
-                int code = ((androidx.media3.datasource.HttpDataSource
-                        .InvalidResponseCodeException) cause).responseCode;
-                return code >= 500 && code <= 599;
-            }
-            if (cause instanceof java.net.ConnectException
-                    || cause instanceof java.net.SocketTimeoutException
-                    || cause instanceof java.net.UnknownHostException)
-                return true;
-            cause = cause.getCause();
-        }
-        return false;
     }
 
     private String classifyPlayError(

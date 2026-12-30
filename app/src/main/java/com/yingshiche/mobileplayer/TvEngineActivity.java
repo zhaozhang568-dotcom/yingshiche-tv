@@ -29,8 +29,8 @@ import xyz.doikki.videoplayer.player.PlaybackEventLog;
  * 独立内核页（MPV/IJK 手动入口，遥控可达）：播放逻辑整套走
  * 手机端 AbstractPlayer（MPV=MpvPlayer 含 HlsRelay 本地中继，
  * IJK=IjkPlayer，自动轮换的 EXO=core ExoPlayer）。
- * 失败恢复照手机端 PlayerSession：EXO/MPV 轮换、IJK 不自动；
- * 都试过且是自动切入时回详情页换线路，手动进入停本页报错。
+ * 失败停当前内核分类报错，手动返回换线路/内核/刷新，
+ * 不自动轮换、不自动重解析。
  * 遥控：确认暂停/播放，左右快进退 10 秒，返回退页。
  */
 public class TvEngineActivity extends Activity {
@@ -53,6 +53,7 @@ public class TvEngineActivity extends Activity {
     private long startPosition;
     private boolean autoFallback;
     private boolean prepared;
+    private boolean errorShown;
     private final TvPlayerSession session = new TvPlayerSession();
 
     @Override
@@ -70,8 +71,6 @@ public class TvEngineActivity extends Activity {
             if (engineName != null) engineType = TvKernel.Type.valueOf(engineName);
         } catch (Throwable ignored) {}
         if (engineType == TvKernel.Type.EXO) engineType = TvKernel.Type.MPV;
-        // 自动切入（详情 EXO 已失败）：EXO 记已试，轮换不回头
-        if (autoFallback) session.markEngineTried(TvPlayerSession.ENGINE_EXO);
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -127,6 +126,7 @@ public class TvEngineActivity extends Activity {
     private void startEngine(TvKernel.Type type) {
         engineType = type;
         prepared = false;
+        errorShown = false;
         if (player != null) {
             try { player.release(); } catch (Throwable ignored) {}
             player = null;
@@ -181,48 +181,12 @@ public class TvEngineActivity extends Activity {
         current.prepareAsync();
     }
 
-    /** 失败恢复链（手机端 PlayerSession）：轮换 EXO/MPV，IJK 不自动。 */
+    /** 失败停当前内核：只报错一次，不自动切内核/重解析/换线路。 */
     private void onEngineError(String message) {
-        long pos = player == null ? startPosition
-                : Math.max(startPosition, player.getCurrentPosition());
-        TvPlayerSession.Action action =
-                session.onFailure(engineCode(engineType), url, autoFallback);
-        switch (action) {
-            case SWITCH_EXO:
-                startPosition = pos;
-                Toast.makeText(this, engineType.name() + " 播不了，已自动切 EXO",
-                        Toast.LENGTH_SHORT).show();
-                startEngine(TvKernel.Type.EXO);
-                return;
-            case SWITCH_MPV:
-                startPosition = pos;
-                Toast.makeText(this, engineType.name() + " 播不了，已自动切 MPV",
-                        Toast.LENGTH_SHORT).show();
-                startEngine(TvKernel.Type.MPV);
-                return;
-            case REPARSE:
-                // 本页无解析上下文：回详情页重新解析（自动切入时）
-                if (autoFallback) {
-                    finishWithFailure(true);
-                    return;
-                }
-                break;
-            case NEXT_LINE:
-                finishWithFailure(false);
-                return;
-            default:
-                break;
-        }
-        statusTv.setText(message + "\n按返回退出，可手动换线路/内核");
+        if (errorShown) return;
+        errorShown = true;
+        statusTv.setText(message + "\n已停在当前内核，按返回退出，可手动换线路/内核/刷新");
         Toast.makeText(this, message, Toast.LENGTH_LONG).show();
-    }
-
-    private void finishWithFailure(boolean reparse) {
-        Intent data = new Intent();
-        data.putExtra(EXTRA_FAILED, true);
-        data.putExtra("reparse", reparse);
-        setResult(RESULT_OK, data);
-        finish();
     }
 
     private Map<String, String> parseHeaders(String json) {
