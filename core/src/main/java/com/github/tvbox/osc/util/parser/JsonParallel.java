@@ -49,7 +49,7 @@ public class JsonParallel {
                 }, new ThreadPoolExecutor.DiscardPolicy());
         OkHttpClient base = OkGoHelper.getDefaultClient();
         OkHttpClient client = (base != null ? base.newBuilder() : new OkHttpClient.Builder())
-                .callTimeout(30, TimeUnit.SECONDS)
+                .callTimeout(15, TimeUnit.SECONDS)
                 .build();
         CompletionService<JSONObject> completion = new ExecutorCompletionService<>(executor);
         List<Future<JSONObject>> futures = new ArrayList<>();
@@ -88,7 +88,7 @@ public class JsonParallel {
                 futures.add(future);
                 ACTIVE_FUTURES.add(future);
             }
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
             for (int i = 0; i < futures.size(); i++) {
                 long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                 if (waitMs <= 0) break;
