@@ -2130,7 +2130,11 @@ public class ApiConfig {
             return pyLoader().proxyInvoke(param, getCurrentPyKey());
         }
 
-        return jarLoader().proxyInvoke(param);
+        Object[] jarResult = jarLoader().proxyInvoke(param);
+        if (jarResult != null) return jarResult;
+        // 聚合解析的本地代理（do=tencent&kind=m3u8&h=真地址）jar 不认时
+        // 不能直接 500 喂播放器：参数里带真 m3u8 就直连兜底。
+        return proxyDirect(param);
     }
 
     private Object[] proxyBySiteKey(SourceBean source, String siteKey, Map<String, String> param) {
@@ -2167,6 +2171,8 @@ public class ApiConfig {
     private Object[] proxyDirect(Map<String, String> param) {
         try {
             String url = param.get("url");
+            if (TextUtils.isEmpty(url)) url = param.get("h");
+            if (TextUtils.isEmpty(url)) url = param.get("u");
             if (TextUtils.isEmpty(url)) return null;
             url = URLDecoder.decode(url, "UTF-8");
             if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
