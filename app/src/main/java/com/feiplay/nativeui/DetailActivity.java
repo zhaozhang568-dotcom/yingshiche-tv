@@ -7059,9 +7059,6 @@ public class DetailActivity extends TvActivity {
                 try { player.pause(); } catch (Throwable ignored) {}
             }
             nativeKernelLaunched = true;
-            // 清旧回切标记：只有本次在原生页控件里切 EXO 才续播
-            try { Hawk.put("ysc_native_switch_exo_at", 0L); }
-            catch (Throwable ignored) {}
             startActivity(new android.content.Intent(this,
                     "mpv".equals(kernel) ? YscMpvActivity.class : YscIjkActivity.class)
                     .putExtra("url", url)
@@ -8840,41 +8837,6 @@ public class DetailActivity extends TvActivity {
         // 不擅自改，控件里切回 EXO 时由切换逻辑重播。记账防循环：
         // mpvFallbackKey 已记同集同地址，EXO 再出错走换源不回 MPV。
         if (fromNative) {
-            // 原生页控件里切回 EXO：带原生页当前进度直接用 EXO 续播，
-            // 不再停在详情等用户手动再选一次内核。
-            long switchExoAt = Prefs.longVal("ysc_native_switch_exo_at", 0);
-            if (switchExoAt > 0) {
-                try { Hawk.put("ysc_native_switch_exo_at", 0L); }
-                catch (Throwable ignored) {}
-                String switchUrl = Prefs.str("ysc_native_switch_exo_url", "");
-                if (System.currentTimeMillis() - switchExoAt < 600_000
-                        && "exo".equals(Prefs.str("ysc_player_kernel", "exo"))
-                        && switchUrl != null && !switchUrl.isEmpty()
-                        && episodeIndex >= 0) {
-                    resumePos = Math.max(0,
-                            Prefs.longVal("ysc_native_switch_exo_pos", 0));
-                    resumeForEpisode = episodeIndex;
-                    Map<String, String> switchHeaders = new HashMap<>();
-                    try {
-                        org.json.JSONObject hj = new org.json.JSONObject(
-                                Prefs.str("ysc_native_switch_exo_headers", ""));
-                        java.util.Iterator<String> keys = hj.keys();
-                        while (keys.hasNext()) {
-                            String k = keys.next();
-                            switchHeaders.put(k, hj.optString(k));
-                        }
-                    } catch (Throwable ignored) {}
-                    Movie.Video.UrlBean.UrlInfo.InfoBean ep =
-                            episodeIndex < episodes().size()
-                                    ? episodes().get(episodeIndex) : null;
-                    Toast.makeText(this, "播放器：EXO",
-                            Toast.LENGTH_SHORT).show();
-                    main.postDelayed(() -> {
-                        if (resumed && !destroyed)
-                            startPlayback(switchUrl, switchHeaders, ep);
-                    }, 300);
-                }
-            }
             long nativeErrAt = Prefs.longVal("ysc_native_kernel_error", 0);
             if (nativeErrAt > 0) {
                 Hawk.put("ysc_native_kernel_error", 0L);
