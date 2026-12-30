@@ -8842,6 +8842,7 @@ public class SettingsActivity extends TvActivity {
         rows.add(new Row("v" + appVersionName() + " 电视版", "2026-12-30", null));
         // 更新日志清零：旧记录全部删除，从本版开始只写更新、修复、版本提升。
         String[] items = {
+                "更新：扫码推送新增接收文件，手机可推送 APK 安装包和压缩包到电视，安装包自动打开系统安装器，压缩包保存到下载目录",
                 "版本提升：电视版 v" + appVersionName() + "，更新日志从本版开始记录",
                 "更新：首次打开改为影视车欢迎信",
                 "修复：未登录时显示登录框，扫码登录自动填写账号密码",
