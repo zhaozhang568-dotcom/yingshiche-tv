@@ -53,6 +53,7 @@ public class EngineActivity extends Activity {
             if (engineName != null) type = PlayerEngine.Type.valueOf(engineName);
         } catch (Throwable ignored) {}
         if (type == PlayerEngine.Type.EXO) type = PlayerEngine.Type.MPV;
+        final PlayerEngine.Type engineType = type;
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -81,7 +82,7 @@ public class EngineActivity extends Activity {
                     engine.seekTo(startPosition);
                 }
                 engine.play();
-                statusTv.setText(type.name() + " 内核播放中");
+                statusTv.setText(engineType.name() + " 内核播放中");
             }
 
             @Override public void onError(String message) {
