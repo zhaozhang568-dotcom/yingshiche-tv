@@ -436,7 +436,7 @@ object MobilePlayResolver {
                         override fun onResponse(call: Call, response: Response) {
                             val body = try {
                                 if (!hls) "" else {
-                                    val stream = response.body?.byteStream()
+                                    val stream = response.body()?.byteStream()
                                     if (stream == null) "" else {
                                         val buffer = ByteArray(4096)
                                         var total = 0
@@ -449,7 +449,7 @@ object MobilePlayResolver {
                                     }
                                 }
                             } catch (_: Exception) { "" }
-                            val code = response.code
+                            val code = response.code()
                             response.close()
                             if (continuation.isActive) {
                                 continuation.resumeWith(kotlin.Result.success(code to body))
