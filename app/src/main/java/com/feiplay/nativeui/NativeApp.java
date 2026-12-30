@@ -88,5 +88,8 @@ public class NativeApp extends App {
             catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
             try { ControlManager.get().startServer(); } catch (Throwable ignored) {}
         }, "local-server-start").start();
+        // Node 项目开软件自启：延后扫描已导入且勾了自启的项目自动拉起，
+        // 每进程只扫一次，不挡首帧。
+        try { YscNodeProject.autoStartProjects(this); } catch (Throwable ignored) {}
     }
 }
