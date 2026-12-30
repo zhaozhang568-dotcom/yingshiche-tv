@@ -636,11 +636,11 @@ public class TmdbDetailActivity extends TvActivity {
                     String why;
                     if (!HeroArt.active())
                         why = "未填 TMDB Token：去「设置 → TMDB 配置」填入后显示完整资料；"
-                                + "现在可直接搜索播放。";
+                                + "现在可直接播放。";
                     else if (hasVodRef())
-                        why = "未匹配到 TMDB 资料，可直接搜索播放。";
+                        why = "未匹配到 TMDB 资料，可直接播放。";
                     else
-                        why = "豆瓣条目未匹配到 TMDB，以下为豆瓣资料；可直接搜索播放。";
+                        why = "豆瓣条目未匹配到 TMDB，以下为豆瓣资料；可直接播放。";
                     main.post(() -> {
                         if (gen != generation || isFinishing()) return;
                         notice = why;
@@ -653,7 +653,7 @@ public class TmdbDetailActivity extends TvActivity {
             } catch (Throwable e) {
                 main.post(() -> {
                     if (gen != generation || isFinishing()) return;
-                    notice = "TMDB 资料加载失败，可直接搜索播放，或重试。";
+                    notice = "TMDB 资料加载失败，可直接播放，或重试。";
                     noticeRetry = true;
                     rebuildRows();
                     fetchRatings();
@@ -1980,7 +1980,7 @@ public class TmdbDetailActivity extends TvActivity {
             else if (numEpisodes > 0) subtitle = "全 " + numEpisodes + " 集";
         }
         Button play = new Button(this);
-        play.setText("▶ 搜索播放" + (subtitle.isEmpty() ? "" : "  ·  " + subtitle));
+        play.setText("▶ 播放" + (subtitle.isEmpty() ? "" : "  ·  " + subtitle));
         play.setAllCaps(false);
         play.setTextSize(Ui.sp(this, 15));
         play.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2135,7 +2135,7 @@ public class TmdbDetailActivity extends TvActivity {
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.CENTER_VERTICAL);
         hero2PlayBtn = new Button(this);
-        hero2PlayBtn.setText("▶ 搜索播放");
+        hero2PlayBtn.setText("▶ 播放");
         hero2PlayBtn.setAllCaps(false);
         hero2PlayBtn.setTextSize(Ui.sp(this, 16));
         hero2PlayBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -3876,24 +3876,12 @@ public class TmdbDetailActivity extends TvActivity {
         finish();
     }
 
-    // ---------------------------------------------------------------- 搜索播放
-    /** 搜索播放走全站搜索：全部可搜索站源搜片名，不限定绑定源。 */
+    // ---------------------------------------------------------------- 播放
+    /** 播放按钮：带站源引用时直达当前源当前集播放；只有无站源引用的
+     *  荐片条目才走全站搜索找源，搜索不抢已有线路的播放。 */
     private void openSearch(int season, int episodeNumber) {
-        // 豆瓣荐片入口（推荐页/首页豆瓣荐片分类）：条目不是可播站源，
-        // 带引用直达详情只会加载失败为空，必须全站搜索片名。
-        if (doubanRecommend || !doubanId.isEmpty()
-                || Ui.isDoubanRecommend(vodSourceKey, "")) {
-            String word = title;
-            if (word == null || word.trim().isEmpty()) word = seedTitle;
-            if (word == null || word.trim().isEmpty()) word = vodName;
-            if (word == null || word.trim().isEmpty()) word = keywordTitle;
-            Intent search = new Intent(this, SearchActivity.class);
-            search.putExtra("keyword", word == null ? "" : word.trim());
-            search.putExtra("allSources", true);
-            startActivity(search);
-            return;
-        }
         // 带站源进页（样式二/内联入口）：播放直达该站源详情播，不绕搜索。
+        // 豆瓣资料/荐片标记不能覆盖已有站源引用，否则播放按钮会变搜索播放。
         // 分集卡点击必须带季+集号（旧版假选集：点哪集都从续播/第一集播）；
         // DetailActivity 按季/集号在源集名里定位真集，定位不到才退顺序号。
         if (hasVodRef()) {
@@ -3917,6 +3905,7 @@ public class TmdbDetailActivity extends TvActivity {
             startActivity(detail);
             return;
         }
+        // 无站源引用（荐片条目本身不可播）：只能先全站搜索找可播源。
         Intent search = new Intent(this, SearchActivity.class);
         String word = title;
         if (word == null || word.trim().isEmpty()) word = seedTitle;

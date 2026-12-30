@@ -5634,9 +5634,9 @@ public class SettingsActivity extends TvActivity {
             Hawk.put("mobile_auto_next", !autoNext);
             rebuildKeepFocus("播放设置");
         }));
-        boolean nextPreload = Prefs.bool("mobile_next_preload", true);
+        boolean nextPreload = Prefs.bool("mobile_next_preload_v2", false);
         rows.add(new Row("下一集预加载", onOff(nextPreload), () -> {
-            Hawk.put("mobile_next_preload", !nextPreload);
+            Hawk.put("mobile_next_preload_v2", !nextPreload);
             rebuildKeepFocus("播放设置");
             setStatus("下一集预加载" + (!nextPreload ? "已开：快播完提前解析下一集地址" : "已关"));
         }));
@@ -5676,37 +5676,7 @@ public class SettingsActivity extends TvActivity {
                 }));
             }
         }
-        // 播放失败自动换源（照上游 2.0.0 同键同档位，Koh 定默认开）：
-        // 等待默认档起播 45 秒/缓冲 30 秒，其余档起播缓冲同秒数。
-        boolean autoSwitch = Prefs.bool("mobile_auto_fallback", true);
-        rows.add(new Row("播放失败自动换源", onOff(autoSwitch), () -> {
-            Hawk.put("mobile_auto_fallback", !autoSwitch);
-            rebuildKeepFocus("播放设置");
-            setStatus("播放失败自动换源" + (!autoSwitch
-                    ? "已开：先切换线路，再向其他可搜索站源查询同名影片并续播"
-                    : "已关"));
-        }));
-        if (autoSwitch) {
-            String[] waitOpts = {"DEFAULT", "SECONDS_15", "SECONDS_30",
-                    "SECONDS_45", "SECONDS_60", "SECONDS_90", "SECONDS_120",
-                    "ERROR_ONLY"};
-            String[] waitNames = {"默认", "15 秒", "30 秒", "45 秒",
-                    "60 秒", "90 秒", "120 秒", "仅报错时换源"};
-            String waitCur = Prefs.str("mobile_fallback_wait", "DEFAULT");
-            int waitIdxTmp = 0;
-            for (int i = 0; i < waitOpts.length; i++)
-                if (waitOpts[i].equals(waitCur)) waitIdxTmp = i;
-            final int waitIdx = waitIdxTmp;
-            rows.add(new Row("自动换源等待时间", waitNames[waitIdx] + " ›", () ->
-                    showChoice("自动换源等待时间", waitNames, waitIdx, pick -> {
-                        Hawk.put("mobile_fallback_wait", waitOpts[pick]);
-                        backToRightList();
-                        setStatus("自动换源等待时间：" + waitNames[pick]);
-                    })).choices(waitNames, waitIdx, pick -> {
-                        Hawk.put("mobile_fallback_wait", waitOpts[pick]);
-                        setStatus("自动换源等待时间：" + waitNames[pick]);
-                    }));
-        }
+        // 自动跳已删：播放失败自动换源设置行已移除，失败停当前线路手动选
         boolean autoSkipSeg = Prefs.bool("tmdbSegmentMatchEnabled", false);
         rows.add(new Row("自动跳片头片尾", onOff(autoSkipSeg), () -> {
             boolean now = !Prefs.bool("tmdbSegmentMatchEnabled", false);
@@ -5772,7 +5742,7 @@ public class SettingsActivity extends TvActivity {
                 "默认画面比例",
                 "与其他应用互斥", "自动播放", "显示播放背景",
                 "自动播放下一集", "下一集预加载", "下一集预缓存",
-                "预缓存量", "无缝衔播", "播放失败自动换源", "自动换源等待时间", "自动跳片头片尾", "记忆播放进度", "记忆播放倍速",
+                "预缓存量", "无缝衔播", "自动跳片头片尾", "记忆播放进度", "记忆播放倍速",
                 "弹幕提示", "集号匹配规则",
                 "默认倍速", "快进快退步长", "长按倍速",
                 "历史记录条数", "清除观看历史", "清除全部收藏",
