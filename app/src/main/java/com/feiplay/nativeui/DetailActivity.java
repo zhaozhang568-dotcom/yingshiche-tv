@@ -6976,7 +6976,7 @@ public class DetailActivity extends TvActivity {
             }
             // 共用解析入口（与短剧/预载同一套）：请求头合并、画质按记忆名
             // 选档、网页 JSON 解析->嗅探->直连兜底，独立令牌可取消。
-            PlayResolve.resolve(this, main, token, sourceKey, result,
+            PlayResolve.resolve(this, main, token, sourceKey, result, flag,
                     preferredQualityName, true,
                     stage -> {
                         if (generation != playGeneration) return;
@@ -7541,7 +7541,7 @@ public class DetailActivity extends TvActivity {
             if (result == null) { preloadResolving = false; notePreloadFailure(next); return; }
             // 共用解析入口（与点播/短剧同一套）：画质按记忆名选档入队，
             // 网页地址 JSON 解析->后台嗅探（不弹验证窗）->直连兜底。
-            PlayResolve.resolve(this, main, token, sourceKey, result,
+            PlayResolve.resolve(this, main, token, sourceKey, result, flag,
                     preferredQualityName, false, null,
                     (resolved, error, webPage) -> {
                         if (generation != preloadGeneration || destroyed
@@ -8264,6 +8264,12 @@ public class DetailActivity extends TvActivity {
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int code = event.getKeyCode();
             if (code == KeyEvent.KEYCODE_BACK) {
+                // 返回先停在飞的解析/嗅探/自动换源：失败换源时多路搜索
+                // 和隐藏 WebView 还在跑，不停就卡半天才返回。
+                cancelAutoSwitch();
+                if (playResolveToken != null) playResolveToken.cancel();
+                if (preloadResolveToken != null) preloadResolveToken.cancel();
+                WebSniffer.cancelActive();
                 if (fullscreen && cancelSegmentPrompt()) return true; // 智能跳过倒计时先取消
                 if (panelVisible()) {
                     // 子面板返回回上一级面板（从哪进回哪），一级面板才收回胶囊。
@@ -8924,8 +8930,11 @@ public class DetailActivity extends TvActivity {
         cancelAutoSwitch();
         if (playResolveToken != null) playResolveToken.cancel();
         WebSniffer.cancelActive();
-        try { WatchTime.flush(watchApiCache != null ? watchApiCache
-                : RoomDataManger.currentHistoryApi()); } catch (Throwable ignored) {}
+        final String flushApi = watchApiCache != null ? watchApiCache
+                : RoomDataManger.currentHistoryApi();
+        new Thread(() -> {
+            try { WatchTime.flush(flushApi); } catch (Throwable ignored) {}
+        }, "watch-flush").start();
         cancelDanmakuLoad();
         if (wsDanmaku != null) { wsDanmaku.close(); wsDanmaku = null; }
         resumed = false;
@@ -8936,7 +8945,11 @@ public class DetailActivity extends TvActivity {
         }
         observerCleanups.clear();
         cancelPreload();
-        try { NextEpisodeMediaCache.get(this).evictAllUnused(); } catch (Throwable ignored) {}
+        final android.content.Context appCtx = getApplicationContext();
+        new Thread(() -> {
+            try { NextEpisodeMediaCache.get(appCtx).evictAllUnused(); }
+            catch (Throwable ignored) {}
+        }, "cache-evict").start();
         main.removeCallbacksAndMessages(null);
         if (player != null) { player.release(); player = null; }
         super.onDestroy();
