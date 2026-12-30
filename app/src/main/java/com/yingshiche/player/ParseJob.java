@@ -31,7 +31,7 @@ import okhttp3.Response;
  *      playUrl 是 json:/parse: 指定解析器时按指定走。
  * 执行 普通解析单发 15 秒超时，默认解析器 = 配置存名匹配
  *      （ApiConfig 按接口隔离存名），否则 parses[0]；
- *      只有 type4 超级解析竞速：JSON 并发 + Web 串行，
+ *      只有 type3 聚合/type4 超级解析竞速（Demo 等占位名永不进 URL）：JSON 并发 + Web 串行，
  *      首胜只回调一次，整体 90 秒，url 长度大于 40 才算成功
  *      （本地 proxy 短地址例外）。
  *      needParse 但不 shouldUseParse 时走网页解析/嗅探页面本身，
@@ -173,7 +173,8 @@ public final class ParseJob {
             String playUrl = result.optString("playUrl", "").trim();
             boolean specified = playUrl.startsWith("json:")
                     || playUrl.startsWith("parse:");
-            if (!specified && !needParse(result) && !shouldUseParse(result)) {
+            if (!specified && !needParse(result) && !shouldUseParse(result)
+                    && (playUrl.isEmpty() || playUrl.contains("://"))) {
                 // 直连：真地址 = playUrl 前缀 + url，源 headers 一份
                 PlaySpec spec = baseSpec();
                 spec.url = normalize(playUrl + pageUrl);
@@ -182,26 +183,43 @@ public final class ParseJob {
                 return;
             }
             if (playUrl.startsWith("json:")) {
-                stage("json");
-                jsonSingle(playUrl.substring("json:".length()), TIMEOUT_DEF_SEC);
+                String rest = playUrl.substring("json:".length()).trim();
+                if (isHttpUrl(rest)) {
+                    stage("json");
+                    jsonSingle(rest, TIMEOUT_DEF_SEC);
+                } else {
+                    // json: 后面是解析器名（如 json:Demo 聚合占位）：
+                    // 按名找解析器走其类型，名字本身绝不拼进 URL
+                    ParseBean named = parserByName(rest);
+                    if (named != null) runParser(named);
+                    else fail("未找到指定解析器：" + rest, false);
+                }
                 return;
             }
             if (playUrl.startsWith("parse:")) {
                 String want = playUrl.substring("parse:".length()).trim();
-                for (ParseBean bean : allParsers()) {
-                    if (want.equals(bean.getName())) {
-                        runParser(bean);
-                        return;
-                    }
+                ParseBean named = parserByName(want);
+                if (named != null) {
+                    runParser(named);
+                    return;
                 }
                 fail("未找到指定解析器：" + want, false);
                 return;
+            }
+            if (!playUrl.isEmpty() && !isHttpUrl(playUrl)) {
+                // 源 playUrl 是裸解析器名/聚合占位（如 Demo）：
+                // 按名走解析器类型，名字不当前缀拼地址
+                ParseBean named = parserByName(playUrl);
+                if (named != null) {
+                    runParser(named);
+                    return;
+                }
             }
             if (shouldUseParse(result)) {
                 ParseBean parser = defaultParser();
                 if (parser == null) {
                     // 接口没配解析器：空则 playUrl 当 Web 解析/嗅探页面
-                    if (!playUrl.isEmpty()) web(playUrl + pageUrl);
+                    if (isHttpUrl(playUrl)) web(playUrl + pageUrl);
                     else web(pageUrl);
                     return;
                 }
@@ -210,12 +228,19 @@ public final class ParseJob {
             }
             // needParse 但不 shouldUseParse：网页解析（playUrl 前缀+页面），
             // 前缀为空嗅探页面本身
-            web(playUrl.isEmpty() ? pageUrl : playUrl + pageUrl);
+            web(isHttpUrl(playUrl) ? playUrl + pageUrl : pageUrl);
         }
 
         private void runParser(ParseBean parser) {
-            if (parser.getType() == 4) {
-                superParse();
+            // type3 聚合（接口常配 name/url 都是 Demo 占位）与
+            // type4 超级解析同走竞速，占位名/占位 url 永不拼进请求
+            if (parser.getType() == 3 || parser.getType() == 4
+                    || !isHttpUrl(parser.mixUrl())) {
+                if (parser.getType() == 3 || parser.getType() == 4) {
+                    superParse();
+                } else {
+                    fail("解析器地址无效：" + parser.getName(), false);
+                }
             } else if (parser.getType() == 0) {
                 web(parser.mixUrl() + pageUrl, parser.getClick());
             } else {
@@ -224,13 +249,21 @@ public final class ParseJob {
             }
         }
 
+        private ParseBean parserByName(String name) {
+            if (name == null || name.isEmpty()) return null;
+            for (ParseBean bean : allParsers())
+                if (name.equals(bean.getName())) return bean;
+            return null;
+        }
+
         /** type4 超级解析：JSON 并发 + Web 串行，首胜一次，整体 90 秒。 */
         private void superParse() {
             stage("json");
             List<ParseBean> jsonParsers = new ArrayList<>();
             List<WebSniff.Candidate> webCandidates = new ArrayList<>();
             for (ParseBean bean : allParsers()) {
-                if (bean.getType() == 4) continue;
+                if (bean.getType() == 3 || bean.getType() == 4) continue;
+                if (!isHttpUrl(bean.mixUrl())) continue;
                 if (bean.getType() == 0) {
                     webCandidates.add(new WebSniff.Candidate(
                             bean.mixUrl() + pageUrl, sourceHeaders, bean.getClick()));
@@ -298,6 +331,8 @@ public final class ParseJob {
 
         private JSONObject requestJson(String parserUrl, int timeoutSec)
                 throws Exception {
+            if (!isHttpUrl(parserUrl))
+                throw new java.io.IOException("解析器地址无效");
             String target = parserUrl + pageUrl;
             OkHttpClient client = new OkHttpClient.Builder()
                     .connectTimeout(timeoutSec, TimeUnit.SECONDS)
@@ -417,6 +452,13 @@ public final class ParseJob {
         private void stage(String name) {
             if (stage != null) main.post(() -> stage.onStage(name));
         }
+    }
+
+    /** 解析器地址必须是真 http(s) 地址，名字/type/占位不进 URL。 */
+    static boolean isHttpUrl(String url) {
+        if (url == null) return false;
+        String u = url.trim();
+        return u.startsWith("http://") || u.startsWith("https://");
     }
 
     private static String pickUrl(JSONObject obj) {
