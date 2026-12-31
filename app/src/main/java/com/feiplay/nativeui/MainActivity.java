@@ -328,7 +328,6 @@ public class MainActivity extends TvActivity {
     private Button disclaimerAcceptBtn;
     private Button disclaimerDeclineBtn;
     private android.widget.ScrollView disclaimerScroll;
-    private boolean loginGateLaunched = false;
     private boolean startupRecommendDone = false;
 
     @Override
@@ -337,11 +336,9 @@ public class MainActivity extends TvActivity {
         buildUi();
         homeBtn.requestFocus();
         firstFocusDone = true;
-        YscLogin.migrateApiUrl();
         shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
         showHomeCache();
         if (!disclaimerAccepted()) showDisclaimerGate();
-        else if (!YscLogin.isLoggedIn()) showLoginGate();
         else { maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this); }
         // 首帧先画骨架+铺快照秒开，接口延后到首帧后后台真联网刷新，
         // 不吃上次配置缓存（接口作者更新站源冷启动也要生效），不挡画面。
@@ -405,16 +402,6 @@ public class MainActivity extends TvActivity {
         // 回到首页算正常离开详情/起播，清诊断面包屑；进程死在详情里
         // 面包屑还在，下次启动靠它记死在哪一步。
         com.github.tvbox.osc.util.DiagnosticLogger.clearBreadcrumb();
-        if (loginGateLaunched && YscLogin.isLoggedIn()) {
-            loginGateLaunched = false;
-            shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
-            reloadConfig(true);
-            maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
-        }
-        if (disclaimerAccepted() && !YscLogin.isLoggedIn() && !loginGateLaunched) {
-            showLoginGate();
-            return;
-        }
         // 接口管理/设置里改了接口地址回来：首页还展示旧接口就切过去刷新。
         // 旧版只在分类为空时重载，改完接口回来分类海报还是旧的（假刷新）。
         String currentApi = Hawk.get(HawkConfig.API_URL, "");
@@ -1968,6 +1955,14 @@ public class MainActivity extends TvActivity {
             Ui.handleAction(this, v, sk, this::loadCurrentCategory, focusView);
             return;
         }
+        // Koh 定：首页选剧点剧全部直接进全站搜索（拿片名搜各站源，
+        // 同长按快搜），不进详情；海报/横幅/右侧小卡共用此入口。
+        if (!TextUtils.isEmpty(v.name)) {
+            Intent it = new Intent(this, SearchActivity.class);
+            it.putExtra("keyword", v.name);
+            startActivity(it);
+            return;
+        }
         startActivity(Ui.detailIntent(this, sk, v.id, v.name, v.pic));
     }
 
@@ -2111,7 +2106,6 @@ public class MainActivity extends TvActivity {
             Hawk.put("disclaimerAcceptedVersion", 2);
             disclaimerPanel.setVisibility(View.GONE);
             homeBtn.requestFocus();
-            if (!YscLogin.isLoggedIn()) { showLoginGate(); return; }
             if (categories.isEmpty()) reloadConfig();
             maybeStartupRecommend();
             scheduleUpdateCheck();
@@ -2129,12 +2123,6 @@ public class MainActivity extends TvActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         rootFrame.addView(disclaimerPanel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    }
-
-    private void showLoginGate() {
-        if (loginGateLaunched) return;
-        loginGateLaunched = true;
-        startActivity(new Intent(this, YscLoginActivity.class));
     }
 
     private void showDisclaimerGate() {
