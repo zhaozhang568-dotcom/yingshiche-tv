@@ -76,16 +76,37 @@ public class Utils {
 
     public static JSONObject jsonParse(String input, String json) throws JSONException {
         JSONObject jsonPlayData = new JSONObject(json);
+        // data 认对象也认 JSON 字符串（照手机 resolveJson）。
         JSONObject data = jsonPlayData.optJSONObject("data");
+        if (data == null) {
+            String dataText = jsonPlayData.optString("data", "").trim();
+            if (dataText.startsWith("{")) {
+                try { data = new JSONObject(dataText); }
+                catch (Throwable ignored) {}
+            }
+        }
         // 保留原始 JSON：parse/jx/playUrl/click/header/headers/cookie 等
-        // 全部带回上层（照手机 resolveJson），data 里的字段并到顶层，
-        // 不再只留 url+UA/Referer 把二段嗅探和完整请求头削掉。
+        // 全部带回上层（照手机 resolveJson），不再只留 url+UA/Referer
+        // 把二段嗅探和完整请求头削掉。顶层字段优先：data 只补顶层
+        // 缺失/为空的字段，空 data.url 绝不盖掉顶层有效 url；
+        // parse/jx 标志 data 里明示 1 时补上（顶层没给不等于不要二段）。
         JSONObject taskResult = new JSONObject(jsonPlayData.toString());
         if (data != null) {
             java.util.Iterator<String> keys = data.keys();
             while (keys.hasNext()) {
                 String k = keys.next();
-                taskResult.put(k, data.opt(k));
+                Object v = data.opt(k);
+                if (("parse".equals(k) || "jx".equals(k))
+                        && data.optInt(k, 0) == 1) {
+                    taskResult.put(k, 1);
+                    continue;
+                }
+                Object top = taskResult.opt(k);
+                boolean topEmpty = top == null || top == JSONObject.NULL
+                        || (top instanceof String
+                            && ((String) top).trim().isEmpty());
+                if (topEmpty && v != null && v != JSONObject.NULL)
+                    taskResult.put(k, v);
             }
         }
         String url = taskResult.optString("url", "").trim();
@@ -99,13 +120,26 @@ public class Utils {
                 taskResult.put("url", input);
                 return taskResult;
             }
-            return null;
+            // 空响应保留 raw/msg 回上层：上层能认出是哪条候选空了、
+            // 同候选重试，而不是候选名和 msg 一起丢掉直接落通用嗅探。
+            // JsonParallel 只把 url 非空当赢家，空响应不堵别的候选。
+            taskResult.put("url", "");
+            return taskResult;
         }
-        if (!url.startsWith("http") && !url.startsWith("video://")) return null;
+        if (!url.startsWith("http") && !url.startsWith("video://")) {
+            taskResult.put("url", "");
+            return taskResult;
+        }
         if (url.equals(input) && !secondStage) {
-            if (isVip(url) || !isVideoFormat(url)) return null;
+            if (isVip(url) || !isVideoFormat(url)) {
+                taskResult.put("url", "");
+                return taskResult;
+            }
         }
-        if (Utils.isBlackVodUrl(input, url)) return null;
+        if (Utils.isBlackVodUrl(input, url)) {
+            taskResult.put("url", "");
+            return taskResult;
+        }
         taskResult.put("url", url);
         // 完整请求头原样保留，只补 UA/Referer 散字段与站点修正，
         // 不覆盖解析器已经给的 header/headers（含 Cookie）。

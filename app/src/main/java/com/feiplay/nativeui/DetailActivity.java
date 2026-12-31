@@ -2632,6 +2632,9 @@ public class DetailActivity extends TvActivity {
                 }
                 resumePos = player.getCurrentPosition();
                 resumeForEpisode = episodeIndex;
+                // 手动刷新清解析失败排除：再调用一遍默认/4K，
+                // 不被上一轮排除名单挡住刷几次都不行。
+                PlayResolve.clearFailedCandidates();
                 playEpisode(episodeIndex, true);
                 break;
             case 2: playEpisode(episodeIndex - 1); break;
@@ -2932,6 +2935,7 @@ public class DetailActivity extends TvActivity {
         // —— 信息 ——
         int i0 = labels.size();
         add.accept("重载视频", () -> {
+            PlayResolve.clearFailedCandidates();
             if (episodeIndex >= 0) playEpisode(episodeIndex, true);
             else Toast.makeText(this, "还没开始播放", Toast.LENGTH_SHORT).show();
         });

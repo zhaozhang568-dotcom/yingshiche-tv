@@ -100,6 +100,10 @@ public class JsonParallel {
             long deadlineSec = Math.min(150L, 35L + (batches - 1) * 20L);
             long deadline = System.nanoTime()
                     + TimeUnit.SECONDS.toNanos(deadlineSec);
+            // 空响应（url 为空但带候选名/msg）不是赢家：先记下第一条，
+            // 继续等别的候选；全空才把空响应回上层同候选重试，
+            // 不让一条空响应堵死整轮、也不把候选名丢掉。
+            JSONObject emptyResult = null;
             for (int i = 0; i < futures.size(); i++) {
                 long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                 if (waitMs <= 0) break;
@@ -111,8 +115,13 @@ public class JsonParallel {
                 } catch (Throwable th) {
                     SpiderDebug.log(th);
                 }
-                if (result != null && result.length() > 0) return result;
+                if (result != null && result.length() > 0) {
+                    if (!result.optString("url", "").trim().isEmpty())
+                        return result;
+                    if (emptyResult == null) emptyResult = result;
+                }
             }
+            if (emptyResult != null) return emptyResult;
         } catch (Throwable th) {
             SpiderDebug.log(th);
         } finally {
