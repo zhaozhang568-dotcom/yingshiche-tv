@@ -524,6 +524,8 @@ final class PlayResolve {
         }
         String click = result.optString("click", "");
         final String pageUrl = url;
+        final String origPlayUrl = playUrl;
+        final String flag = result.optString("flag", "");
         String specifiedName = "";
         // 指定解析器：json:<地址> 只跑这一条 JSON 解析；parse:<名字> 只跑同名解析器
         if (playUrl.startsWith("json:")) playUrl = playUrl.substring(5);
@@ -566,11 +568,24 @@ final class PlayResolve {
         }
         if (stage != null) stage.onStage("json");
         final String parserPlayUrl = playUrl;
+        // 官源对齐手机：jx / VIP flag 只跑接口默认解析器，默认是聚合
+        // (type4) 时按 flag 筛候选；不再全部 type1 无筛选抢答，免得
+        // 不匹配 flag 的死空壳先回赢下、喂播放器出错还重解析同一赢家。
+        final boolean userJxList = result.optInt("jx", 0) == 1
+                || (origPlayUrl.isEmpty() && isVipFlag(flag));
+        ParseBean defParse = null;
+        if (userJxList) {
+            try { defParse = ApiConfig.get().getDefaultParse(); }
+            catch (Throwable ignored) {}
+        }
+        final ParseBean onlyParser = userJxList ? defParse : null;
+        final boolean skipJson = userJxList
+                && (defParse == null || defParse.getType() == 0);
         // 指定 type0 解析器的前缀在 JSON 段叫「源解析」、嗅探段是首候选，
         // 两段成功都记指定解析器名，不记「源解析」。
         final String sniffFirstName = TextUtils.isEmpty(specifiedName)
                 ? "源解析" : specifiedName;
-        jsonParse(main, token, url, parserPlayUrl,
+        JsonCallback jsonCb =
                 (parsedUrl, parsedHeaders, parsedFrom) -> {
             if (token.cancelled()) return;
             if (!TextUtils.isEmpty(parsedUrl)) {
@@ -599,7 +614,7 @@ final class PlayResolve {
                         startSniff(activity, main, token, resolved,
                                 pageUrl, parserPlayUrl, mainHeaders, click,
                                 sourceKey, interactive, stage, urlHeaders,
-                                sniffFirstName, cb);
+                                sniffFirstName, userJxList, flag, onlyParser, cb);
                     }
                 });
                 return;
@@ -607,8 +622,15 @@ final class PlayResolve {
             startSniff(activity, main, token, resolved,
                     pageUrl, parserPlayUrl, mainHeaders, click,
                     sourceKey, interactive, stage, urlHeaders,
-                    sniffFirstName, cb);
-        });
+                    sniffFirstName, userJxList, flag, onlyParser, cb);
+        };
+        if (skipJson) {
+            jsonCb.onResult(null, null, null);
+        } else if (userJxList) {
+            jsonParse(main, token, url, "", onlyParser, flag, jsonCb);
+        } else {
+            jsonParse(main, token, url, parserPlayUrl, jsonCb);
+        }
     }
 
     /** 网页嗅探兜底（JSON 没解析成或本地地址探活 404 时走这里）。 */
@@ -619,10 +641,12 @@ final class PlayResolve {
                                    String sourceKey, boolean interactive,
                                    StageListener stage,
                                    Map<String, String> urlHeaders,
-                                   String sniffFirstName, Callback cb) {
+                                   String sniffFirstName, boolean userJxList,
+                                   String flag, ParseBean onlyParser, Callback cb) {
             if (stage != null) stage.onStage("sniff");
             webSniff(activity, token, pageUrl, parserPlayUrl, mainHeaders, click,
                     sourceKey, interactive, sniffFirstName,
+                    userJxList, flag, onlyParser,
                     (sniffedUrl, sniffedHeaders, sniffedFrom, error) -> {
                         if (token.cancelled()) return;
                         if (!TextUtils.isEmpty(sniffedUrl)) {
@@ -895,10 +919,13 @@ final class PlayResolve {
         try {
             List<ParseBean> beans = ApiConfig.get().getParseBeanList();
             if (beans == null) return;
+            // 照手机 superParse：按 type 分别 flag 筛选，某 type 无匹配
+            // 用该 type 全部；不能跨 type  pooled，免得 type0 匹配把
+            // type1 候选整段挤掉（或反过来）。
             List<ParseBean> matched = new ArrayList<>();
             List<ParseBean> all = new ArrayList<>();
             for (ParseBean b : beans) {
-                if (b == null || (b.getType() != 0 && b.getType() != 1)) continue;
+                if (b == null || b.getType() != 1) continue;
                 all.add(b);
                 if (parserMatchesFlag(b, flag)) matched.add(b);
             }
@@ -961,9 +988,11 @@ final class PlayResolve {
                                  String playUrl, Map<String, String> headers,
                                  String click, String sourceKey,
                                  boolean interactive, String firstName,
+                                 boolean userJxList, String flag,
+                                 ParseBean onlyParser,
                                  WebSniffer.Callback cb) {
         List<WebSniffer.Candidate> candidates = new ArrayList<>();
-        if (!TextUtils.isEmpty(playUrl) && playUrl.startsWith("http")
+        if (!userJxList && !TextUtils.isEmpty(playUrl) && playUrl.startsWith("http")
                 && !playUrl.startsWith("json:") && !playUrl.startsWith("parse:"))
             candidates.add(new WebSniffer.Candidate(playUrl + pageUrl, headers,
                     click, firstName));
@@ -972,10 +1001,27 @@ final class PlayResolve {
             ParseBean def = null;
             try { def = ApiConfig.get().getDefaultParse(); } catch (Throwable ignored) {}
             List<ParseBean> ordered = new ArrayList<>();
-            if (def != null && def.getType() == 0) ordered.add(def);
-            if (beans != null) for (ParseBean bean : beans) {
-                if (bean != null && bean.getType() == 0 && bean != def)
-                    ordered.add(bean);
+            if (userJxList && onlyParser != null && onlyParser.getType() == 0) {
+                ordered.add(onlyParser);
+            } else if (userJxList && onlyParser == null) {
+                // 无默认解析器：照手机 Parser() 只嗅探裸页面
+            } else if (userJxList) {
+                // 默认 type1/2/3/4 的 JSON 段没成：嗅探只留 flag 匹配的
+                // type0（无匹配用全部 type0，照手机 superParse 口径）
+                List<ParseBean> matched = new ArrayList<>();
+                List<ParseBean> all = new ArrayList<>();
+                if (beans != null) for (ParseBean bean : beans) {
+                    if (bean == null || bean.getType() != 0) continue;
+                    all.add(bean);
+                    if (parserMatchesFlag(bean, flag)) matched.add(bean);
+                }
+                ordered.addAll(matched.isEmpty() ? all : matched);
+            } else {
+                if (def != null && def.getType() == 0) ordered.add(def);
+                if (beans != null) for (ParseBean bean : beans) {
+                    if (bean != null && bean.getType() == 0 && bean != def)
+                        ordered.add(bean);
+                }
             }
             for (ParseBean bean : ordered) {
                 String prefix = bean.getUrl();
