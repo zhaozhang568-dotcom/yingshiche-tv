@@ -139,6 +139,24 @@ final class PlayResolve {
         return out;
     }
 
+    /** 解析结果 headers 全透传（照手机 resolveJson）：顶层与 data/payload
+     *  两层 header/headers/ua/referer/cookie/format 都合并，payload 覆盖
+     *  同名；旧口径只取顶层，data 里带的防盗链头整份丢弃播 403。 */
+    static Map<String, String> resultHeaders(JSONObject result) {
+        Map<String, String> out = new LinkedHashMap<>(headers(result));
+        if (result != null) {
+            JSONObject data = result.optJSONObject("data");
+            if (data == null) {
+                try { data = new JSONObject(result.optString("data", "")); }
+                catch (Throwable ignored) {}
+            }
+            if (data != null) for (Map.Entry<String, String> e
+                    : headers(data).entrySet())
+                putHeader(out, e.getKey(), e.getValue());
+        }
+        return out;
+    }
+
     static void mergeHeaderValue(Map<String, String> out, Object value) {
         if (value == null || value == JSONObject.NULL) return;
         if (value instanceof JSONObject) {
@@ -595,49 +613,127 @@ final class PlayResolve {
                 return;
             }
         }
+        // 照手机 MobilePlayResolver.superParse 调度：type0 网页嗅探与
+        // type1/2/3/4 JSON/插件/聚合不再串行排队，两路并发竞速，
+        // 先出真地址者赢、另一路立即取消；flag 匹配候选优先（jsonParse/
+        // webSniff 内部分别排），并发封顶 4（嗅探候选上限 4 + 解析池
+        // 封顶 4/32 位 2），两路全失败重试共 3 轮（间隔 800ms*轮次，
+        // 等于手动刷新，冷启动 jar/WebView 没就绪时靠重试救回）。
+        // 旧串行口径空壳 JSON 先赢或嗅探轮不到就 404/无果（run90-92）。
         if (stage != null) stage.onStage("json");
-        final String parserPlayUrl = playUrl;
-        jsonParse(main, token, url, parserPlayUrl, null,
-                result.optString("flag", ""), (parsedUrl, parsedHeaders, parseDiag) -> {
-            if (token.cancelled()) return;
-            if (!TextUtils.isEmpty(parsedUrl)) {
-                resolved.diag = parseDiag;
-                resolved.url = parsedUrl;
-                resolved.headers = parsedHeaders == null
-                        ? new HashMap<>() : parsedHeaders;
+        superParseRace(activity, main, token, resolved, pageUrl, playUrl,
+                mainHeaders, urlHeaders, click, sourceKey,
+                result.optString("flag", ""), interactive, stage, cb, 0);
+    }
+
+    private static void superParseRace(Activity activity, Handler main,
+                                       Token token, Resolved resolved,
+                                       String pageUrl, String playUrl,
+                                       Map<String, String> mainHeaders,
+                                       Map<String, String> urlHeaders,
+                                       String click, String sourceKey,
+                                       String flag, boolean interactive,
+                                       StageListener stage, Callback cb,
+                                       int round) {
+        if (token.cancelled()) return;
+        Token jsonToken = new Token();
+        Token sniffToken = new Token();
+        // 父令牌取消（换集/退页）连带取消两路子任务
+        token.setCancelAction(() -> { jsonToken.cancel(); sniffToken.cancel(); });
+        AtomicBoolean done = new AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicInteger pending =
+                new java.util.concurrent.atomic.AtomicInteger(2);
+        String[] diags = {"", ""};
+        String[] sniffError = {null};
+        // 空壳代理地址不立即赢竞速：先扣住等嗅探真地址，嗅探也无果
+        // 才作兜底（重试轮次里丢弃重跑，jar 就绪后下一轮能接住）
+        String[] shellUrl = {null};
+        Map<String, String>[] shellHeaders = new Map[1];
+        Runnable bothFailed = () -> {
+            if (token.cancelled() || done.get()) return;
+            if (round < 2) {
+                main.postDelayed(() -> superParseRace(activity, main, token,
+                        resolved, pageUrl, playUrl, mainHeaders, urlHeaders,
+                        click, sourceKey, flag, interactive, stage, cb,
+                        round + 1), 800L * (round + 1));
+            } else if (shellUrl[0] != null
+                    && done.compareAndSet(false, true)) {
+                resolved.diag = diags[0] + "（并发第" + (round + 1) + "轮）";
+                resolved.url = shellUrl[0];
+                resolved.headers = mergeFallbackHeaders(
+                        shellHeaders[0], mainHeaders);
                 applyUrlAuth(resolved);
                 cb.onDone(resolved, null, false);
-                return;
+            } else if (isWebPage(pageUrl)) {
+                cb.onDone(null, (TextUtils.isEmpty(sniffError[0])
+                        ? "网页嗅探没找到视频，换一条线路" : sniffError[0])
+                        + "（" + diags[0] + "；重试3轮）", true);
+            } else {
+                if (stage != null) stage.onStage("direct");
+                resolved.diag = diags[0] + "->并发解析无果直连兜底 flag=" + flag;
+                resolved.url = pageUrl;
+                resolved.headers = urlHeaders == null
+                        ? new HashMap<>() : urlHeaders;
+                applyUrlAuth(resolved);
+                cb.onDone(resolved, null, false);
             }
-            if (stage != null) stage.onStage("sniff");
-            webSniff(activity, token, pageUrl, parserPlayUrl, mainHeaders, click,
-                    sourceKey, result.optString("flag", ""), interactive,
-                    (sniffedUrl, sniffedHeaders, error) -> {
-                        if (token.cancelled()) return;
-                        if (!TextUtils.isEmpty(sniffedUrl)) {
-                            resolved.diag = parseDiag + "->网页嗅探 flag="
-                                    + result.optString("flag", "");
-                            resolved.url = sniffedUrl;
-                            resolved.headers = sniffedHeaders == null
-                                    ? new HashMap<>() : sniffedHeaders;
-                            applyUrlAuth(resolved);
-                            cb.onDone(resolved, null, false);
-                        } else if (isWebPage(pageUrl)) {
-                            cb.onDone(null, (TextUtils.isEmpty(error)
-                                    ? "网页嗅探没找到视频，换一条线路" : error)
-                                    + "（" + parseDiag + "）", true);
-                        } else {
-                            if (stage != null) stage.onStage("direct");
-                            resolved.diag = parseDiag + "->嗅探无果直连兜底 flag="
-                                    + result.optString("flag", "");
-                            resolved.url = pageUrl;
-                            resolved.headers = urlHeaders == null
-                                    ? new HashMap<>() : urlHeaders;
-                            applyUrlAuth(resolved);
-                            cb.onDone(resolved, null, false);
-                        }
-                    });
-        });
+        };
+        jsonParse(main, jsonToken, pageUrl, playUrl, null, flag,
+                (parsedUrl, parsedHeaders, parseDiag) -> {
+                    if (token.cancelled() || done.get()) return;
+                    diags[0] = parseDiag;
+                    if (!TextUtils.isEmpty(parsedUrl)
+                            && DefaultConfig.isEmptyShellLocalProxy(parsedUrl)) {
+                        shellUrl[0] = parsedUrl;
+                        shellHeaders[0] = parsedHeaders;
+                        if (pending.decrementAndGet() == 0) bothFailed.run();
+                    } else if (!TextUtils.isEmpty(parsedUrl)
+                            && done.compareAndSet(false, true)) {
+                        sniffToken.cancel();
+                        resolved.diag = parseDiag + "（并发第" + (round + 1) + "轮）";
+                        resolved.url = parsedUrl;
+                        resolved.headers = mergeFallbackHeaders(
+                                parsedHeaders, mainHeaders);
+                        applyUrlAuth(resolved);
+                        cb.onDone(resolved, null, false);
+                    } else if (pending.decrementAndGet() == 0) {
+                        bothFailed.run();
+                    }
+                });
+        if (stage != null) stage.onStage("sniff");
+        webSniff(activity, sniffToken, pageUrl, playUrl, mainHeaders, click,
+                sourceKey, flag, interactive,
+                (sniffedUrl, sniffedHeaders, error) -> {
+                    if (token.cancelled() || done.get()) return;
+                    sniffError[0] = error;
+                    if (!TextUtils.isEmpty(sniffedUrl)
+                            && done.compareAndSet(false, true)) {
+                        jsonToken.cancel();
+                        resolved.diag = "网页嗅探赢家 flag=" + flag
+                                + "（并发第" + (round + 1) + "轮）";
+                        resolved.url = sniffedUrl;
+                        resolved.headers = mergeFallbackHeaders(
+                                sniffedHeaders, mainHeaders);
+                        applyUrlAuth(resolved);
+                        cb.onDone(resolved, null, false);
+                    } else if (pending.decrementAndGet() == 0) {
+                        bothFailed.run();
+                    }
+                });
+    }
+
+    /** headers 透传（照手机 headersOrFallback）：解析结果自带头优先，
+     *  没有 HTTP 头时用源请求头兜底，TVBox-Format 始终保留。 */
+    private static Map<String, String> mergeFallbackHeaders(
+            Map<String, String> preferred, Map<String, String> fallback) {
+        Map<String, String> out = new LinkedHashMap<>();
+        boolean hasHttp = false;
+        if (preferred != null) for (String k : preferred.keySet())
+            if (!k.equalsIgnoreCase("TVBox-Format")) hasHttp = true;
+        if (!hasHttp && fallback != null) out.putAll(fallback);
+        if (preferred != null) for (Map.Entry<String, String> e
+                : preferred.entrySet()) putHeader(out, e.getKey(), e.getValue());
+        return out;
     }
 
     /**
@@ -711,9 +807,19 @@ final class PlayResolve {
                 jx.put("源解析", playUrl);
             try {
                 List<ParseBean> beans = ApiConfig.get().getParseBeanList();
+                // flag 优先（照手机 superParse）：type1 有 flag 匹配的只跑
+                // 匹配的，无匹配才全量；不匹配的解析器抢赢空壳/错线路
+                // 正是旧口径 404 来源之一。type2/3/4 不受影响。
+                boolean hasMatchedType1 = false;
+                if (beans != null) for (ParseBean bean : beans)
+                    if (bean != null && bean.getType() == 1
+                            && parserMatchesFlag(bean, flag))
+                        hasMatchedType1 = true;
                 if (beans != null) for (ParseBean bean : beans) {
                     if (bean == null) continue;
                     if (bean.getType() == 1) {
+                        if (hasMatchedType1 && !parserMatchesFlag(bean, flag))
+                            continue;
                         String u = bean.getUrl();
                         if (TextUtils.isEmpty(u) || !u.startsWith("http")) continue;
                         try { u = bean.mixUrl(); } catch (Throwable ignored) {}
@@ -750,7 +856,7 @@ final class PlayResolve {
                         if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)) {
                             parsedUrl = normalizeUrl(
                                     r.optString("playUrl", "") + normalizeUrl(u));
-                            parsedHeaders = headers(r);
+                            parsedHeaders = resultHeaders(r);
                             parseDiag = "JSON解析赢家=" + r.optString("jxFrom", "?")
                                     + (DefaultConfig.isEmptyShellLocalProxy(u)
                                             ? "(空壳代理兜底)" : "")
@@ -779,8 +885,7 @@ final class PlayResolve {
                     if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)) {
                         parsedUrl = normalizeUrl(payload.optString("playUrl",
                                 r.optString("playUrl", "")) + normalizeUrl(u));
-                        parsedHeaders = headers(payload);
-                        if (parsedHeaders.isEmpty()) parsedHeaders = headers(r);
+                        parsedHeaders = resultHeaders(r);
                         parseDiag = "插件解析赢家=" + bean.getName()
                                 + "(type" + bean.getType() + ") flag=" + flag;
                     }
