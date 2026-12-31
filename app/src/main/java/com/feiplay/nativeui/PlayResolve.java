@@ -393,7 +393,7 @@ final class PlayResolve {
         String url = raw == null ? "" : raw.trim();
         if (url.startsWith("video://")) url = url.substring(8);
         if (url.startsWith("//")) url = "https:" + url;
-        if (url.startsWith("proxy://")) url = DefaultConfig.checkReplaceProxy(url);
+        url = DefaultConfig.checkReplaceProxy(url);
         return url;
     }
 
@@ -435,7 +435,7 @@ final class PlayResolve {
         boolean parse = result.has("parse")
                 ? result.optInt("parse", 0) == 1
                 : !(playUrl.isEmpty() && (hasMediaExtension(url)
-                        || url.startsWith("proxy://")));
+                        || DefaultConfig.isLocalProxy(url)));
         return parse;
     }
 
@@ -465,6 +465,10 @@ final class PlayResolve {
             cb.onDone(null, "解析失败", false);
             return;
         }
+        // 登记当前站源：本地代理 proxyLocal 靠它拿 siteKey 找对应爬虫，
+        // 不登记聚合解析的 do= 动作落不到正确 jar/py 上（代理回 404）。
+        if (!TextUtils.isEmpty(sourceKey))
+            ApiConfig.get().setCurrentPlaySourceKey(sourceKey);
         Resolved resolved = new Resolved();
         Map<String, String> mainHeaders = headers(result);
         resolved.qualities.addAll(qualities(result, mainHeaders));
@@ -545,7 +549,8 @@ final class PlayResolve {
         }
         if (stage != null) stage.onStage("json");
         final String parserPlayUrl = playUrl;
-        jsonParse(main, token, url, parserPlayUrl, (parsedUrl, parsedHeaders) -> {
+        jsonParse(main, token, url, parserPlayUrl, null,
+                result.optString("flag", ""), (parsedUrl, parsedHeaders) -> {
             if (token.cancelled()) return;
             if (!TextUtils.isEmpty(parsedUrl)) {
                 resolved.url = parsedUrl;
@@ -661,6 +666,9 @@ final class PlayResolve {
                                 ? "解析" + jx.size() : bean.getName(), u);
                     } else if (bean.getType() == 2 || bean.getType() == 3) {
                         extBeans.add(bean);
+                    } else if (bean.getType() == 4) {
+                        // 聚合解析按 flag 匹配候选，默认通道也不能漏
+                        collectSuperParse(jx, extBeans, flag);
                     }
                 }
             } catch (Throwable ignored) {}
