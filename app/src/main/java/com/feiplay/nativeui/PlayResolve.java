@@ -612,7 +612,8 @@ final class PlayResolve {
             }
             if (stage != null) stage.onStage("sniff");
             webSniff(activity, token, pageUrl, parserPlayUrl, mainHeaders, click,
-                    sourceKey, interactive, (sniffedUrl, sniffedHeaders, error) -> {
+                    sourceKey, result.optString("flag", ""), interactive,
+                    (sniffedUrl, sniffedHeaders, error) -> {
                         if (token.cancelled()) return;
                         if (!TextUtils.isEmpty(sniffedUrl)) {
                             resolved.diag = parseDiag + "->网页嗅探 flag="
@@ -728,8 +729,9 @@ final class PlayResolve {
                 }
             } catch (Throwable ignored) {}
         }
+        String listDiag = parseListDiag();
         if (jx.isEmpty() && extBeans.isEmpty()) {
-            cb.onResult(null, null, "无可用解析器 flag=" + flag);
+            cb.onResult(null, null, "无可用解析器(" + listDiag + ") flag=" + flag);
             return;
         }
         try {
@@ -737,7 +739,8 @@ final class PlayResolve {
             String parsedUrl = null;
             Map<String, String> parsedHeaders = null;
             String parseDiag = "解析无返回(JSON候选" + jx.size()
-                    + "/插件候选" + extBeans.size() + ") flag=" + flag;
+                    + "/插件候选" + extBeans.size() + " " + listDiag
+                    + ") flag=" + flag;
             // 两段各自兜错：JSON 并发解析抛错不许连带插件解析器一起跳过
             // （旧版一个 try 包两段，第一段抛了第二段永远轮不到）。
             try {
@@ -812,6 +815,21 @@ final class PlayResolve {
         } catch (Throwable ignored) {}
     }
 
+    /** 解析列表构成诊断：候选只有 1 时先分清是接口本身少，还是过滤丢了。 */
+    private static String parseListDiag() {
+        try {
+            List<ParseBean> beans = ApiConfig.get().getParseBeanList();
+            if (beans == null) return "解析列表null";
+            int[] counts = new int[5];
+            for (ParseBean b : beans)
+                if (b != null && b.getType() >= 0 && b.getType() < 5)
+                    counts[b.getType()]++;
+            return "解析列表" + beans.size() + "(type0=" + counts[0]
+                    + "/1=" + counts[1] + "/2=" + counts[2]
+                    + "/3=" + counts[3] + "/4=" + counts[4] + ")";
+        } catch (Throwable e) { return "解析列表?"; }
+    }
+
     private static boolean parserMatchesFlag(ParseBean bean, String flag) {
         if (TextUtils.isEmpty(flag)) return false;
         try {
@@ -853,13 +871,16 @@ final class PlayResolve {
     }
 
     /**
-     * type0 网页嗅探候选：源 playUrl 网页前缀 -> 接口默认解析（type0）->
-     * 其余 type0 解析器 -> 裸页面地址；解析器 ext 里的请求头优先于源请求头。
+     * type0 网页嗅探候选：源 playUrl 网页前缀 -> flag 匹配的 type0 解析器
+     * （照手机 superParse 口径：匹配优先、无匹配才全量）-> 接口默认解析
+     * （type0）-> 其余 type0 解析器 -> 裸页面地址。嗅探链只试前 4 个候选，
+     * 匹配的排不进前 4 就永远轮不到（run90 候选 1+1 后嗅探无果）。
+     * 解析器 ext 里的请求头优先于源请求头。
      * 嗅探会话挂到 token 上：取消这一轮只摘自己，不误伤别的请求。
      */
     private static void webSniff(Activity activity, Token token, String pageUrl,
                                  String playUrl, Map<String, String> headers,
-                                 String click, String sourceKey,
+                                 String click, String sourceKey, String flag,
                                  boolean interactive, WebSniffer.Callback cb) {
         List<WebSniffer.Candidate> candidates = new ArrayList<>();
         if (!TextUtils.isEmpty(playUrl) && playUrl.startsWith("http")
@@ -870,9 +891,15 @@ final class PlayResolve {
             ParseBean def = null;
             try { def = ApiConfig.get().getDefaultParse(); } catch (Throwable ignored) {}
             List<ParseBean> ordered = new ArrayList<>();
-            if (def != null && def.getType() == 0) ordered.add(def);
             if (beans != null) for (ParseBean bean : beans) {
-                if (bean != null && bean.getType() == 0 && bean != def)
+                if (bean != null && bean.getType() == 0
+                        && parserMatchesFlag(bean, flag))
+                    ordered.add(bean);
+            }
+            if (def != null && def.getType() == 0 && !ordered.contains(def))
+                ordered.add(def);
+            if (beans != null) for (ParseBean bean : beans) {
+                if (bean != null && bean.getType() == 0 && !ordered.contains(bean))
                     ordered.add(bean);
             }
             for (ParseBean bean : ordered) {
