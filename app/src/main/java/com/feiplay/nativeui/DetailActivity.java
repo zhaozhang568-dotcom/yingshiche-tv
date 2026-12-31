@@ -1073,7 +1073,7 @@ public class DetailActivity extends TvActivity {
             descBtn.setVisibility(View.GONE);
             descBtn.setFocusable(false);
             // 文案写死：站源伪线路名（摸鱼弹幕搜索）不许借任何钮上屏
-            danmakuBtn.setText("弹幕 " + (danmaku != null && danmaku.isEnabled2() ? "开" : "关"));
+            danmakuBtn.setText("弹幕 " + (danmakuSwitchOn() ? "开" : "关"));
             layoutBtn.setText("经典版");
             actionRow.removeAllViews();
             actionRow.addView(continueBtn);
@@ -2450,7 +2450,7 @@ public class DetailActivity extends TvActivity {
     /** 页签行右端图标状态：弹幕开点亮、已收藏实心星（照原版）。 */
     private void syncTabIcons() {
         if (danmakuTabBtn != null) {
-            danmakuTabBtn.on = danmaku != null && danmaku.isEnabled2();
+            danmakuTabBtn.on = danmakuSwitchOn();
             danmakuTabBtn.invalidate();
         }
         if (starIconBtn != null) {
@@ -2517,7 +2517,7 @@ public class DetailActivity extends TvActivity {
     private void syncDock() {
         syncTabIcons();
         if (danmakuBtn != null)
-            danmakuBtn.setText("弹幕 " + (danmaku != null && danmaku.isEnabled2() ? "开" : "关"));
+            danmakuBtn.setText("弹幕 " + (danmakuSwitchOn() ? "开" : "关"));
         boolean playing = player != null && player.isPlaying();
         String[] labels = {
                 playing ? "暂停" : "播放",
@@ -2527,7 +2527,7 @@ public class DetailActivity extends TvActivity {
                 "选集",
                 "音轨 " + audioTrackCount + "条",
                 "字幕 " + (subtitleOn ? "开" : "关"),
-                "弹幕 " + (danmaku != null && danmaku.isEnabled2() ? "开" : "关"),
+                "弹幕 " + (danmakuSwitchOn() ? "开" : "关"),
                 "倍速 " + speedLabel(speed),
                 skipIntro > 0 ? "片头 " + fmt(skipIntro * 1000L) : "片头",
                 skipOutro > 0 ? "片尾 " + fmt(skipOutro * 1000L) : "片尾",
@@ -2551,7 +2551,7 @@ public class DetailActivity extends TvActivity {
             boolean dim = (i == 2 && episodeIndex <= 0)
                     || (i == 3 && episodeIndex >= episodes().size() - 1)
                     || (i == 6 && !subtitleOn)
-                    || (i == 7 && !(danmaku != null && danmaku.isEnabled2()));
+                    || (i == 7 && !danmakuSwitchOn());
             // 置灰走颜色状态列表（聚焦恒深字），不许 setTextColor(int) 覆盖状态列表。
             dock[i].setTextColor(Ui.capsuleTextColor(
                     dim ? Color.argb(140, 255, 255, 255) : Color.WHITE));
@@ -2905,7 +2905,7 @@ public class DetailActivity extends TvActivity {
 
         // —— 弹幕 ——
         int d0 = labels.size();
-        add.accept("弹幕  " + onOff(danmaku != null && danmaku.isEnabled2()), () -> {
+        add.accept("弹幕  " + onOff(danmakuSwitchOn()), () -> {
             toggleDanmaku();
             showMoreSettings(backTo, d0);
         });
@@ -5691,6 +5691,12 @@ public class DetailActivity extends TvActivity {
         }
     }
 
+    /** 播放控件弹幕开关状态：默认开（DANMU_OPEN 默认 true），没数据/加载中也显示开；
+     *  只有手动关过才显示关。设置里不填壳子/LogVar 时走接口自带，开关照样可用。 */
+    private boolean danmakuSwitchOn() {
+        return !danmakuUserOff && DanmuHelper.isOpen();
+    }
+
     private void toggleDanmaku() { toggleDanmaku(false); }
 
     private void toggleDanmaku(boolean quiet) {
@@ -5727,6 +5733,21 @@ public class DetailActivity extends TvActivity {
             syncDock();
             return;
         }
+        // 开关默认开但本集已找过没找到：手动再点就是关，不重复弹失败原因
+        if (!quiet && danmakuSwitchOn() && !danmakuFailReason.isEmpty()
+                && (lineIndex + ":" + episodeIndex + ":" + episodeName())
+                        .equals(danmakuSearchedKey)) {
+            danmakuLoadGen++;
+            cancelDanmakuLoad();
+            danmakuLoading = false;
+            danmakuUserOff = true;
+            DanmuHelper.setOpen(false);
+            if (wsDanmaku != null) wsDanmaku.close();
+            danmaku.setLiveActive(false);
+            danmaku.setEnabled2(false);
+            syncDock();
+            return;
+        }
         // 自动路径（quiet）开关关着绝不连不显，只有手动开才连
         if (quiet && (danmakuUserOff || !DanmuHelper.isOpen())) return;
         if (!quiet) {
@@ -5742,8 +5763,10 @@ public class DetailActivity extends TvActivity {
             syncDock();
             return;
         }
-        // 本集自带弹幕（播放结果 danmaku/danmu）优先直载，不依赖弹幕服务配置
-        if (!TextUtils.isEmpty(episodeDanmakuUrl)) {
+        // 弹幕顺序：壳子专用 > 接口自带 > LogVar。壳子填了先走搜索链，
+        // 本集自带弹幕只作搜索全失败后的兜底；壳子没填时本集自带直载，
+        // 设置不填也能用接口里的弹幕。
+        if (!TextUtils.isEmpty(episodeDanmakuUrl) && !DanmakuApi.hasShellApi()) {
             if (quiet && !DanmuHelper.isOpen()) return;
             loadDanmakuUrl(episodeDanmakuUrl, quiet);
             return;
@@ -5752,7 +5775,7 @@ public class DetailActivity extends TvActivity {
         if (wsDanmaku != null) wsDanmaku.close();
         danmaku.setLiveActive(false);
         if (!DanmakuApi.canSearch()) {
-            if (!quiet) danmakuToast("还没配置弹幕地址，扫码填壳子或 LogVar 地址就能开");
+            if (!quiet) danmakuToast("接口没自带弹幕，扫码填壳子或 LogVar 地址就能开");
             return;
         }
         String ep = episodeName();
@@ -5785,6 +5808,12 @@ public class DetailActivity extends TvActivity {
             @Override public void onNotFound() { onNotFound("没找到弹幕"); }
             @Override public void onNotFound(String reason) {
                 if (gen != danmakuLoadGen) return;
+                // 壳子/接口/LogVar 全没找到时，本集自带弹幕兜底直载
+                if (!TextUtils.isEmpty(episodeDanmakuUrl) && !danmakuUserOff
+                        && episodeIndex == epAtSearch && lineIndex == lineAtSearch) {
+                    loadDanmakuUrl(episodeDanmakuUrl, quiet);
+                    return;
+                }
                 danmakuLoading = false;
                 danmakuFailReason = reason == null || reason.isEmpty() ? "没找到弹幕" : reason;
                 if (!quiet && !danmakuUserOff) danmakuToast(danmakuFailReason);
@@ -6666,7 +6695,7 @@ public class DetailActivity extends TvActivity {
             b.setTextColor(Ui.capsuleTextColor(Ui.TEXT));
         }
         if (danmakuBtn != null) {
-            danmakuBtn.setText("弹幕 " + (danmaku != null && danmaku.isEnabled2() ? "开" : "关"));
+            danmakuBtn.setText("弹幕 " + (danmakuSwitchOn() ? "开" : "关"));
             danmakuBtn.setMinWidth(Ui.dp(this, 64));
         }
         if (layoutBtn != null) {

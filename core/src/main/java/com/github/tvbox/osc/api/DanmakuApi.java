@@ -79,6 +79,13 @@ public class DanmakuApi {
         return canSearch();
     }
 
+    /** 壳子专用地址是否已填：填了壳子排第一，接口自带、LogVar 依次兜底；
+     *  设置里壳子/LogVar 都不填时，候选只剩接口自带，照样能开。 */
+    public static boolean hasShellApi() {
+        String shell = Hawk.get("danmaku_shell_base", "");
+        return shell != null && !shell.trim().isEmpty();
+    }
+
     public static String getDisplayApiUrl() {
         return getApiUrl();
     }
@@ -171,37 +178,68 @@ public class DanmakuApi {
         if (callback == null) return;
         OkHttp.cancel(TAG);
         int seq = searchSeq.incrementAndGet();
-        String apiUrl = getApiUrl();
-        if (TextUtils.isEmpty(apiUrl)) {
+        // 手动列表与自动搜索同序：壳子专用 > 接口自带 > LogVar，逐个兜底，
+        // 不许只试第一个就报空（设置不填时第一个就是接口自带）。
+        searchListCandidate(candidateApiUrls(), 0, name, episode, callback, seq);
+    }
+
+    private static void searchListCandidate(java.util.List<String> candidates, int index,
+                                            String name, String episode,
+                                            SearchListCallback callback, int seq) {
+        if (!isCurrentSearch(seq)) return;
+        if (index >= candidates.size()) {
             notifySearchListError(callback, seq, "弹幕搜索接口为空");
             return;
         }
+        String apiUrl = candidates.get(index);
         if (!hasPlaceholder(apiUrl) && !isDanmakuSearchApi(apiUrl)) {
-            searchBuiltinList(apiUrl, cleanTitle(name), callback, seq);
+            searchBuiltinList(apiUrl, cleanTitle(name), new SearchListCallback() {
+                @Override public void onSuccess(List<DanmuSearchResult> results) {
+                    if (results != null && !results.isEmpty())
+                        notifySearchListSuccess(callback, seq, results);
+                    else searchListCandidate(candidates, index + 1, name, episode, callback, seq);
+                }
+                @Override public void onError(String message) {
+                    if (index + 1 < candidates.size())
+                        searchListCandidate(candidates, index + 1, name, episode, callback, seq);
+                    else notifySearchListError(callback, seq, message);
+                }
+            }, seq);
             return;
         }
         try {
             newCall(apiUrl, name, episode).enqueue(new Callback() {
                 @Override
                 public void onFailure(@NonNull Call call, @NonNull IOException e) {
-                    notifySearchListError(callback, seq, getErrorMessage(e));
+                    if (!isCurrentSearch(seq)) return;
+                    if (index + 1 < candidates.size())
+                        searchListCandidate(candidates, index + 1, name, episode, callback, seq);
+                    else notifySearchListError(callback, seq, getErrorMessage(e));
                 }
 
                 @Override
                 public void onResponse(@NonNull Call call, @NonNull Response response) {
                     try {
+                        if (!isCurrentSearch(seq)) return;
                         if (!response.isSuccessful()) throw new IOException("HTTP " + response.code());
                         String body = response.body() == null ? "" : BoundedBody.string(response.body());
-                        notifySearchListSuccess(callback, seq, parseSearchList(body));
+                        List<DanmuSearchResult> results = parseSearchList(body);
+                        if (results != null && !results.isEmpty())
+                            notifySearchListSuccess(callback, seq, results);
+                        else searchListCandidate(candidates, index + 1, name, episode, callback, seq);
                     } catch (Throwable th) {
-                        notifySearchListError(callback, seq, getErrorMessage(th));
+                        if (index + 1 < candidates.size())
+                            searchListCandidate(candidates, index + 1, name, episode, callback, seq);
+                        else notifySearchListError(callback, seq, getErrorMessage(th));
                     } finally {
                         response.close();
                     }
                 }
             });
         } catch (Throwable th) {
-            notifySearchListError(callback, seq, getErrorMessage(th));
+            if (index + 1 < candidates.size())
+                searchListCandidate(candidates, index + 1, name, episode, callback, seq);
+            else notifySearchListError(callback, seq, getErrorMessage(th));
         }
     }
 

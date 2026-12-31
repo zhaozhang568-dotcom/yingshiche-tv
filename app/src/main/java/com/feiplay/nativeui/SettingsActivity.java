@@ -5904,14 +5904,15 @@ public class SettingsActivity extends TvActivity {
         }));
         String shellBase = Prefs.str("danmaku_shell_base", "");
         rows.add(new Row("壳子弹幕地址",
-                shellBase == null || shellBase.trim().isEmpty() ? "扫码输入 ›" : shellBase.trim() + " ›",
+                shellBase == null || shellBase.trim().isEmpty()
+                        ? "未填则用接口自带 ›" : shellBase.trim() + " ›",
                 () -> startActivity(new android.content.Intent(this, YscQrActivity.class)
                         .putExtra("mode", "danmaku_shell"))));
         JSONArray logvar = logvarSources();
         rows.add(new Row("LogVar 弹幕地址", "添加地址 ›", () -> showLogvarEdit(-1)));
         if (logvar.length() == 0) {
             rows.add(new Row("尚未添加 LogVar 地址",
-                    "弹幕搜索的「自定义」里没有可选的源。", null));
+                    "不填也能用：壳子 > 接口自带 > LogVar。", null));
         }
         for (int i = 0; i < logvar.length(); i++) {
             final int idx = i;
