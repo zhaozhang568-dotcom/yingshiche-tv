@@ -31,6 +31,11 @@ class ProtectedInitJar {
 
     private final ConcurrentHashMap<String, Boolean> jars = new ConcurrentHashMap<>();
 
+    // 诊断版：startGoProxy 结果上屏（异常类型+消息截断，不露地址/token）
+    static volatile String lastGoProxyDiag = "startGoProxy未调用";
+
+    static String goProxyDiag() { return lastGoProxyDiag; }
+
     void clear() {
         jars.clear();
     }
@@ -112,7 +117,16 @@ class ProtectedInitJar {
         try {
             Method method = clz.getMethod("startGoProxy", Context.class);
             method.invoke(null, App.getInstance());
-        } catch (Throwable ignored) {
+            lastGoProxyDiag = "startGoProxy已调用无异常";
+        } catch (Throwable e) {
+            Throwable cause = e;
+            if (e instanceof java.lang.reflect.InvocationTargetException
+                    && ((java.lang.reflect.InvocationTargetException) e).getTargetException() != null)
+                cause = ((java.lang.reflect.InvocationTargetException) e).getTargetException();
+            String msg = cause.getMessage() == null ? "" : cause.getMessage();
+            if (msg.length() > 120) msg = msg.substring(0, 120);
+            lastGoProxyDiag = "startGoProxy异常:" + cause.getClass().getSimpleName()
+                    + (msg.isEmpty() ? "" : " " + msg);
         }
     }
 

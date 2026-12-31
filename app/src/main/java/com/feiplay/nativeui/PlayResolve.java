@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.os.Handler;
 import android.text.TextUtils;
 
+import com.github.catvod.crawler.JarLoader;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.bean.ParseBean;
 import com.github.tvbox.osc.util.DefaultConfig;
@@ -687,8 +688,65 @@ final class PlayResolve {
     /** 本地 /proxy 地址没带 siteKey 时补上当前站源：本壳 proxyLocal
      *  靠它找对应爬虫处理 do=tencent 等动作，没带只能猜首页源，
      *  猜错就 404。已带 siteKey 或非本地代理地址原样返回。 */
+    private static volatile String lastFallbackDiag = "";
+
+    /** 12360 等别家本机 /proxy 没监听时改走本壳 9978（随后补 siteKey）：
+     *  jar Go 代理起不来时 do= 动作交本壳 proxyLocal 接，诊断行打出
+     *  proxyLocal 返回 code/mime/流长定死接不接得住。监听中原样交付。 */
+    static String fallbackLoopbackProxy(String url) {
+        if (TextUtils.isEmpty(url)) return url;
+        try {
+            URI uri = new URI(url);
+            String host = uri.getHost();
+            boolean loopback = "127.0.0.1".equals(host)
+                    || "localhost".equalsIgnoreCase(host)
+                    || "::1".equals(host);
+            String path = uri.getPath();
+            int port = uri.getPort();
+            if (!loopback || path == null
+                    || !(path.endsWith("/proxy") || path.contains("/proxy/"))
+                    || port <= 0
+                    || port == com.github.tvbox.osc.server.RemoteServer.serverPort)
+                return url;
+            if (tcpQuick(host, port)) return url;
+            int authStart = url.indexOf("://");
+            if (authStart < 0) return url;
+            authStart += 3;
+            int authEnd = url.length();
+            for (int i = authStart; i < url.length(); i++) {
+                char c = url.charAt(i);
+                if (c == '/' || c == '?' || c == '#') { authEnd = i; break; }
+            }
+            String authority = url.substring(authStart, authEnd);
+            int colon = authority.lastIndexOf(':');
+            if (colon < 0) return url;
+            String rewritten = url.substring(0, authStart)
+                    + authority.substring(0, colon + 1)
+                    + com.github.tvbox.osc.server.RemoteServer.serverPort
+                    + url.substring(authEnd);
+            lastFallbackDiag = port + "不通改"
+                    + com.github.tvbox.osc.server.RemoteServer.serverPort
+                    + "+siteKey";
+            return rewritten;
+        } catch (Throwable e) {
+            return url;
+        }
+    }
+
+    /** 单次快速 TCP 判定（交付在主线程，连不上立即拒绝不卡）。 */
+    private static boolean tcpQuick(String host, int port) {
+        try (java.net.Socket socket = new java.net.Socket()) {
+            socket.connect(new java.net.InetSocketAddress(host, port), 600);
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
     static String attachSiteKey(String url, String sourceKey) {
-        if (TextUtils.isEmpty(url) || TextUtils.isEmpty(sourceKey)) return url;
+        if (TextUtils.isEmpty(url)) return url;
+        url = fallbackLoopbackProxy(url);
+        if (TextUtils.isEmpty(sourceKey)) return url;
         try {
             URI uri = new URI(url);
             String host = uri.getHost();
@@ -830,7 +888,18 @@ final class PlayResolve {
     private static volatile String lastSourceKey = "";
     private static volatile String lastPageUrl = "";
 
-    static String diagSnapshot() { return JsonParallel.LAST_DIAG; }
+    static String diagSnapshot() {
+        StringBuilder sb = new StringBuilder(JsonParallel.LAST_DIAG);
+        try { sb.append("\n代理:").append(JarLoader.proxyDiag()); }
+        catch (Throwable ignored) {}
+        if (!lastFallbackDiag.isEmpty())
+            sb.append("\n").append(lastFallbackDiag);
+        try {
+            sb.append("\n").append(
+                    com.github.tvbox.osc.server.RemoteServer.lastProxyDiag());
+        } catch (Throwable ignored) {}
+        return sb.toString();
+    }
 
     /** 播放器拒绝后取下一候选（后台收集的替补），跳过已试地址。 */
     static Alternate nextAlternate(java.util.Set<String> triedUrls) {
@@ -1081,6 +1150,8 @@ final class PlayResolve {
             first = false;
         }
         if (first) sb.append("无");
+        try { sb.append("\n代理:").append(JarLoader.proxyDiag()); }
+        catch (Throwable ignored) {}
         return sb.toString();
     }
 

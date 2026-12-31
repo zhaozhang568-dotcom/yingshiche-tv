@@ -40,6 +40,13 @@ public class JarLoader {
     private final ConcurrentHashMap<String, String> aliases = new ConcurrentHashMap<>();
     private final ProtectedInitJar protectedInitJar = new ProtectedInitJar();
     private volatile String recent = MAIN_KEY;
+    // 诊断版：jar lib ABI 清单与 Init 路径上屏
+    private static volatile String lastLibDiag = "jar lib未查";
+    private static volatile String lastInitDiag = "Init未跑";
+
+    public static String proxyDiag() {
+        return lastInitDiag + " " + ProtectedInitJar.goProxyDiag() + " " + lastLibDiag;
+    }
     private final ConcurrentHashMap<String, Object> spiderLocks = new ConcurrentHashMap<>();
     private volatile int generation;
     // 当前主 jar 的内容键（contentNamed 的 md5 文件名）：切接口时主 jar 换了，
@@ -156,6 +163,8 @@ public class JarLoader {
         try {
             String[] abis = android.os.Build.SUPPORTED_ABIS;
             boolean anySo = false, matched = false;
+            java.util.TreeMap<String, Integer> abiCounts = new java.util.TreeMap<>();
+            java.util.List<String> matchedNames = new java.util.ArrayList<>();
             try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(file)) {
                 java.util.Enumeration<? extends java.util.zip.ZipEntry> es = zip.entries();
                 while (es.hasMoreElements()) {
@@ -165,12 +174,14 @@ public class JarLoader {
                     anySo = true;
                     String[] parts = name.split("/");
                     if (parts.length != 3) continue;
+                    abiCounts.merge(parts[1], 1, Integer::sum);
                     boolean mine = false;
                     if (abis != null) for (String a : abis)
                         if (a.equals(parts[1])) { mine = true; break; }
                     if (!mine) continue;
                     if (parts[2].contains("..") || e.getSize() > 64L * 1024 * 1024) continue;
                     matched = true;
+                    if (matchedNames.size() < 8) matchedNames.add(parts[2]);
                     outDir.mkdirs();
                     File out = new File(outDir, parts[2]);
                     if (out.isFile() && out.length() == e.getSize()) continue;
@@ -191,6 +202,20 @@ public class JarLoader {
             if (anySo && !matched)
                 Log.i(TAG, "jar native libs have no ABI for this device: "
                         + file.getName());
+            StringBuilder diag = new StringBuilder("设备ABI=");
+            if (abis != null) for (int i = 0; i < abis.length; i++)
+                diag.append(i == 0 ? "" : ",").append(abis[i]);
+            diag.append(" jarLib=");
+            if (abiCounts.isEmpty()) diag.append("无.so");
+            boolean firstAbi = true;
+            for (Map.Entry<String, Integer> e : abiCounts.entrySet()) {
+                diag.append(firstAbi ? "" : ",").append(e.getKey())
+                        .append("x").append(e.getValue());
+                firstAbi = false;
+            }
+            diag.append(" 本机匹配=").append(matchedNames.isEmpty()
+                    ? "无" : String.join(",", matchedNames));
+            lastLibDiag = diag.toString();
         } catch (Throwable th) {
             Log.i(TAG, "extract jar native libs failed: " + th.getMessage());
         }
@@ -204,12 +229,16 @@ public class JarLoader {
             protectedJar = protectedInitJar.check(jar) && hasDexNative(loader);
             if (protectedJar) {
                 Log.i(TAG, "echo-load initProtectedJar file=" + jar);
-                return protectedInitJar.init(clz);
+                boolean ok = protectedInitJar.init(clz);
+                lastInitDiag = "protectedInit=" + ok;
+                return ok;
             } else {
                 Method method = clz.getMethod("init", Context.class);
                 method.invoke(null, App.getInstance());
+                lastInitDiag = "非protected Init.init已调用";
             }
         } catch (Throwable e) {
+            lastInitDiag = "Init异常:" + e.getClass().getSimpleName();
             e.printStackTrace();
         }
         return !protectedJar;

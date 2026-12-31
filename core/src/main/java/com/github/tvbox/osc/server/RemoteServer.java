@@ -71,6 +71,33 @@ import fi.iki.elonen.NanoHTTPD;
 public class RemoteServer extends NanoHTTPD {
     private Context mContext;
     public static int serverPort = 9978;
+
+    // 诊断版：本壳 9978 最近一次 do= 代理返回（只记动作名/code/mime/已读字节）
+    private static volatile String lastProxyDiag = "9978未请求";
+
+    public static String lastProxyDiag() { return lastProxyDiag; }
+
+    private static final class CountingStream extends java.io.FilterInputStream {
+        private final String action;
+        private final int code;
+        private final String mime;
+        private long count;
+        CountingStream(InputStream in, String action, int code, String mime) {
+            super(in); this.action = action; this.code = code; this.mime = mime;
+        }
+        private void report() {
+            lastProxyDiag = "9978 do=" + action + " code=" + code
+                    + " mime=" + mime + " 流已读=" + count;
+        }
+        @Override public int read() throws IOException {
+            int r = super.read(); if (r >= 0) { count++; report(); } return r;
+        }
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            int r = super.read(b, off, len);
+            if (r > 0) { count += r; report(); }
+            return r;
+        }
+    }
     private boolean isStarted = false;
     private DataReceiver mDataReceiver;
     public static String m3u8Content;
@@ -499,6 +526,22 @@ public class RemoteServer extends NanoHTTPD {
             if (isDanmuProxy) normalizeDanmuParams(params);
             if (isDanmuProxy) LOG.i("echo-proxy-danmu params: " + params.toString());
             Object[] rs = ApiConfig.get().proxyLocal(params);
+            if (!isDanmuProxy) {
+                String action = params.get("do");
+                if (rs == null || rs.length < 3) {
+                    lastProxyDiag = "9978 do=" + action + " 返回空";
+                } else if (rs[0] instanceof Number) {
+                    int code = ((Number) rs[0]).intValue();
+                    String mime = String.valueOf(rs[1]);
+                    lastProxyDiag = "9978 do=" + action + " code=" + code
+                            + " mime=" + mime + " 流已读=0";
+                    if (rs[2] instanceof InputStream)
+                        rs[2] = new CountingStream((InputStream) rs[2],
+                                action, code, mime);
+                } else {
+                    lastProxyDiag = "9978 do=" + action + " 返回Response对象";
+                }
+            }
             return getProxy(rs);
         }
         if (params.containsKey("go")) {
