@@ -2,9 +2,4 @@
 <paths>
     <!-- 应用内更新的安装包只放缓存 update 目录 -->
     <cache-path name="update" path="update/" />
-    <!-- 扫码推送接收的 APK：公共 Download/Yingshiche 与两个回退目录，
-         经 FileProvider 交给系统安装器 -->
-    <external-path name="download_yingshiche" path="Download/Yingshiche/" />
-    <external-files-path name="ext_download" path="Download/" />
-    <files-path name="files_download" path="Download/" />
 </paths>

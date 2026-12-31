@@ -108,7 +108,6 @@ public class TmdbDetailActivity extends TvActivity {
     private String seedTitle = "", seedYear = "", seedPoster = "", seedBackdrop = "";
     private String seedLogo = "", seedGenre = "", seedDesc = "", seedSub = "";
     private String seedEpisodes = "", doubanId = "";
-    private boolean doubanRecommend = false; // 豆瓣荐片入口：搜索播放全站搜
     private double seedRating = 0, seedDoubanRating = 0;
 
     // ---- 详情数据 ----
@@ -148,7 +147,7 @@ public class TmdbDetailActivity extends TvActivity {
     private boolean noticeRetry = false;
     private JSONArray ratings = null;
     // 样式二专属数据
-    private String country = "", certification = "", studioName = "", studioLogo = "";
+    private String country = "", studioName = "", studioLogo = "";
     private int studioId = 0, heroIndex = 0, galleryTab = 0;
     private final List<String> heroSlides = new ArrayList<>();
     private final List<String> galleryBackdrops = new ArrayList<>();
@@ -192,7 +191,7 @@ public class TmdbDetailActivity extends TvActivity {
     // 样式二 hero 常驻视图：数据分批回来只原地更新，绝不整树重绑毁焦点/闪帧
     private FrameLayout hero2Root;
     private ImageView hero2LogoIv;
-    private TextView hero2TitleTv, hero2MetaTv, hero2CertTv, hero2RtTv, hero2OverviewTv;
+    private TextView hero2TitleTv, hero2MetaTv, hero2RtTv, hero2OverviewTv;
     private LinearLayout hero2RatingsBox, hero2Dots;
     private Button hero2PlayBtn, hero2CycleBtn, hero2EditBtn;
     private String hero2LogoUrl = null;
@@ -223,7 +222,6 @@ public class TmdbDetailActivity extends TvActivity {
         seedSub = str(in, "sub");
         seedEpisodes = str(in, "episodes");
         doubanId = str(in, "doubanId");
-        doubanRecommend = in.getBooleanExtra("doubanRecommend", false);
         vodSourceKey = str(in, "sourceKey");
         vodId = str(in, "vodId");
         vodName = str(in, "vodName");
@@ -251,6 +249,10 @@ public class TmdbDetailActivity extends TvActivity {
         if (isToolName(vodName) && !cleanTopTitle(keywordTitle).isEmpty())
             vodName = keywordTitle;
         title = cleanTopTitle(seedTitle);
+        // 诊断面包屑：进程死在这页，下次启动日志里能看到死在哪部剧
+        com.github.tvbox.osc.util.DiagnosticLogger.writeBreadcrumb(
+                "详情样式二", vodSourceKey,
+                title.isEmpty() ? vodName : title);
         year = seedYear;
         poster = seedPoster;
         backdrop = seedBackdrop; // 竖海报带字不当横图，右上不冒重复剧名
@@ -406,7 +408,9 @@ public class TmdbDetailActivity extends TvActivity {
         backBtn.setContentDescription("返回");
         backBtn.setOnClickListener(v -> finish());
         int navBtn = style2 ? 40 : 38;
-        top.addView(backBtn, new LinearLayout.LayoutParams(
+        // 返回键不进顶栏排版，直接钉屏幕左上角（真机曾被顶到中间）；
+        // 顶栏留同宽空位，剧名位置不变。
+        top.addView(new View(this), new LinearLayout.LayoutParams(
                 Ui.dp(this, navBtn), Ui.dp(this, navBtn)));
         // 顶栏不拿入口种子名（可能是站源工具条目名如「摸鱼弹幕搜索」），
         // 只显详情真实片名；首屏隐藏，滚动后才淡入
@@ -441,8 +445,17 @@ public class TmdbDetailActivity extends TvActivity {
         // 遮画面；工具名在数据入口清（onCreate/parseDetail），不靠遮。
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        topLp.gravity = Gravity.TOP;
+        topLp.gravity = Gravity.TOP | Gravity.START;
+        topLp.topMargin = 0;
+        topLp.leftMargin = 0;
         root.addView(top, topLp);
+        FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, navBtn), Ui.dp(this, navBtn));
+        backLp.gravity = Gravity.TOP | Gravity.START;
+        backLp.leftMargin = Ui.dp(this, style2 ? GUTTER : GUTTER - 12);
+        backLp.topMargin = Ui.dp(this, style2 ? 9 : 12);
+        root.addView(backBtn, backLp);
+        backBtn.bringToFront();
         // 右上摸鱼标全局删（Koh 2026-12-27 真机）：
         // 本仓顶栏只建返回/剧名/logo，鱼标来路不在本仓；绘制前强制
         // 顶栏只许这三件，多出的孩子画出来之前摘掉，不闪现。
@@ -636,11 +649,11 @@ public class TmdbDetailActivity extends TvActivity {
                     String why;
                     if (!HeroArt.active())
                         why = "未填 TMDB Token：去「设置 → TMDB 配置」填入后显示完整资料；"
-                                + "现在可直接播放。";
+                                + "现在可直接搜索播放。";
                     else if (hasVodRef())
-                        why = "未匹配到 TMDB 资料，可直接播放。";
+                        why = "未匹配到 TMDB 资料，可直接搜索播放。";
                     else
-                        why = "豆瓣条目未匹配到 TMDB，以下为豆瓣资料；可直接播放。";
+                        why = "豆瓣条目未匹配到 TMDB，以下为豆瓣资料；可直接搜索播放。";
                     main.post(() -> {
                         if (gen != generation || isFinishing()) return;
                         notice = why;
@@ -653,7 +666,7 @@ public class TmdbDetailActivity extends TvActivity {
             } catch (Throwable e) {
                 main.post(() -> {
                     if (gen != generation || isFinishing()) return;
-                    notice = "TMDB 资料加载失败，可直接播放，或重试。";
+                    notice = "TMDB 资料加载失败，可直接搜索播放，或重试。";
                     noticeRetry = true;
                     rebuildRows();
                     fetchRatings();
@@ -759,7 +772,6 @@ public class TmdbDetailActivity extends TvActivity {
                 cc = pcs.optJSONObject(0).optString("iso_3166_1", "");
         }
         country = countryName(cc);
-        certification = certificationText(d);
         JSONObject studio = null;
         JSONArray networks = d.optJSONArray("networks");
         if (networks != null && networks.length() > 0) studio = networks.optJSONObject(0);
@@ -997,43 +1009,6 @@ public class TmdbDetailActivity extends TvActivity {
         }
     }
 
-    /** 分级照 A certificationText：电影 US release_dates，剧集 US/GB content_ratings。 */
-    private String certificationText(JSONObject d) {
-        if (isMovie) {
-            JSONObject rd = d.optJSONObject("release_dates");
-            JSONArray regions = rd == null ? null : rd.optJSONArray("results");
-            if (regions == null) return "";
-            for (int i = 0; i < regions.length(); i++) {
-                JSONObject region = regions.optJSONObject(i);
-                if (region == null || !"US".equals(region.optString("iso_3166_1")))
-                    continue;
-                JSONArray dates = region.optJSONArray("release_dates");
-                if (dates == null) continue;
-                for (int j = 0; j < dates.length(); j++) {
-                    JSONObject o = dates.optJSONObject(j);
-                    String v = o == null ? "" : o.optString("certification", "").trim();
-                    if (!v.isEmpty()) return v;
-                }
-            }
-            return "";
-        }
-        JSONObject cr = d.optJSONObject("content_ratings");
-        JSONArray results = cr == null ? null : cr.optJSONArray("results");
-        if (results == null) return "";
-        for (String countryCode : new String[]{"US", "GB"})
-            for (int i = 0; i < results.length(); i++) {
-                JSONObject o = results.optJSONObject(i);
-                if (o != null && countryCode.equals(o.optString("iso_3166_1"))
-                        && !o.optString("rating", "").trim().isEmpty())
-                    return o.optString("rating").trim();
-            }
-        for (int i = 0; i < results.length(); i++) {
-            JSONObject o = results.optJSONObject(i);
-            if (o != null && !o.optString("rating", "").trim().isEmpty())
-                return o.optString("rating").trim();
-        }
-        return "";
-    }
 
     /** Logo 锁定照 A：键 tmdbTitleLogoLocks，JSON map movie/id|tv/id。 */
     private String readLockedLogo() {
@@ -1840,31 +1815,10 @@ public class TmdbDetailActivity extends TvActivity {
         });
     }
 
-    /** 卡图焦点框：照 Ui.posterFrame 两层描边（黑衬+白/粉框），
-     *  但半径跟卡图走——posterFrame 写死 10dp，12/14/16 的卡框图对不上。
-     *  radiusDp 传 999 即圆框（圆头像）。 */
+    /** 卡图焦点框：走 Ui.posterFrame 双色描边（外白/粉+内深黑，
+     *  Koh 2026-12-29 定方案二），半径跟卡图走；999 即圆框（圆头像）。 */
     private StateListDrawable cardFrame(float radiusDp) {
-        float r = Ui.cornerDp(radiusDp);
-        // 细框黑1+白2贴边（同 Ui.posterFrame）：旧三层共11dp吃图边缘，
-        // 选中看着封面被裁。
-        LayerDrawable layer = new LayerDrawable(new android.graphics.drawable.Drawable[]{
-                frameLayer(Color.BLACK, 1, r),
-                frameLayer(Ui.focusColor(), 2, Math.max(0, r - 1))});
-        int i1 = Ui.dp(this, 1);
-        layer.setLayerInset(1, i1, i1, i1, i1);
-        StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_focused}, layer);
-        s.addState(new int[]{}, roundBg(Color.TRANSPARENT, 0, Math.max(0, r - 2)));
-        return s;
-    }
-
-    private GradientDrawable frameLayer(int stroke, int strokeDp, float radiusDp) {
-        GradientDrawable d = stroke == Ui.focusColor()
-                ? Ui.focusDrawable() : new GradientDrawable();
-        d.setColor(Color.TRANSPARENT);
-        d.setCornerRadius(Ui.dp(this, radiusDp));
-        d.setStroke(Ui.dp(this, strokeDp), stroke);
-        return d;
+        return (StateListDrawable) Ui.posterFrame(this, radiusDp);
     }
 
     private String minutesText(int minutes) {
@@ -1980,7 +1934,7 @@ public class TmdbDetailActivity extends TvActivity {
             else if (numEpisodes > 0) subtitle = "全 " + numEpisodes + " 集";
         }
         Button play = new Button(this);
-        play.setText("▶ 播放" + (subtitle.isEmpty() ? "" : "  ·  " + subtitle));
+        play.setText("▶ 搜索播放" + (subtitle.isEmpty() ? "" : "  ·  " + subtitle));
         play.setAllCaps(false);
         play.setTextSize(Ui.sp(this, 15));
         play.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2090,17 +2044,9 @@ public class TmdbDetailActivity extends TvActivity {
         meta.setOrientation(LinearLayout.HORIZONTAL);
         meta.setGravity(Gravity.CENTER_VERTICAL);
         hero2MetaTv = oneLine("", 11.5f, Color.argb(222, 255, 255, 255), false);
-        meta.addView(hero2MetaTv, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        hero2CertTv = oneLine("", 11.5f, Color.argb(222, 255, 255, 255), false);
-        hero2CertTv.setBackground(roundBg(Color.TRANSPARENT,
-                Color.argb(51, 255, 255, 255), 4));
-        hero2CertTv.setPadding(Ui.dp(this, 5), 0, Ui.dp(this, 5), 0);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+        meta.addView(hero2MetaTv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.leftMargin = Ui.dp(this, 6);
-        meta.addView(hero2CertTv, clp);
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
                 Ui.dp(this, infoWidth), Ui.dp(this, 20));
         metaLp.topMargin = Ui.dp(this, 10);
@@ -2135,7 +2081,7 @@ public class TmdbDetailActivity extends TvActivity {
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.CENTER_VERTICAL);
         hero2PlayBtn = new Button(this);
-        hero2PlayBtn.setText("▶ 播放");
+        hero2PlayBtn.setText("▶ 搜索播放");
         hero2PlayBtn.setAllCaps(false);
         hero2PlayBtn.setTextSize(Ui.sp(this, 16));
         hero2PlayBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -2279,8 +2225,6 @@ public class TmdbDetailActivity extends TvActivity {
         if (!country.isEmpty()) metaParts.add(country);
         for (int i = 0; i < genres.size() && i < 2; i++) metaParts.add(genres.get(i));
         hero2MetaTv.setText(String.join("　•　", metaParts));
-        hero2CertTv.setText(certification);
-        hero2CertTv.setVisibility(certification.isEmpty() ? View.GONE : View.VISIBLE);
         int runtime = isMovie ? runtimeMin : epRuntimeMin;
         String runtimeText;
         if (isMovie) {
@@ -3876,16 +3820,29 @@ public class TmdbDetailActivity extends TvActivity {
         finish();
     }
 
-    // ---------------------------------------------------------------- 播放
-    /** 播放按钮：带站源引用时直达当前源当前集播放；只有无站源引用的
-     *  荐片条目才走全站搜索找源，搜索不抢已有线路的播放。 */
+    // ---------------------------------------------------------------- 搜索播放
+    /** 照推荐页原点击链：绑定站源在该源搜片名，未绑定多站源搜。 */
     private void openSearch(int season, int episodeNumber) {
         // 带站源进页（样式二/内联入口）：播放直达该站源详情播，不绕搜索。
-        // 豆瓣资料/荐片标记不能覆盖已有站源引用，否则播放按钮会变搜索播放。
         // 分集卡点击必须带季+集号（旧版假选集：点哪集都从续播/第一集播）；
         // DetailActivity 按季/集号在源集名里定位真集，定位不到才退顺序号。
         if (hasVodRef()) {
             Intent detail = new Intent(this, DetailActivity.class);
+            // 已匹配的 TMDB 编号/类型/IMDb/各季集数直传播放页（照 Kore），
+            // 片段匹配不用在播放页按片名重刮一遍。
+            if (tmdbId > 0) {
+                detail.putExtra("tmdbId", tmdbId);
+                detail.putExtra("tmdbIsMovie", isMovie);
+                if (!imdbId.isEmpty()) detail.putExtra("tmdbImdbId", imdbId);
+                StringBuilder counts = new StringBuilder();
+                for (Season sn : seasons) {
+                    if (sn.number <= 0 || sn.episodeCount <= 0) continue;
+                    if (counts.length() > 0) counts.append(',');
+                    counts.append(sn.number).append(':').append(sn.episodeCount);
+                }
+                if (counts.length() > 0)
+                    detail.putExtra("tmdbSeasonCounts", counts.toString());
+            }
             detail.putExtra("sourceKey", vodSourceKey);
             detail.putExtra("vodId", vodId);
             detail.putExtra("name", vodName.isEmpty() ? title : vodName);
@@ -3905,15 +3862,14 @@ public class TmdbDetailActivity extends TvActivity {
             startActivity(detail);
             return;
         }
-        // 无站源引用（荐片条目本身不可播）：只能先全站搜索找可播源。
         Intent search = new Intent(this, SearchActivity.class);
-        String word = title;
-        if (word == null || word.trim().isEmpty()) word = seedTitle;
-        if (word == null || word.trim().isEmpty()) word = vodName;
-        if (word == null || word.trim().isEmpty()) word = keywordTitle;
-        search.putExtra("keyword", word == null ? "" : word.trim());
-        // 全站搜索：不传限定源，搜索页搜全部可搜索站源
-        search.putExtra("allSources", true);
+        search.putExtra("keyword", title.isEmpty() ? seedTitle : title);
+        String boundKey = Prefs.str("recommendBoundSourceKey", "");
+        String boundName = Prefs.str("recommendBoundSourceName", "");
+        if (!TextUtils.isEmpty(boundKey)) {
+            search.putExtra("sourceKey", boundKey);
+            search.putExtra("sourceName", boundName);
+        }
         startActivity(search);
     }
 

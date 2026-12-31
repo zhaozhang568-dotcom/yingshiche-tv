@@ -69,14 +69,13 @@ public class DanmakuApi {
         void onError(String message);
     }
 
-    /** 壳子地址、接口自带、LogVar 任一有即可开启；总开关由调用方
-     *  （手动开/自动路径）判定，这里不再叠加，免得误报未配置。 */
     public static boolean canSearch() {
-        return !candidateApiUrls().isEmpty();
+        return DanmuHelper.isOpen() && !TextUtils.isEmpty(getApiUrl());
     }
 
     public static boolean hasCustomApi() {
-        return canSearch();
+        String custom = Hawk.get(HawkConfig.DANMU_API, "");
+        return !TextUtils.isEmpty(custom) && !TextUtils.isEmpty(custom.trim());
     }
 
     public static String getDisplayApiUrl() {
@@ -88,39 +87,7 @@ public class DanmakuApi {
     }
 
     public static void search(String name, String episode, SearchCallback callback) {
-        java.util.List<String> candidates = candidateApiUrls();
-        if (candidates.isEmpty() || callback == null) {
-            if (callback != null) callback.onNotFound();
-            return;
-        }
-        searchCandidate(name, episode, callback, candidates, 0);
-    }
-
-    private static void searchCandidate(String name, String episode,
-                                        SearchCallback callback,
-                                        java.util.List<String> candidates, int index) {
-        if (index >= candidates.size()) {
-            callback.onNotFound();
-            return;
-        }
-        searchOne(candidates.get(index), name, episode, new SearchCallback() {
-            @Override public void onFound(String url) { callback.onFound(url); }
-            @Override public void onFound(String url, String a, String e) {
-                callback.onFound(url, a, e);
-            }
-            @Override public void onNotFound() {
-                searchCandidate(name, episode, callback, candidates, index + 1);
-            }
-            @Override public void onNotFound(String reason) {
-                if (index + 1 < candidates.size())
-                    searchCandidate(name, episode, callback, candidates, index + 1);
-                else callback.onNotFound(reason);
-            }
-        });
-    }
-
-    private static void searchOne(String apiUrl, String name, String episode,
-                                  SearchCallback callback) {
+        String apiUrl = getApiUrl();
 //        LOG.i("echo-danmaku search apiUrl: " + apiUrl);
         if (TextUtils.isEmpty(apiUrl) || callback == null) return;
         try {
@@ -493,49 +460,7 @@ public class DanmakuApi {
         return OkHttp.newCall(apiUrl, OkHttp.toBody(params), TAG);
     }
 
-    /** 弹幕降级链候选：壳子地址 > 接口自带 > LogVar 全部地址，去重保序。
-     *  任一来源有地址即可开启；只填域名没写协议的按本机 http / 外网 https 补齐。 */
-    private static java.util.List<String> candidateApiUrls() {
-        java.util.List<String> out = new ArrayList<>();
-        addCandidate(out, Hawk.get("danmaku_shell_base", ""));
-        try {
-            addCandidate(out, ApiConfig.get().getDanmaku());
-        } catch (Throwable ignored) {}
-        // DANMU_API 是 LogVar 列表第一个的同步键，排在接口自带之后
-        addCandidate(out, Hawk.get(HawkConfig.DANMU_API, ""));
-        try {
-            String raw = Hawk.get("mobile_logvar_sources", "");
-            if (!TextUtils.isEmpty(raw)) {
-                JSONArray sources = new JSONArray(raw);
-                for (int i = 0; i < sources.length(); i++) {
-                    JSONObject item = sources.optJSONObject(i);
-                    if (item != null) addCandidate(out, item.optString("url", ""));
-                }
-            }
-        } catch (Throwable ignored) {}
-        return out;
-    }
-
-    private static void addCandidate(java.util.List<String> out, String raw) {
-        if (raw == null) return;
-        String url = raw.trim();
-        while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
-        if (url.isEmpty()) return;
-        if (!url.contains("://")) {
-            boolean local = url.startsWith("127.") || url.startsWith("localhost")
-                    || url.startsWith("192.168.") || url.startsWith("10.")
-                    || url.matches("172\\.(1[6-9]|2\\d|3[01])\\..*");
-            url = (local ? "http://" : "https://") + url;
-        }
-        if (!out.contains(url)) out.add(url);
-    }
-
     private static String getApiUrl() {
-        java.util.List<String> candidates = candidateApiUrls();
-        return candidates.isEmpty() ? "" : candidates.get(0);
-    }
-
-    private static String getApiUrlLegacy() {
         String custom = Hawk.get(HawkConfig.DANMU_API, "");
         if (!TextUtils.isEmpty(custom) && !TextUtils.isEmpty(custom.trim()))
             return custom.trim();

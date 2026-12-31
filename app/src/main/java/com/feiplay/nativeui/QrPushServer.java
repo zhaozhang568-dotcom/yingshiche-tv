@@ -427,7 +427,7 @@ final class QrPushServer {
                 + "button{width:100%;margin-top:30px;background:#8ec9e8;color:#07101e;"
                 + "border:0;border-radius:16px;padding:18px;font-size:20px;font-weight:700}"
                 + ".foot{color:#a9b7cc;margin-top:18px;font-size:14px}</style></head>"
-                + "<body><div class=box><div class=logo>影视<b>车</b></div>"
+                + "<body><div class=box><div class=logo>Fei<b>Play</b></div>"
                 + "<div class=line></div><div class=line2></div>"
                 + "<h1>" + esc(title) + "</h1>"
                 + "<p class=sub>推送到电视 · 同一 WiFi</p>"

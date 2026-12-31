@@ -45,7 +45,7 @@ import java.util.concurrent.Executors;
  * 卡型照 A：16:9 logo 宽幕卡、2:3 纯海报卡、16:9 剧照卡、3 海报扇形片单卡、
  * 厂牌卡；分区头「全部 ›」进二级页（左栏+海报墙/宽幕画廊，分页 24）。
  * 点条目照 A 先进 TMDB 详情页（TmdbDetailActivity，豆瓣条目同页豆瓣资料填充），
- * 详情页「搜索播放」走全站搜索，全部站源搜片名。
+ * 详情页「搜索播放」再走绑定站源搜片名/未绑定多站源搜。
  * 无模糊无阴影无动画，焦点原生白框只圈图。
  */
 public class RecommendActivity extends TvActivity {
@@ -456,7 +456,7 @@ public class RecommendActivity extends TvActivity {
     }
 
     /** 照 A 点条目先进 TMDB 详情（豆瓣未匹配同页豆瓣资料填充），种子数据即时首屏；
-     *  详情页「搜索播放」走全站搜索，全部站源搜片名。 */
+     *  详情页「搜索播放」接原链：绑定站源搜片名，未绑定多站源搜。 */
     private void openItem(RecommendData.Item it) {
         Intent detail = new Intent(this, TmdbDetailActivity.class);
         detail.putExtra("tmdbId", it.tmdbId);
@@ -471,7 +471,6 @@ public class RecommendActivity extends TvActivity {
         detail.putExtra("sub", it.sub);
         detail.putExtra("episodes", it.episodes);
         detail.putExtra("doubanId", it.doubanId);
-        detail.putExtra("doubanRecommend", true);
         detail.putExtra("rating", it.rating);
         detail.putExtra("doubanRating", it.doubanRating);
         startActivity(detail);

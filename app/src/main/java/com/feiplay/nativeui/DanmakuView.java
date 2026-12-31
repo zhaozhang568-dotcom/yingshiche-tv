@@ -190,7 +190,8 @@ public class DanmakuView extends View {
         strokeStyle = DanmuHelper.getStrokeStyle();
         // 边距=轨道间距（照 A FrameLanes stride=行高+margin，原始 px）
         marginPx = Math.max(0, Math.min(32, DanmuHelper.getMargin()));
-        lanes = Math.max(2, Math.min(16, maxLine <= 0 ? 8 : maxLine));
+        // 行数只 2~5（Koh 定）；旧存量大半屏 8 / 全屏 14 钳到 5，不再半屏铺
+        lanes = Math.max(2, Math.min(5, maxLine <= 0 ? 3 : maxLine));
         duration = 9f / Math.max(0.2f, speed);
         alpha = Math.max(0.1f, Math.min(1f, a));
         try {

@@ -17,8 +17,7 @@ import android.widget.TextView;
 
 /**
  * 影视车登录框（电视版）：账号 / 密码 / imei（5 位数字）居中卡片，
- * 遥控方向键在输入框与按钮间移动；也可扫码登录（手机同步账号密码，
- * 回到本页自动填好，imei 在电视上自己填）。填账号即进，不做服务器校验，
+ * 遥控方向键在输入框与按钮间移动。填账号即进，不做服务器校验，
  * 保存后生成「影视车」接口设为当前使用（见 YscLogin）。
  */
 public class YscLoginActivity extends TvActivity {
@@ -51,7 +50,7 @@ public class YscLoginActivity extends TvActivity {
         card.addView(title, matchWrap());
 
         TextView sub = Ui.text(this,
-                "内部专用 · 填账号密码和 imei 即可进入，也可手机扫码同步",
+                "内部专用 · 填账号密码和 imei 即可进入",
                 14, Ui.MUTED);
         sub.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams subLp = matchWrap();
@@ -80,13 +79,6 @@ public class YscLoginActivity extends TvActivity {
         loginBtn.setOnClickListener(v -> doLogin());
         btnRow.addView(loginBtn, new LinearLayout.LayoutParams(
                 Ui.dp(this, 220), Ui.dp(this, 50)));
-        Button qrBtn = Ui.capsule(this, "扫码登录");
-        qrBtn.setOnClickListener(v -> startActivity(
-                new Intent(this, YscQrActivity.class).putExtra("mode", "login")));
-        LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(
-                Ui.dp(this, 220), Ui.dp(this, 50));
-        qrLp.leftMargin = Ui.dp(this, 16);
-        btnRow.addView(qrBtn, qrLp);
         LinearLayout.LayoutParams rowLp = matchWrap();
         rowLp.topMargin = Ui.dp(this, 16);
         card.addView(btnRow, rowLp);

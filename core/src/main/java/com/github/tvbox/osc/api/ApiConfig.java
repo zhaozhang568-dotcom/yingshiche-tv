@@ -1142,9 +1142,7 @@ public class ApiConfig {
             }
             if(!parseBeanList.isEmpty())addSuperParse();
         }
-        // 获取默认解析：每轮配置先清旧默认，保存名不在本接口列表时
-        // 回到超级解析（parseBeanList[0] type4），不串上个接口的解析器。
-        mDefaultParse = null;
+        // 获取默认解析
         if (parseBeanList != null && parseBeanList.size() > 0) {
             String defaultParse = Hawk.get(HawkConfig.DEFAULT_PARSE, "");
             if (!TextUtils.isEmpty(defaultParse))
@@ -1857,16 +1855,10 @@ public class ApiConfig {
     static String danmakuFromConfig(JsonObject infoJson) {
         if (infoJson == null) return "";
         for (String key : new String[]{"danmaku", "danmu", "danmakuSearchUrl",
-                "danmuSearchUrl", "danmakuApi", "danmuApi", "danmaku_url",
-                "danmu_url", "danmakuSearch", "danmuSearch", "commentApi",
-                "comment_api"}) {
+                "danmuSearchUrl", "danmakuApi", "danmuApi"}) {
             if (!infoJson.has(key)) continue;
             String url = danmakuUrlFrom(infoJson.get(key));
             if (!TextUtils.isEmpty(url)) return url;
-        }
-        // 有的接口把弹幕源嵌在 config 对象里
-        if (infoJson.has("config") && infoJson.get("config").isJsonObject()) {
-            return danmakuFromConfig(infoJson.getAsJsonObject("config"));
         }
         return "";
     }
@@ -1912,7 +1904,6 @@ public class ApiConfig {
             return jarLoader().getSpider(sourceBean.getKey(), sourceBean.getApi(), sourceBean.getExt(), sourceBean.getJar());
         }
     }
-
 
     public static boolean isNodeConfigUrl(String url) {
         if (url == null) return false;
@@ -2091,8 +2082,7 @@ public class ApiConfig {
                 Spider spider = getCSP(source);
 
                 Object[] result = spider.proxy(param);
-                if (result != null && result.length > 0
-                        && result[0] instanceof Integer && (Integer) result[0] < 400) return result;
+                if (result != null) return result;
 
                 result = jarLoader().proxyInvoke(param);
                 if (result != null) return result;
@@ -2131,11 +2121,7 @@ public class ApiConfig {
             return pyLoader().proxyInvoke(param, getCurrentPyKey());
         }
 
-        Object[] jarResult = jarLoader().proxyInvoke(param);
-        if (jarResult != null) return jarResult;
-        // 聚合解析的本地代理（do=tencent&kind=m3u8&h=真地址）jar 不认时
-        // 不能直接 500 喂播放器：参数里带真 m3u8 就直连兜底。
-        return proxyDirect(param);
+        return jarLoader().proxyInvoke(param);
     }
 
     private Object[] proxyBySiteKey(SourceBean source, String siteKey, Map<String, String> param) {
@@ -2172,8 +2158,6 @@ public class ApiConfig {
     private Object[] proxyDirect(Map<String, String> param) {
         try {
             String url = param.get("url");
-            if (TextUtils.isEmpty(url)) url = param.get("h");
-            if (TextUtils.isEmpty(url)) url = param.get("u");
             if (TextUtils.isEmpty(url)) return null;
             url = URLDecoder.decode(url, "UTF-8");
             if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
@@ -2199,10 +2183,6 @@ public class ApiConfig {
         }
         SourceBean sourceBean = TextUtils.isEmpty(siteKey) ? null : getSource(siteKey);
         return sourceBean == null ? ApiConfig.get().getHomeSourceBean() : sourceBean;
-    }
-
-    public String proxyDiag() {
-        try { return jarLoader().proxyDiag(); } catch (Throwable th) { return "diagerr"; }
     }
 
     public void setCurrentPlaySourceKey(String sourceKey) {
@@ -2303,7 +2283,7 @@ public class ApiConfig {
     }
 
     /**
-     * 配置可能正在后台线程解析（冷启动读缓存），界面线程这时来拷贝
+     * 配置可能正在后台线程解析（冷启动读缓存、Node 接口合并站点），界面线程这时来拷贝
      * 会撞上 ConcurrentModificationException：撞上就重拷，几次都不行先给空表，解析完界面会再取。
      */
     private List<SourceBean> copySources() {

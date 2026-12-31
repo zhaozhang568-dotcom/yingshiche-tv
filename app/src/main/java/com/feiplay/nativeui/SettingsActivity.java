@@ -31,7 +31,6 @@ import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.cache.RoomDataManger;
 import com.github.tvbox.osc.data.AppDataManager;
-import com.github.tvbox.osc.util.ApiLinkCrypto;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.player.danmu.DanmuStyle;
 import com.github.tvbox.osc.util.DanmuHelper;
@@ -65,12 +64,12 @@ public class SettingsActivity extends TvActivity {
     private static final String[][] GROUPS = {
             {"源与内容", "接口配置", "直播配置", "短剧源归类", "TMDB 配置"},
             {"播放与外观", "播放设置", "弹幕外观", "主题与外观"},
-            {"推荐与同步", "追剧推荐", "追更与剧评", "备份与同步", "扫码同步/推送"},
-            {"系统", "存储与缓存", "日志与诊断", "更新日志", "赞助荣誉墙", "关于 FeiPlay"},
+            {"推荐与同步", "追剧推荐", "追更与剧评", "备份与同步"},
+            {"系统", "存储与缓存", "日志与诊断", "更新日志", "关于 FeiPlay"},
     };
     private static String displayName(String name) {
         if ("TMDB 配置".equals(name)) return "TMDB配置";
-        if ("关于 FeiPlay".equals(name)) return "关于影视车";
+        if ("关于 FeiPlay".equals(name)) return "关于";
         return name;
     }
     private static final int MODE_LEFT = 0, MODE_RIGHT = 1, MODE_FORM = 2;
@@ -399,9 +398,7 @@ public class SettingsActivity extends TvActivity {
         all.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         leftHead.addView(all, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        int itemCount = 0;
-        for (String[] g : GROUPS) itemCount += g.length - 1;
-        leftHead.addView(Ui.text(this, itemCount + " 项", 14, P_MUTED));
+        leftHead.addView(Ui.text(this, "14 项", 14, P_MUTED));
         leftPanel.addView(leftHead);
         View headLine = new View(this);
         headLine.setBackgroundColor(P_LINE);
@@ -887,7 +884,7 @@ public class SettingsActivity extends TvActivity {
         switch (name) {
             case "接口配置": detailDesc.setText("点播接口、线路与站点配置。点行切换接口，右侧钮编辑/删除。"); rows = apiRows(); break;
             case "直播配置": detailDesc.setText("点直播源切换使用，右侧钮展开子配置/编辑。支持 TVBox 直播 JSON（含 lives 子配置）、m3u / txt 订阅和本地文件。"); rows = liveRows(); break;
-            case "短剧源归类": detailDesc.setText("名称、key、category 或 genre 含「短剧」时自动归类，其它源可手动加入；短剧页换源只显示自动归类好的源，只对当前接口生效。"); rows = new ArrayList<>(); break;
+            case "短剧源归类": detailDesc.setText("源声明为短剧（category 或 genre）或名称含 [短] 时自动归类，其它源可手动加入；只对当前接口生效。"); rows = new ArrayList<>(); break;
             case "TMDB 配置": detailDesc.setText("海报、评分与演职员信息。填 API Read Access Token 后详情页显示 TMDB 评分。"); rows = new ArrayList<>(); break;
             case "播放设置": detailDesc.setText("渲染与解码、缓冲与播放行为。开关确认就地切，单选左右选，改完下次起播生效。"); rows = playbackRows(); break;
             case "弹幕外观": detailDesc.setText("配色、字体和描边；正在播放的弹幕下次重绘时生效，播放器弹幕面板里也能改。"); rows = danmakuRows(); break;
@@ -898,9 +895,7 @@ public class SettingsActivity extends TvActivity {
             case "存储与缓存": detailDesc.setText("缓存占用、智能清理与自选清理，真实计算、真实删除。"); rows = cacheRows(); break;
             case "日志与诊断": detailDesc.setText("闪退抓不到现场、爬虫源不生效又查不出来，都能在这里自己排查。所有内容只留在这台设备上。"); rows = new ArrayList<>(); break;
             case "更新日志": detailDesc.setText("当前版本更新内容。"); rows = changelogRows(); break;
-            case "扫码同步/推送": detailDesc.setText("手机扫码同步密钥、推送接口/直播/视频、弹幕地址与登录账号。"); rows = yscQrRows(); break;
-            case "赞助荣誉墙": detailDesc.setText("感谢赞助的朋友，名单与官网同步。"); rows = yscSponsorRows(); break;
-            default: detailDesc.setText("版本与欢迎信。"); rows = aboutRows(); break;
+            default: detailDesc.setText("版本与免责声明。"); rows = aboutRows(); break;
         }
         decorateRows(name, rows);
         // TMDB 照 A 是右栏内整页表单（开关+输入框+预设同页），不走行+弹窗表单
@@ -914,7 +909,7 @@ public class SettingsActivity extends TvActivity {
         else if ("更新日志".equals(name)) buildChangelogPane(rows);
         else if ("关于 FeiPlay".equals(name)) {
             buildAboutPane(rows);
-            paneSectionTitle("欢迎信");
+            paneSectionTitle("免责声明");
             buildDisclaimerPane(disclaimerRows());
         }
         else {
@@ -2607,9 +2602,7 @@ public class SettingsActivity extends TvActivity {
                 txLp.leftMargin = Ui.dp(this, 28);
                 texts.addView(heroText("当前接口", 16, P_MUTED, true));
                 TextView big = heroText(cur.isEmpty() ? "未连接"
-                        : (!curName.isEmpty()
-                                ? ApiLinkCrypto.maskForDisplay(curName) : "已连接"),
-                        29, Color.WHITE, true);
+                        : (!curName.isEmpty() ? curName : "已连接"), 29, Color.WHITE, true);
                 big.setSingleLine(true); big.setEllipsize(TextUtils.TruncateAt.END);
                 texts.addView(big);
                 // 状态跟测速结果连：没测过不许写正常，测速不通写不通（Koh 真机照片）
@@ -2630,14 +2623,13 @@ public class SettingsActivity extends TvActivity {
                 final TextView[] speedSub = new TextView[1];
                 int gridStart = rightRows.size();
                 pvActionGrid("apiAct",
-                        new String[]{"添加接口", "强制刷新接口", "接口测速", "删除接口"},
-                        new String[]{"输入地址添加新的接口", "绕缓存重新加载站源与分类",
+                        new String[]{"添加接口", "刷新接口", "接口测速", "删除接口"},
+                        new String[]{"输入地址添加新的接口", "重新加载站源与分类",
                                 "测当前接口通不通", "删掉当前接口"},
                         new String[]{"＋", "↻", "速", "删"},
                         new Runnable[]{add == null ? null : add.click,
-                                () -> { Hawk.put("ysc_force_refresh_pending", true);
-                                        markChanged(); buildRight("接口配置");
-                                        setStatus("已标记强制刷新，返回首页立即绕缓存重新加载接口。"); },
+                                () -> { markChanged(); buildRight("接口配置");
+                                        setStatus("接口已重新加载，返回首页生效。"); },
                                 () -> speedTestCurrentApi(speedSub[0]),
                                 this::deleteCurrentApi});
                 if (rightRows.size() > gridStart + 2) {
@@ -3007,22 +2999,7 @@ public class SettingsActivity extends TvActivity {
         }
     }
     /** 表单：输入框 + 按钮行，焦点封顶，返回回右栏列表。 */
-    private static String toggleText(String label, String desc, boolean on) {
-        return label + "：" + (on ? "已开启" : "已关闭")
-                + (desc == null || desc.isEmpty() ? "" : " · " + desc);
-    }
-
     private void showForm(String[] hints, String[] values, String[] buttons,
-                          java.util.function.Consumer<String[]> onButton) {
-        showForm(hints, values, buttons, null, null, null, null, onButton);
-    }
-
-    /** 带开关行的表单：开关遥控上下可达、确认切换，
-     *  切换即回调保存；焦点链显式串起扫码钮→输入框→开关→按钮行。 */
-    private void showForm(String[] hints, String[] values, String[] buttons,
-                          String[] toggleLabels, String[] toggleDescs,
-                          boolean[] toggleValues,
-                          java.util.function.BiConsumer<Integer, Boolean> onToggle,
                           java.util.function.Consumer<String[]> onButton) {
         int fromRow = rightRows.indexOf(getCurrentFocus());
         if (fromRow >= 0) returnRowIndex = fromRow;
@@ -3085,47 +3062,6 @@ public class SettingsActivity extends TvActivity {
             transientArea.addView(e, lp);
             formInputs.add(e);
         }
-        java.util.List<Button> toggleBtns = new ArrayList<>();
-        if (toggleLabels != null && toggleLabels.length > 0) {
-            TextView optHead = Ui.text(this,
-                    "运行选项（遥控上下选，确认切换；常用项默认开启）", 14, Ui.MUTED);
-            LinearLayout.LayoutParams ohLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            ohLp.topMargin = Ui.dp(this, 16);
-            transientArea.addView(optHead, ohLp);
-            boolean[] toggleState = toggleValues == null
-                    ? new boolean[toggleLabels.length] : toggleValues.clone();
-            for (int i = 0; i < toggleLabels.length; i++) {
-                final int ti = i;
-                Button tb = Ui.capsule(this, toggleText(toggleLabels[i],
-                        toggleDescs != null && i < toggleDescs.length
-                                ? toggleDescs[i] : "", toggleState[i]));
-                tb.setBackground(cardBg(128, 14));
-                tb.setTextColor(rowTextColor(Color.WHITE));
-                tb.setTextSize(Ui.sp(this, 14));
-                tb.setSingleLine(true);
-                tb.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                tb.setGravity(android.view.Gravity.CENTER_VERTICAL
-                        | android.view.Gravity.START);
-                tb.setPadding(Ui.dp(this, PAD_DP), 0, Ui.dp(this, PAD_DP), 0);
-                tb.setOnFocusChangeListener((v, focused) -> {
-                    if (focused) scrollRightTo(v);
-                });
-                tb.setOnClickListener(v -> {
-                    toggleState[ti] = !toggleState[ti];
-                    tb.setText(toggleText(toggleLabels[ti],
-                            toggleDescs != null && ti < toggleDescs.length
-                                    ? toggleDescs[ti] : "", toggleState[ti]));
-                    if (onToggle != null) onToggle.accept(ti, toggleState[ti]);
-                });
-                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 44));
-                tLp.topMargin = Ui.dp(this, 8);
-                transientArea.addView(tb, tLp);
-                toggleBtns.add(tb);
-            }
-        }
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < buttons.length; i++) {
@@ -3166,26 +3102,6 @@ public class SettingsActivity extends TvActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.topMargin = Ui.dp(this, 16);
         transientArea.addView(row, rlp);
-        if (!toggleBtns.isEmpty()) {
-            // 显式焦点链：扫码钮→输入框→五项开关→按钮行，遥控上下一路可达，
-            // 不靠几何猜测（输入框/开关高度不一时几何焦点容易跳过）。
-            java.util.List<View> chain = new ArrayList<>(formInputs);
-            chain.addAll(toggleBtns);
-            for (View v : chain)
-                if (v.getId() == View.NO_ID) v.setId(View.generateViewId());
-            for (View b : formButtons)
-                if (b.getId() == View.NO_ID) b.setId(View.generateViewId());
-            for (int i = 0; i < chain.size(); i++) {
-                if (i + 1 < chain.size())
-                    chain.get(i).setNextFocusDownId(chain.get(i + 1).getId());
-                else if (!formButtons.isEmpty())
-                    chain.get(i).setNextFocusDownId(formButtons.get(0).getId());
-                if (i > 0)
-                    chain.get(i).setNextFocusUpId(chain.get(i - 1).getId());
-            }
-            for (View b : formButtons)
-                b.setNextFocusUpId(toggleBtns.get(toggleBtns.size() - 1).getId());
-        }
         View firstInput = null;
         for (View fv : formInputs) if (fv instanceof EditText) { firstInput = fv; break; }
         if (firstInput != null) {
@@ -3843,9 +3759,7 @@ public class SettingsActivity extends TvActivity {
             return;
         }
         String name = currentApiName(apiLines(), cur);
-        confirm("删除当前接口「" + (TextUtils.isEmpty(name)
-                        ? ApiLinkCrypto.maskForDisplay(cur)
-                        : ApiLinkCrypto.maskForDisplay(name))
+        confirm("删除当前接口「" + (TextUtils.isEmpty(name) ? cur : name)
                         + "」？删完自动切到下一个。",
                 "确认删除", () -> {
                     List<String> ls = apiLines();
@@ -3861,9 +3775,7 @@ public class SettingsActivity extends TvActivity {
                     } else {
                         String nextName = HistoryHelper.getApiLineName(ls.get(0));
                         setStatus("接口已删除，已切到「"
-                                + (TextUtils.isEmpty(nextName)
-                                        ? ApiLinkCrypto.maskForDisplay(next)
-                                        : ApiLinkCrypto.maskForDisplay(nextName))
+                                + (TextUtils.isEmpty(nextName) ? next : nextName)
                                 + "」，返回首页重新加载。");
                     }
                 });
@@ -3898,10 +3810,9 @@ public class SettingsActivity extends TvActivity {
                             if (r[2].isEmpty()) { setStatus("地址是空的"); return; }
                             List<String> ls = apiLines();
                             String name = r[1];
-                            if (name.isEmpty() || ApiLinkCrypto.isSensitive(name)) {
+                            if (name.isEmpty()) {
                                 String host = android.net.Uri.parse(r[2]).getHost();
-                                name = ApiLinkCrypto.isSensitive(r[2]) ? "影视车"
-                                        : TextUtils.isEmpty(host) ? r[2] : host;
+                                name = TextUtils.isEmpty(host) ? r[2] : host;
                             }
                             ls.add(HistoryHelper.buildApiLine(name, r[2]));
                             Hawk.put(HawkConfig.API_LINE_LIST, new ArrayList<>(ls));
@@ -3921,8 +3832,7 @@ public class SettingsActivity extends TvActivity {
             rows.add(new Row("暂无接口，点上方「添加接口」", "", null));
         }
         if (lines.isEmpty() && !cur.isEmpty()) {
-            Row onlyRow = new Row("当前接口", "", null).kind(ROW_API)
-                    .sub(ApiLinkCrypto.maskForDisplay(cur), true);
+            Row onlyRow = new Row("当前接口", "", null).kind(ROW_API).sub(cur, true);
             onlyRow.icon("链", 0xFF3B82F6);
             onlyRow.meta = "普通接口";
             rows.add(onlyRow);
@@ -3933,8 +3843,7 @@ public class SettingsActivity extends TvActivity {
             String name = HistoryHelper.getApiLineName(line);
             String url = HistoryHelper.getApiLineUrl(line);
             boolean current = url != null && url.equals(cur);
-            Row apiRow = new Row(TextUtils.isEmpty(name) ? "未命名接口"
-                    : ApiLinkCrypto.maskForDisplay(name), "",
+            Row apiRow = new Row(TextUtils.isEmpty(name) ? "未命名接口" : name, "",
                     () -> {
                         Hawk.put(HawkConfig.API_URL, url);
                         markChanged();
@@ -3942,22 +3851,16 @@ public class SettingsActivity extends TvActivity {
                         setStatus("已切换接口，返回首页重新加载。");
                     },
                     () -> showForm(new String[]{"接口名称", "接口地址 https://…"},
-                            new String[]{ApiLinkCrypto.maskForDisplay(name),
-                                    ApiLinkCrypto.maskForDisplay(url)},
+                            new String[]{name, url},
                             new String[]{"保存", "上移", "下移", "删除", "取消"}, r -> {
                                 List<String> ls = apiLines();
                                 if ("0".equals(r[0])) {
                                     if (r[2].isEmpty()) { setStatus("地址是空的"); return; }
-                                    // 含凭证地址编辑框里是打码占位，没改就保留原地址
-                                    String newUrl = ApiLinkCrypto.MASK.equals(r[2])
-                                            ? url : r[2];
-                                    String newName = ApiLinkCrypto.MASK.equals(r[1])
-                                            ? name : r[1];
                                     ls.set(idx, HistoryHelper.buildApiLine(
-                                            newName.isEmpty() ? newUrl : newName, newUrl));
+                                            r[1].isEmpty() ? r[2] : r[1], r[2]));
                                     Hawk.put(HawkConfig.API_LINE_LIST, new ArrayList<>(ls));
                                     if (url != null && url.equals(Prefs.str(HawkConfig.API_URL, ""))) {
-                                        Hawk.put(HawkConfig.API_URL, newUrl);
+                                        Hawk.put(HawkConfig.API_URL, r[2]);
                                         markChanged();
                                     }
                                     backToRightList();
@@ -3985,18 +3888,16 @@ public class SettingsActivity extends TvActivity {
                                     backToRightList();
                                     setStatus("接口已删除。");
                                 } else backToRightList();
-                            })).kind(ROW_API)
-                    .sub(ApiLinkCrypto.maskForDisplay(url), current);
+                            })).kind(ROW_API).sub(url, current);
+            boolean nodeApi = url != null && url.contains("index.js");
             boolean aggApi = url != null && (url.endsWith(".js")
                     || url.contains(".js?") || url.contains("catpaw"));
-            apiRow.icon(aggApi ? "聚" : "链",
-                    aggApi ? 0xFF8B5CF6 : 0xFF3B82F6);
-            apiRow.meta = aggApi ? "聚合接口" : "普通接口";
+            apiRow.icon(nodeApi ? "节" : aggApi ? "聚" : "链",
+                    nodeApi ? C_OK : aggApi ? 0xFF8B5CF6 : 0xFF3B82F6);
+            apiRow.meta = nodeApi ? "Node 接口" : aggApi ? "聚合接口" : "普通接口";
             apiRow.editAction = apiRow.longClick;
             apiRow.deleteAction = () -> confirm(
-                    "删除接口「" + (TextUtils.isEmpty(name)
-                            ? ApiLinkCrypto.maskForDisplay(url)
-                            : ApiLinkCrypto.maskForDisplay(name)) + "」？",
+                    "删除接口「" + (TextUtils.isEmpty(name) ? url : name) + "」？",
                     "确认删除", () -> {
                         List<String> ls = apiLines();
                         if (idx < ls.size()) ls.remove(idx);
@@ -4053,10 +3954,7 @@ public class SettingsActivity extends TvActivity {
         }
         Row currentCard = new Row("当前接口", "", null).kind(ROW_CURRENT);
         currentCard.sub = cur.isEmpty() ? "还没选择接口"
-                : (TextUtils.isEmpty(curName)
-                        ? ApiLinkCrypto.maskForDisplay(cur)
-                        : ApiLinkCrypto.maskForDisplay(curName) + " · "
-                                + ApiLinkCrypto.maskForDisplay(cur));
+                : (TextUtils.isEmpty(curName) ? cur : curName + " · " + cur);
         currentCard.meta = "确认切换接口，切换后首页按新接口重新加载；"
                 + "右侧钮编辑可改名称与地址，删除当前接口会自动切到下一个。";
         rows.add(currentCard);
@@ -5012,6 +4910,30 @@ public class SettingsActivity extends TvActivity {
                     rebuildKeepFocus("TMDB 配置");
                 });
 
+        addRow(new Row("扫码推送", "手机填令牌和代理 ›", () -> {
+            int qrRow = rightRows.indexOf(getCurrentFocus());
+            showQrPush("填写 TMDB 配置",
+                    new String[]{"访问令牌（Access Token）", "MDBList 接口密钥（API Key）",
+                            "接口代理", "图片代理"},
+                    new String[]{dTmdbToken, dTmdbMdbKey, dTmdbApiProxy, dTmdbImgProxy},
+                    pushed -> {
+                        dTmdbToken = pushed[0];
+                        dTmdbMdbKey = pushed[1];
+                        dTmdbApiProxy = pushed[2];
+                        dTmdbImgProxy = pushed[3];
+                        mode = MODE_RIGHT;
+                        buildRight("TMDB 配置");
+                        saveTmdbConfig(); // 走原保存
+                    },
+                    () -> {
+                        mode = MODE_RIGHT;
+                        buildRight("TMDB 配置");
+                        if (qrRow >= 0 && qrRow < rightRows.size()) {
+                            rightRows.get(qrRow).requestFocus();
+                            scrollRightTo(rightRows.get(qrRow));
+                        }
+                    });
+        }));
         addRow(new Row("测试连接", "用当前填写测试 ›", this::testTmdb));
 
         if (tmdbConfirmClear) {
@@ -5254,19 +5176,9 @@ public class SettingsActivity extends TvActivity {
             Hawk.put("mobile_auto_next", !autoNext);
             rebuildKeepFocus("播放设置");
         }));
-        // 播放失败自动换源开关（原版有此行）：此前删行后残留默认开且无法关，
-        // 失败就自动查其他站源。恢复单行，用户可关，失败停当前线路。
-        boolean autoSwitch = Prefs.bool("mobile_auto_fallback", true);
-        rows.add(new Row("播放失败自动换源", onOff(autoSwitch), () -> {
-            Hawk.put("mobile_auto_fallback", !autoSwitch);
-            rebuildKeepFocus("播放设置");
-            setStatus("播放失败自动换源" + (!autoSwitch
-                    ? "已开：先切换线路，再向其他可搜索站源查询同名影片并续播"
-                    : "已关：失败停当前线路"));
-        }));
-        boolean nextPreload = Prefs.bool("mobile_next_preload_v2", false);
+        boolean nextPreload = Prefs.bool("mobile_next_preload", true);
         rows.add(new Row("下一集预加载", onOff(nextPreload), () -> {
-            Hawk.put("mobile_next_preload_v2", !nextPreload);
+            Hawk.put("mobile_next_preload", !nextPreload);
             rebuildKeepFocus("播放设置");
             setStatus("下一集预加载" + (!nextPreload ? "已开：快播完提前解析下一集地址" : "已关"));
         }));
@@ -5306,7 +5218,37 @@ public class SettingsActivity extends TvActivity {
                 }));
             }
         }
-        // 自动跳已删：播放失败自动换源设置行已移除，失败停当前线路手动选
+        // 播放失败自动换源（照上游 2.0.0 同键同档位，Koh 定默认开）：
+        // 等待默认档起播 45 秒/缓冲 30 秒，其余档起播缓冲同秒数。
+        boolean autoSwitch = Prefs.bool("mobile_auto_fallback", true);
+        rows.add(new Row("播放失败自动换源", onOff(autoSwitch), () -> {
+            Hawk.put("mobile_auto_fallback", !autoSwitch);
+            rebuildKeepFocus("播放设置");
+            setStatus("播放失败自动换源" + (!autoSwitch
+                    ? "已开：先切换线路，再向其他可搜索站源查询同名影片并续播"
+                    : "已关"));
+        }));
+        if (autoSwitch) {
+            String[] waitOpts = {"DEFAULT", "SECONDS_15", "SECONDS_30",
+                    "SECONDS_45", "SECONDS_60", "SECONDS_90", "SECONDS_120",
+                    "ERROR_ONLY"};
+            String[] waitNames = {"默认", "15 秒", "30 秒", "45 秒",
+                    "60 秒", "90 秒", "120 秒", "仅报错时换源"};
+            String waitCur = Prefs.str("mobile_fallback_wait", "DEFAULT");
+            int waitIdxTmp = 0;
+            for (int i = 0; i < waitOpts.length; i++)
+                if (waitOpts[i].equals(waitCur)) waitIdxTmp = i;
+            final int waitIdx = waitIdxTmp;
+            rows.add(new Row("自动换源等待时间", waitNames[waitIdx] + " ›", () ->
+                    showChoice("自动换源等待时间", waitNames, waitIdx, pick -> {
+                        Hawk.put("mobile_fallback_wait", waitOpts[pick]);
+                        backToRightList();
+                        setStatus("自动换源等待时间：" + waitNames[pick]);
+                    })).choices(waitNames, waitIdx, pick -> {
+                        Hawk.put("mobile_fallback_wait", waitOpts[pick]);
+                        setStatus("自动换源等待时间：" + waitNames[pick]);
+                    }));
+        }
         boolean autoSkipSeg = Prefs.bool("tmdbSegmentMatchEnabled", false);
         rows.add(new Row("自动跳片头片尾", onOff(autoSkipSeg), () -> {
             boolean now = !Prefs.bool("tmdbSegmentMatchEnabled", false);
@@ -5315,6 +5257,23 @@ public class SettingsActivity extends TvActivity {
             setStatus(now ? "自动跳片头片尾已开：智能匹配和手动设的都到点自动跳"
                     : "自动跳片头片尾已关：智能和手动设的都不自动跳");
         }));
+        String[] learnSkipNames = {"关", "提示后跳", "直接跳"};
+        for (int li = 0; li < 2; li++) {
+            final boolean isIntro = li == 0;
+            String learnKey = isIntro ? "learn_skip_intro_mode" : "learn_skip_outro_mode";
+            Integer learnV = Hawk.get(learnKey, 2);
+            int learnIdx = learnV == null ? 2 : Math.max(0, Math.min(2, learnV));
+            String learnTitle = isIntro ? "自动跳片头（自己学）" : "自动跳片尾（自己学）";
+            rows.add(new Row(learnTitle, learnSkipNames[learnIdx] + " ›", () ->
+                    showChoice(learnTitle, learnSkipNames, learnIdx, pick -> {
+                        Hawk.put(learnKey, pick);
+                        backToRightList();
+                        setStatus(learnTitle + "：" + learnSkipNames[pick]);
+                    })).choices(learnSkipNames, learnIdx, pick -> {
+                        Hawk.put(learnKey, pick);
+                        setStatus(learnTitle + "：" + learnSkipNames[pick]);
+                    }));
+        }
         boolean resume = Prefs.bool("mobile_resume_progress", true);
         rows.add(new Row("记忆播放进度", onOff(resume), () -> {
             Hawk.put("mobile_resume_progress", !resume);
@@ -5372,7 +5331,7 @@ public class SettingsActivity extends TvActivity {
                 "默认画面比例",
                 "与其他应用互斥", "自动播放", "显示播放背景",
                 "自动播放下一集", "下一集预加载", "下一集预缓存",
-                "预缓存量", "无缝衔播", "自动跳片头片尾", "记忆播放进度", "记忆播放倍速",
+                "预缓存量", "无缝衔播", "播放失败自动换源", "自动换源等待时间", "自动跳片头片尾", "自动跳片头（自己学）", "自动跳片尾（自己学）", "记忆播放进度", "记忆播放倍速",
                 "弹幕提示", "集号匹配规则",
                 "默认倍速", "快进快退步长", "长按倍速",
                 "历史记录条数", "清除观看历史", "清除全部收藏",
@@ -5471,17 +5430,20 @@ public class SettingsActivity extends TvActivity {
                     Hawk.put(HawkConfig.DANMU_SPEED, dspVals[pick]);
                     
                 }));
+        // 弹幕行数一行 2/3/4/5 直接选（Koh 定，不要上半屏/大半屏/全屏那种）；
+        // 旧存量 8/14（大半屏/全屏）钳到 5 行显示，选一次就落盘新值。
         Integer lines = Hawk.get(HawkConfig.DANMU_MAX_LINE, 3);
-        int ln = lines == null ? 8 : lines;
-        int[] lineVals = {4, 8, 14};
-        int lineIdx = ln <= 4 ? 0 : ln >= 12 ? 2 : 1;
-        rows.add(new Row("显示区域", new String[]{"上半屏", "大半屏", "全屏"}[lineIdx] + " ›", () ->
-                showChoice("弹幕显示区域", new String[]{"上半屏", "大半屏", "全屏"}, lineIdx, pick -> {
-                    Hawk.put(HawkConfig.DANMU_MAX_LINE, lineVals[pick]);
+        int ln = lines == null ? 3 : lines;
+        int[] lineVals = {2, 3, 4, 5};
+        String[] lineNames = {"2行", "3行", "4行", "5行"};
+        int lineIdx = Math.max(0, Math.min(3, ln - 2));
+        rows.add(new Row("弹幕行数", lineNames[lineIdx] + " ›", () ->
+                showChoice("弹幕行数", lineNames, lineIdx, pick -> {
+                    DanmuHelper.setMaxLine(lineVals[pick]);
                     backToRightList();
-                })).choices(new String[]{"上半屏", "大半屏", "全屏"}, lineIdx, pick -> {
-                    Hawk.put(HawkConfig.DANMU_MAX_LINE, lineVals[pick]);
-                    
+                })).choices(lineNames, lineIdx, pick -> {
+                    DanmuHelper.setMaxLine(lineVals[pick]);
+
                 }));
         boolean random = Prefs.bool(HawkConfig.DANMU_RANDOM_COLOR, false);
         rows.add(new Row("配色", (random ? "随机色" : "原色") + " ›", () ->
@@ -5497,11 +5459,6 @@ public class SettingsActivity extends TvActivity {
             DanmuHelper.setBold(!bold);
             rebuildKeepFocus("弹幕外观");
         }));
-        String shellBase = Prefs.str("danmaku_shell_base", "");
-        rows.add(new Row("壳子弹幕地址",
-                shellBase == null || shellBase.trim().isEmpty() ? "扫码输入 ›" : shellBase.trim() + " ›",
-                () -> startActivity(new android.content.Intent(this, YscQrActivity.class)
-                        .putExtra("mode", "danmaku_shell"))));
         JSONArray logvar = logvarSources();
         rows.add(new Row("LogVar 弹幕地址", "添加地址 ›", () -> showLogvarEdit(-1)));
         if (logvar.length() == 0) {
@@ -5831,14 +5788,14 @@ public class SettingsActivity extends TvActivity {
             rows.add(new Row("用设备码连接", "在其他设备上输入代码 ›",
                     this::startTraktDeviceLogin));
             rows.add(new Row("说明",
-                    "双向同步：Trakt 待看/历史/进度拉到本机，本机收藏/历史推到 Trakt。"
-                            + "点连接后在其他设备输入设备码授权；也可以在手机扫码同步密钥里"
-                            + "把已连接的 Trakt 同步过来。",
+                    "目前只登录并统计待看数量：不会把 Trakt 追更/进度同步到本机，"
+                            + "也不会上传本机记录。连接需先在下方填自己注册应用的"
+                            + "客户端编号（Client ID，不内置官方应用编号）。",
                     null));
         } else {
             long lastSync = Prefs.longVal("trakt_last_sync", 0);
             int watchlist = Prefs.integer("trakt_watchlist_count", -1);
-            rows.add(new Row("双向同步",
+            rows.add(new Row("同步待看数量",
                     (lastSync > 0 ? "上次同步 " + new SimpleDateFormat("MM-dd HH:mm",
                             Locale.ROOT).format(new Date(lastSync)) : "还没同步过")
                             + (watchlist >= 0 ? " · 待看 " + watchlist + " 部" : "") + " ›",
@@ -5860,7 +5817,7 @@ public class SettingsActivity extends TvActivity {
                         })));
         String clientId = Prefs.str("trakt_client_id", "");
         rows.add(new Row("Trakt 客户端编号",
-                clientId.isEmpty() ? "内置 ›" : "已填写 ›", () ->
+                clientId.isEmpty() ? "未填写 ›" : "已填写 ›", () ->
                 showForm(new String[]{"自己注册应用的客户端编号 Client ID（trakt.tv/oauth/applications）"},
                         new String[]{clientId}, new String[]{"保存", "取消"}, r -> {
                             if ("0".equals(r[0])) {
@@ -5870,45 +5827,16 @@ public class SettingsActivity extends TvActivity {
                             backToRightList();
                         })));
         rows.add(new Row("说明",
-                "双向同步待看/历史/进度；本机收藏推待看、历史推观看记录。"
+                "目前只登录并统计待看数量，不落本机追更/进度，也不上传本机记录。"
                         + "中转留空直连；中转会接收账号令牌，仅填写你信任的 HTTPS 地址。",
                 null));
         return rows;
     }
 
-    // 与手机端同一 Trakt 应用的公开 Client ID（PKCE，无密钥）；用户填了自己的优先用自己的。
-    // 手机扫码只同步自定义编号，默认编号不下发，电视端没内置就会一直未连接/同步 401。
-    private static final String TRAKT_DEFAULT_CLIENT_ID =
-            "3OWylGMIcUjtlc-Ho8m1T4wUH3ySLcgPT3aLHsIkXn0";
-    private String traktClientId() {
-        String custom = Prefs.str("trakt_client_id", "").trim();
-        return custom.isEmpty() ? TRAKT_DEFAULT_CLIENT_ID : custom;
-    }
-
     private JSONObject traktTokens() {
         try {
             JSONObject o = new JSONObject(Prefs.str("trakt_tokens", "{}"));
-            if (o.optString("access").isEmpty()) {
-                // 旧版扫码把手机整包 {tokens,user} 存进了 trakt_tokens，读时拆开迁移，
-                // 已扫过码的设备不用重扫就能恢复已连接。
-                JSONObject nested = o.optJSONObject("tokens");
-                if (nested != null && !nested.optString("access").trim().isEmpty()
-                        && !nested.optString("refresh").trim().isEmpty()) {
-                    JSONObject fixed = new JSONObject()
-                            .put("access", nested.optString("access").trim())
-                            .put("refresh", nested.optString("refresh").trim())
-                            .put("expiresAt", nested.optLong("expiresAt"));
-                    Hawk.put("trakt_tokens", fixed.toString());
-                    JSONObject user = o.optJSONObject("user");
-                    if (user != null && !user.optString("username").trim().isEmpty()
-                            && Prefs.str("trakt_user", "").isEmpty()) {
-                        Hawk.put("trakt_user", user.toString());
-                    }
-                    return fixed;
-                }
-                return null;
-            }
-            return o;
+            return o.optString("access").isEmpty() ? null : o;
         } catch (Throwable e) {
             return null;
         }
@@ -5928,7 +5856,7 @@ public class SettingsActivity extends TvActivity {
             conn.setReadTimeout(15000);
             conn.setRequestMethod(method);
             conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("trakt-api-key", traktClientId());
+            conn.setRequestProperty("trakt-api-key", Prefs.str("trakt_client_id", ""));
             conn.setRequestProperty("trakt-api-version", "2");
             conn.setRequestProperty("User-Agent", "Koreplay/1.0 (Android)");
             if (access != null && !access.isEmpty()) {
@@ -5999,7 +5927,11 @@ public class SettingsActivity extends TvActivity {
     }
 
     private void startTraktDeviceLogin() {
-        String clientId = traktClientId();
+        String clientId = Prefs.str("trakt_client_id", "").trim();
+        if (clientId.isEmpty()) {
+            setStatus("先填 Trakt 客户端编号（自己注册应用的，见下方一行）。");
+            return;
+        }
         if (traktLoggingIn) {
             setStatus("正在等授权，在其他设备上输入设备码就行，不用重复点。");
             return;
@@ -6087,11 +6019,26 @@ public class SettingsActivity extends TvActivity {
         if (tokens == null) { setStatus("还没连接 Trakt。"); return; }
         if (traktSyncing) { setStatus("正在同步 Trakt，等结果出来。"); return; }
         traktSyncing = true;
-        setStatus("正在双向同步 Trakt…");
+        setStatus("正在同步 Trakt…");
         new Thread(() -> {
             String msg;
             try {
-                msg = YscTraktSync.sync();
+                String access = tokens.optString("access");
+                Object[] me = traktHttp("GET", "/users/settings", null, access);
+                if ((Integer) me[0] != 200) {
+                    throw new Exception("同步失败（" + me[0] + "），授权可能已失效。");
+                }
+                int count = 0;
+                for (String path : new String[]{"/sync/watchlist/shows",
+                        "/sync/watchlist/movies"}) {
+                    Object[] res = traktHttp("GET", path, null, access);
+                    if ((Integer) res[0] == 200) {
+                        count += new JSONArray((String) res[1]).length();
+                    }
+                }
+                Hawk.put("trakt_watchlist_count", count);
+                Hawk.put("trakt_last_sync", System.currentTimeMillis());
+                msg = "已同步，Trakt 待看 " + count + " 部。";
             } catch (Throwable e) {
                 msg = e.getMessage() == null ? "同步失败" : e.getMessage();
             }
@@ -6114,7 +6061,7 @@ public class SettingsActivity extends TvActivity {
         setStatus("已断开 Trakt，本机追更保留。");
         if (tokens != null) {
             String access = tokens.optString("access");
-            String clientId = traktClientId();
+            String clientId = Prefs.str("trakt_client_id", "");
             new Thread(() -> {
                 try {
                     traktHttp("POST", "/oauth/revoke", new JSONObject()
@@ -7015,7 +6962,7 @@ public class SettingsActivity extends TvActivity {
         for (File d : dirs) d.delete();
     }
 
-    // 分类明细照 A CacheCenter：图片/TMDB/首页快照/爬虫包/网络/临时 + 受保护(壁纸)
+    // 分类明细照 A CacheCenter：图片/TMDB/首页快照/爬虫包/网络/临时 + 受保护(Node数据/壁纸)
     private static class CacheCat {
         final String name; final List<File> dirs; final boolean protectedCat;
         long bytes; int items;
@@ -7043,6 +6990,8 @@ public class SettingsActivity extends TvActivity {
                 new File(getCacheDir(), "tmp"), new File(getCacheDir(), "temp"),
                 new File(getExternalCacheDir() == null ? getCacheDir() : getExternalCacheDir(),
                         "tmp")), false));
+        cats.add(new CacheCat("Node 接口数据（受保护）", Arrays.asList(
+                new File(getFilesDir(), "node")), true));
         cats.add(new CacheCat("壁纸（受保护）", Arrays.asList(
                 new File(getFilesDir(), "wallpaper_cache")), true));
         return cats;
@@ -7101,6 +7050,7 @@ public class SettingsActivity extends TvActivity {
         if (name.startsWith("爬虫")) return "jar / py / js 源脚本";
         if (name.startsWith("网络")) return "接口响应和内置网页缓存";
         if (name.startsWith("临时")) return "字幕、主题缩略图、下载与备份残留";
+        if (name.startsWith("Node")) return "Node 接口数据，属于你的内容";
         if (name.startsWith("壁纸")) return "你设置的壁纸，属于你的内容";
         return "";
     }
@@ -7676,6 +7626,7 @@ public class SettingsActivity extends TvActivity {
         if(name.startsWith("首页"))return 0xFF8B5CF6;
         if(name.startsWith("爬虫"))return 0xFFF59E0B;
         if(name.startsWith("网络"))return 0xFF6366F1;
+        if(name.startsWith("Node"))return C_OK;
         if(name.startsWith("壁纸"))return 0xFFEC4899;
         return 0xFF94A3B8;
     }
@@ -7683,6 +7634,7 @@ public class SettingsActivity extends TvActivity {
         if(name.startsWith("图片"))return "图片";
         if(name.startsWith("爬虫"))return "爬虫包";
         if(name.startsWith("网络"))return "网络请求";
+        if(name.startsWith("Node"))return "Node 接口数据";
         if(name.startsWith("壁纸"))return "壁纸";
         return name;
     }
@@ -8219,6 +8171,7 @@ public class SettingsActivity extends TvActivity {
             }
         }
         boolean crash = f.getName().startsWith("crash_");
+        boolean exit = f.getName().startsWith("exit_");
         LinearLayout detail = new LinearLayout(this);
         detail.setOrientation(LinearLayout.VERTICAL);
         detail.setPadding(Ui.dp(this, 14), Ui.dp(this, 14),
@@ -8226,8 +8179,8 @@ public class SettingsActivity extends TvActivity {
         LinearLayout headRow = new LinearLayout(this);
         headRow.setOrientation(LinearLayout.HORIZONTAL);
         headRow.setGravity(Gravity.CENTER_VERTICAL);
-        headRow.addView(iconTile(crash ? "崩" : "行",
-                crash ? C_DANGER : 0xFF6366F1, 44),
+        headRow.addView(iconTile(crash ? "崩" : exit ? "退" : "行",
+                crash || exit ? C_DANGER : 0xFF6366F1, 44),
                 new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)));
         LinearLayout headTexts = new LinearLayout(this);
         headTexts.setOrientation(LinearLayout.VERTICAL);
@@ -8238,11 +8191,12 @@ public class SettingsActivity extends TvActivity {
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView head = Ui.text(this, crash ? "崩溃日志" : "运行日志", 18, Ui.TEXT);
+        TextView head = Ui.text(this, crash ? "崩溃日志"
+                : exit ? "异常退出记录" : "运行日志", 18, Ui.TEXT);
         head.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         titleRow.addView(head);
-        TextView badge = badgeView(crash ? "CRASH" : "RUNTIME",
-                crash ? C_DANGER : 0xFF6366F1);
+        TextView badge = badgeView(crash ? "CRASH" : exit ? "EXIT" : "RUNTIME",
+                crash || exit ? C_DANGER : 0xFF6366F1);
         LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -8386,121 +8340,34 @@ public class SettingsActivity extends TvActivity {
         super.onDestroy();
     }
 
-    // ------------------------------------------------------------ 更新日志 / 欢迎信 / 关于
-
-    private List<Row> yscQrRows() {
-        List<Row> rows = new ArrayList<>();
-        rows.add(new Row("同步密钥", "TMDB / MDBList / Trakt ›",
-                () -> startActivity(new android.content.Intent(this, YscQrActivity.class)
-                        .putExtra("mode", "keys"))));
-        rows.add(new Row("扫码推送", "接口 / 直播 / 视频 ›",
-                () -> startActivity(new android.content.Intent(this, YscQrActivity.class)
-                        .putExtra("mode", "push"))));
-        rows.add(new Row("壳子弹幕地址", "扫码输入 ›",
-                () -> startActivity(new android.content.Intent(this, YscQrActivity.class)
-                        .putExtra("mode", "danmaku_shell"))));
-        rows.add(new Row("LogVar地址", "扫码输入 ›",
-                () -> startActivity(new android.content.Intent(this, YscQrActivity.class)
-                        .putExtra("mode", "danmaku_logvar"))));
-        rows.add(new Row("账号登录", YscLogin.isLoggedIn()
-                ? "已登录：" + YscLogin.savedUser() + "，点击退出登录 ›"
-                : "未登录，填账号密码 imei ›",
-                () -> {
-                    if (YscLogin.isLoggedIn()) {
-                        confirm("退出登录？账号、密码、imei 与影视车接口将清除，"
-                                        + "回首页自动检测并重新登录。",
-                                "退出登录", () -> {
-                                    YscLogin.logout();
-                                    rebuildPaneFromForm("扫码同步/推送");
-                                    setStatus("已退出登录，回首页将重新检测登录。");
-                                });
-                    } else {
-                        startActivity(new android.content.Intent(
-                                this, YscLoginActivity.class));
-                    }
-                }));
-        rows.add(new Row("登录同步", "账号密码扫码同步，imei 自己填 ›",
-                () -> startActivity(new android.content.Intent(this, YscQrActivity.class)
-                        .putExtra("mode", "login"))));
-        return rows;
-    }
-
-    private List<Row> yscSponsorRows() {
-        List<Row> rows = new ArrayList<>();
-        rows.add(new Row("赞助荣誉墙", "查看名单 ›",
-                () -> startActivity(new android.content.Intent(this, YscSponsorsActivity.class))));
-        return rows;
-    }
-
+    // ------------------------------------------------------------ 更新日志 / 免责声明 / 关于
     private List<Row> changelogRows() {
         List<Row> rows = new ArrayList<>();
-        rows.add(new Row("v" + appVersionName() + " 电视版", "2026-12-30", null));
-        // 更新日志清零：旧记录全部删除，从本版开始只写更新、修复、版本提升。
+        rows.add(new Row("v" + appVersionName() + " 电视版", "2026-12-31", null));
+        // 更新日志只写更新、修复、版本提升，不写来源与内部名称。
         String[] items = {
-                "版本提升：电视版 v" + appVersionName() + "，更新日志从本版开始记录",
-                "更新：首次打开改为影视车欢迎信",
-                "修复：未登录时显示登录框，扫码登录自动填写账号密码",
-                "更新：更新日志只记录更新、修复和版本提升",
-                "更新：赞助荣誉墙换回原来的样式",
-                "更新：弹幕设置新增壳子弹幕地址，扫码输入",
-                "更新：去掉听书",
-                "修复：设置里强制刷新接口真生效，长按左上角图标刷新接口",
-                "更新：本地脚本目录改到 Yingshiche 文件夹",
-                "更新：去掉 TMDB 页重复的扫码推送，扫码统一走扫码同步页",
-                "修复：Trakt 连接不上，扫码同步后正确显示已连接并双向同步",
-                "更新：账号登录新增退出登录，退出后回首页自动检测并重新登录",
-                "修复：弹幕提示未配置无法开启，壳子、接口自带、LogVar 任一有地址即可开启",
-                "修复：短剧换源只显示自动归类好的短剧源，没归类的不显示",
-                "修复：接口地址含账号密码时加密保存、界面打码显示",
-                "更新：播放内核新增 MPV，EXO、IJK、MPV 手动切换",
-                "更新：启动视频压缩，安装包更小",
-                "更新：MPV 内核新增 LUT 调色，电影、鲜艳、暖色、冷色、黑白可选",
-                "修复：LUT 调色选了风格仍显示关闭，选完正确回显并显示强度",
-                "修复：播放内核切到 IJK、MPV 后仍显示 EXO，选完正确回显",
-                "修复：顶栏天气不显示，定位多源兜底、失败自动重试",
-                "更新：播放控件新增切换播放器，EXO、IJK、MPV 播放中直接切换",
-                "更新：豆瓣荐片详情搜索播放改全站搜索，全部站源一起搜",
-                "更新：首页连按两次返回才退出软件，第一次提示再按一次退出",
-                "修复：盘搜开关点不动，点击后正确切换并刷新状态",
-                "更新：进入主页验证接口时提示正在验证，验证成功有提示",
-                "修复：顶栏天气还是不显示，天气接口改走备用线路、取到后立即显示在右上角时钟旁",
-                "修复：更新日志页影视车标志和版本号不显示，左票根改顶对齐",
-                "修复：更新日志左侧影视车标志和版本号固定不动，右侧日志单独滚动",
-                "修复：豆瓣荐片点片详情加载失败为空，搜索播放改全站搜索全部站源",
-                "修复：播放出错恢复不了自动切 MPV 内核，切内核后详情不再后台抢地址",
-                "修复：MPV 有声音画面卡住，硬解改直出、弱机型关高级 GPU 特性，高清片不挂 LUT 保流畅",
-                "修复：MPV 还是有声音画面卡住，调色改轻量方式，画面冻住自动换解码方式",
-                "修复：播放地址写死别家本地代理端口时换成本壳代理，解析线路能正常播放",
-                "版本提升：电视版 v1.7.6",
-            "修复：本地代理地址原端口有服务在监听时不再误换成本机代理，恢复这类线路播放；只有原端口连不上时才自动换",
-                "修复：MPV 有声音画面卡住检测更准，画面真冻住自动换解码方式，暂停、缓冲、快进时不误判",
-                "修复：MPV 画面尺寸变化后正确适配全屏，不再小窗或冻住",
-                "修复：MPV 解码方式只记住验证能播的，高清大画面优先硬解直出",
-                "版本提升：电视版 v1.7.7",
-                "修复：MPV、IJK 内核播放中按确认键呼出控件，可暂停、快进退和切换播放器，不用返回再进入",
-                "修复：MPV、IJK 全屏点按画面呼出和收起控件，进全屏先显示控件，不用返回缩小再全屏",
-                "更新：启动视频期间后台预热首页和接口，进主页更快出内容",
-                "更新：首页其他接口、直播、天气和横幅素材延后分批加载，首批海报优先",
-                "更新：启动清理改一次性后台处理，打开软件响应更快",
+                "更新：启动视频与启动页标志",
+                "更新：未登录时显示登录框，账号密码与 imei 填写后进入",
+                "修复：播放出错时停在当前线路并显示错误原因",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
     }
 
     private List<Row> disclaimerRows() {
-        // 欢迎信（与首次打开的欢迎信门文案一致）
         List<Row> rows = new ArrayList<>();
-        rows.add(new Row("收到一封影视车来信。第一次打开影视车，送你一封小信——这封信只会出现一次，别急着关，花一分钟把它看完。", "", null));
+        rows.add(new Row("FeiPlay 仅为本地播放客户端，不提供任何音视频内容。", "", null));
         String[][] clauses = {
-                {"自己人", "欢迎第一次打开影视车。能在这里遇见你，说明咱们都是自己人。"},
-                {"电视版", "影视车是基于 Koreplay 二次开发的原生媒体播放器，电视版把观影做得简单板正：影视、短剧、直播都在顶栏，搜索有键盘、热搜和语音，详情左播右简介、底下选集，遥控方向键一路走得通。"},
-                {"先登录", "第一次用先登录：填账号、密码和 imei（5 位数字），影视车接口会自动生成并设为当前使用；也可以扫码登录，用手机影视车扫一扫同步账号密码，再在电视上填 imei。"},
-                {"上手提示", "接口、站源、弹幕地址都填你自己的，填好之后播放页会自动匹配。播放卡顿先换线路、换站源或换播放内核，多数问题这样就能解决；设置里每一项都写了说明，慢慢逛，不着急。"},
-                {"提醒一句", "本应用不提供影视内容或影视源，只是一个播放器壳子。请合法使用内容，谨慎添加第三方接口与扩展，不要把自己的账号、密码、Key 随便发给别人，保护好账号和隐私。"},
-                {"郑重提示", "本软件仅供内部使用，禁止外传，不要泛滥传播；发现有人外传，直接踢群，没得商量。内置免费 Key 且用且珍惜，大家共用、很稳定，正常用足够了，别频繁刷、别折腾坏了，折腾坏了大家都没得用。"},
+                {"不提供内容", "本应用是播放器与数据解析工具，不制作、不托管、不索引、不推荐、不分发任何音视频内容；安装包内不包含影视资源、内容源地址或破解组件。"},
+                {"内容来源", "播放内容全部来自用户自行添加的第三方接口。接口由第三方独立运营，本应用作者与其不存在隶属、合作或代理关系，不对其内容与合法性作任何保证。"},
+                {"使用责任", "用户应确保所配置的接口与所观看的内容符合所在地法律法规，并自行承担由此产生的全部责任。请勿用于观看、下载或传播未经授权的作品。"},
+                {"不规避技术措施", "本应用不包含破解、去除 DRM、绕过付费墙或规避版权保护措施的功能。"},
+                {"担保与责任限制", "软件按现状提供，不作任何明示或默示担保。因使用或无法使用本软件造成的任何直接或间接损失，作者与贡献者不承担责任。"},
+                {"开源协议", "FeiPlay 基于 Koreplay 二次开发，采用 GNU Affero General Public License v3.0（AGPL-3.0）开源，原作者 wentuo121，原项目仓库 github.com/wentuo121/FeiPlay-TV。改包或二次分发须保留原作者与上游署名、挂原仓库链接、标注修改、公开完整对应源码并以相同协议授权，不得闭源或冒充官方版；协议全文见仓库 LICENSE，版权与第三方来源见 NOTICE。"},
+                {"权利人通知", "如权利人认为本应用侵犯其合法权益，请通过项目仓库的 Issue 说明具体内容与权利依据，核实后我们会及时处理。"},
         };
         for (String[] c : clauses) rows.add(new Row(c[0], c[1], null));
-        rows.add(new Row("同意并继续，祝观影愉快 ✨ —— 尘醉流年 · 影视车", "", null));
+        rows.add(new Row("继续使用即表示你已阅读、理解并接受上述条款。", "", null));
         return rows;
     }
 
@@ -8513,26 +8380,47 @@ public class SettingsActivity extends TvActivity {
             if (!TextUtils.isEmpty(info.versionName)) version = info.versionName;
             code = info.versionCode;
         } catch (Throwable ignored) { /* 失败走默认值/跳过，不挡当前操作 */ }
-        rows.add(new Row("影视车", "面向电视的媒体播放器", null));
+        rows.add(new Row("FeiPlay", "面向电视的媒体播放器 · 基于 Koreplay 二次开发", null));
         rows.add(new Row("版本", version + "（" + code + "）", null));
+        rows.add(new Row("账号登录", YscLogin.isLoggedIn()
+                ? "已登录：" + YscLogin.savedUser() + "，点击退出登录 ›"
+                : "未登录，点击登录 ›", () -> {
+            if (YscLogin.isLoggedIn()) {
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle("退出登录")
+                        .setMessage("退出后将移除影视车接口并回到登录框，确定退出？")
+                        .setPositiveButton("退出", (d, w) -> {
+                            YscLogin.logout();
+                            startActivity(new Intent(this, YscLoginActivity.class));
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+            } else {
+                startActivity(new Intent(this, YscLoginActivity.class));
+            }
+        }));
         rows.add(new Row("检查更新", "查 GitHub 最新版，有新版再决定更不更新 ›",
                 () -> checkUpdateFromHere()));
         rows.add(new Row("包名", getPackageName(), null));
-        rows.add(new Row("开源协议", "AGPL-3.0 · 基于 Koreplay / FeiPlay-TV 二次开发，署名见 LICENSE / NOTICE", null));
+        rows.add(new Row("项目主页", "github.com/wentuo121/FeiPlay-TV/releases", null));
+        rows.add(new Row("上游项目", "github.com/ingriddaleusag-dotcom/Koreplay", null));
+        rows.add(new Row("开源协议", "AGPL-3.0", null));
         rows.add(new Row("版权与来源声明", "NOTICE", null));
         rows.add(new Row("分发须知",
-                "保留版权与署名，按协议提供完整对应源码、标注修改并履行同许可义务。"
-                        + "修改版提供远程网络交互时，须按协议向用户提供源码。"
-                        + "请勿抹去作者署名、违规闭源分发或冒充官方。", null));
+                "改包或二次分发须保留原作者 wentuo121 与上游 Koreplay 署名，"
+                        + "在分发页和关于页挂原仓库 github.com/wentuo121/FeiPlay-TV，"
+                        + "标注修改、公开完整对应源码并以 AGPL-3.0 授权；"
+                        + "网络提供修改版同样要给源码。不得抹署名、闭源分发或冒充官方版，"
+                        + "换名换包名也一样。", null));
         rows.add(new Row("使用提醒",
                 "本应用不提供影视内容或影视源。请合法使用内容，谨慎添加第三方接口与扩展，"
-                        + "保护账号和隐私。软件按现状提供，欢迎信见本页下方，协议全文见仓库 LICENSE。",
+                        + "保护账号和隐私。软件按现状提供，详细说明见本页下方免责声明及协议全文。",
                 null));
         rows.add(new Row("第三方服务",
                 "追更同步使用 Trakt 的账号与观看记录接口。"
                         + "Koreplay uses Trakt but is not endorsed or certified by Trakt.",
                 null));
-        rows.add(new Row("© 2026 影视车", "", null));
+        rows.add(new Row("© 2026 wentuo121", "", null));
         return rows;
     }
 
@@ -9746,7 +9634,15 @@ public class SettingsActivity extends TvActivity {
                 break; }
             case "自动跳片头片尾":
                 row.sec("播放行为").icon("跳", 0xFFEC4899)
-                        .subtitle("与 TMDB「智能匹配片头片尾」同一个开关");
+                        .subtitle("智能匹配开关，与 TMDB「智能匹配片头片尾」同一个");
+                break;
+            case "自动跳片头（自己学）":
+                row.sec("播放行为").icon("头", 0xFFEC4899)
+                        .subtitle("第一集快进跳过片头或按「片头」记位置，以后每集自动跳");
+                break;
+            case "自动跳片尾（自己学）":
+                row.sec("播放行为").icon("尾", 0xFFEC4899)
+                        .subtitle("在片尾手动切下一集或按「片尾」记位置，以后到点自动跳；时长差太多只提示");
                 break;
             case "记忆播放进度":
                 row.sec("播放行为").icon("忆", 0xFF3B82F6);
@@ -9964,8 +9860,8 @@ public class SettingsActivity extends TvActivity {
         paneArea.addView(shortSections, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         renderShortSections(true);
-        groupFootnote("名称、key、category 或 genre 含「短剧」时自动归类，"
-                + "其它源可手动加入；短剧页换源只显示自动归类好的源，只对当前接口生效。");
+        groupFootnote("源声明为短剧（category 或 genre）或名称含 [短] 时自动归类，"
+                + "其它源可在右边手动加入；只对当前接口生效。");
     }
 
     private void renderShortSections(boolean firstBuild) {
@@ -10112,12 +10008,11 @@ public class SettingsActivity extends TvActivity {
     private List<Row> extractLogvarRows(List<Row> rows) {
         List<Row> logvar = new ArrayList<>();
         for (int i = 0; i < rows.size(); i++) {
-            if ("壳子弹幕地址".equals(rows.get(i).title.trim())) {
+            if ("LogVar 弹幕地址".equals(rows.get(i).title.trim())) {
                 logvar.add(rows.remove(i));
-                // 紧跟其后是 LogVar 添加行、尚未添加提示或已添加地址行，整组一起走
+                // 紧跟其后的就是尚未添加提示或已添加地址行（标题带全角空格前缀）
                 while (i < rows.size()
                         && (rows.get(i).title.startsWith("　")
-                        || "LogVar 弹幕地址".equals(rows.get(i).title.trim())
                         || "尚未添加 LogVar 地址".equals(rows.get(i).title.trim()))) {
                     logvar.add(rows.remove(i));
                 }
@@ -10135,7 +10030,7 @@ public class SettingsActivity extends TvActivity {
         addDanmakuRow(byTitle, "字号", "基本", "字", 0xFFEC4899, null);
         addDanmakuRow(byTitle, "不透明度", "基本", "透", 0xFFEC4899, null);
         addDanmakuRow(byTitle, "滚动速度", "基本", "速", 0xFFEC4899, null);
-        addDanmakuRow(byTitle, "显示区域", "基本", "区", 0xFFEC4899, null);
+        addDanmakuRow(byTitle, "弹幕行数", "基本", "行", 0xFFEC4899, null);
         // 配色
         addDanmakuRow(byTitle, "配色模式", "配色", "色", 0xFFEC4899, null);
         addDanmakuRow(byTitle, "保留彩色弹幕", "配色", "彩", 0xFF8B5CF6,
@@ -10593,16 +10488,16 @@ public class SettingsActivity extends TvActivity {
             if (t.equals("用设备码连接")) {
                 r.sec("Trakt").icon("码", 0xFF6366F1)
                         .subtitle("在其他设备上输入代码");
-            } else if (t.equals("双向同步")) {
+            } else if (t.equals("立即同步")) {
                 r.sec("Trakt").icon("同", C_OK);
             } else if (t.equals("断开连接")) {
                 r.sec("Trakt").icon("断", C_DANGER).danger();
             } else if (t.equals("Trakt 中转地址")) {
                 r.sec("网络").icon("转", 0xFF64748B)
                         .subtitle("留空直连 Trakt");
-            } else if (t.equals("Trakt 客户端编号")) {
+            } else if (t.equals("Trakt Client ID")) {
                 r.sec("网络").icon("钥", 0xFF64748B)
-                        .subtitle("留空用内置编号，也可以填自己注册应用的 Client ID");
+                        .subtitle("自己注册应用的 Client ID，不内置官方应用 ID");
             } else if (t.equals("说明")) {
                 continue;
             }
@@ -10612,7 +10507,7 @@ public class SettingsActivity extends TvActivity {
         groupFootnote(connected
                 ? "追更和看到哪一集以 Trakt 为准，所有设备保持一致。"
                 : "追更和看到哪一集以 Trakt 为准，所有设备保持一致。"
-                        + "也可以用手机扫码同步密钥把 Trakt 同步过来。");
+                        + "连接需先填自己注册应用的 Client ID（不内置官方应用 ID）。");
     }
 
     // ------------------------------------------------------------ 备份与同步（状态点+主按钮）
@@ -10767,7 +10662,7 @@ public class SettingsActivity extends TvActivity {
         return (diff / 86400_000) + " 天前";
     }
 
-    /** 分节标题（关于页内欢迎信分节）。 */
+    /** 分节标题（关于页内免责声明分节）。 */
     private void paneSectionTitle(String title) {
         TextView t = Ui.text(this, title, 22, Color.WHITE);
         t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
@@ -10785,141 +10680,129 @@ public class SettingsActivity extends TvActivity {
     private void buildChangelogPane(List<Row> rows) {
         // 定版票据：内容只按原有 changelogRows 数据渲染，不加新版本条目
         String date = "";
-        String verTitle = "v" + appVersionName() + " 电视版";
+        String verTitle = "v" + appVersionName() + " 原生版";
         List<String> items = new ArrayList<>();
         for (Row r : rows) {
             String t = r.title.trim();
-            if (t.startsWith("v") && t.contains("电视版")) {
+            if (t.startsWith("v") && t.contains("原生版")) {
                 verTitle = t; date = r.value;
             } else if (t.startsWith("· ")) {
                 items.add(t.substring(2).trim());
             }
         }
+        // 最初定版票据（照预览-设置-更新新三票据.png 量，1920 图÷1.5）：
+        // 票据 720×427、圆角24，打孔线中心距左247，条目行高73；
+        // 不管条数多少大小样子不变，条多右半内部滚动，1条也占满整票。
         LinearLayout ticket = new LinearLayout(this);
         ticket.setOrientation(LinearLayout.HORIZONTAL);
         ticket.setElevation(0);
         ticket.setStateListAnimator(null);
+        ticket.setMinimumHeight(Ui.dp(this, 427));
         GradientDrawable tbg = new GradientDrawable();
         tbg.setColor(0xFFEEECE6);
-        tbg.setCornerRadius(Ui.dp(this, Ui.cornerDp(19)));
+        tbg.setCornerRadius(Ui.dp(this, 24));
         ticket.setBackground(tbg);
-        ticket.setPadding(Ui.dp(this, 28), Ui.dp(this, 22),
-                Ui.dp(this, 28), Ui.dp(this, 22));
-        // 左票根
+        ticket.setPadding(0, 0, 0, 0);
+        // 左票根：内容左缘距票边43，FeiPlay 顶距票顶约57
         LinearLayout stub = new LinearLayout(this);
         stub.setOrientation(LinearLayout.VERTICAL);
-        // 票根顶对齐：条目很多时整卡很高，垂直居中会把 logo/版本号
-        // 沉到卡片中段、首屏看不见（真机反馈左半边空白）。
         stub.setGravity(Gravity.TOP);
-        stub.setPadding(0, Ui.dp(this, 6), 0, 0);
-        // 左票根放影视车艺术字：字标是深底配色，垫深色圆角底保证
-        // 在浅色票面上看得清，与顶栏/关于页同一字标。
-        LinearLayout stubLogo = new LinearLayout(this);
-        stubLogo.setGravity(Gravity.CENTER);
-        GradientDrawable logoBg = new GradientDrawable();
-        logoBg.setColor(0xFF0B1E33);
-        logoBg.setCornerRadius(Ui.dp(this, Ui.cornerDp(14)));
-        stubLogo.setBackground(logoBg);
-        stubLogo.setPadding(Ui.dp(this, 10), Ui.dp(this, 6),
-                Ui.dp(this, 10), Ui.dp(this, 6));
-        stubLogo.addView(Ui.wordmark(this, 1.25f));
-        stub.addView(stubLogo, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        // 左票根：版本号大字一行，下边「当前版本」小字；
-        // 电视版+日期并到小字行，不挤大字行
-        String verShort = verTitle.replace(" 电视版", "").trim();
-        TextView stubVer = heroText(verShort, 36, 0xFF1C1D22, true);
+        stub.setPadding(Ui.dp(this, 43), Ui.dp(this, 52), 0, 0);
+        TextView stubName = heroText("FeiPlay", 28, 0xFF1C1D22, true);
+        stubName.setSingleLine(true);
+        stubName.setIncludeFontPadding(false);
+        stub.addView(stubName);
+        String verShort = verTitle.replace(" 原生版", "").trim();
+        TextView stubVer = heroText(verShort, 40, 0xFF1C1D22, true);
+        stubVer.setSingleLine(true);
+        stubVer.setIncludeFontPadding(false);
         LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        svLp.topMargin = Ui.dp(this, 8); stub.addView(stubVer, svLp);
-        stub.addView(heroText("当前版本 · 电视版"
-                + (date.isEmpty() ? "" : " · " + date), 12, 0xFF8A8171, false));
+        svLp.topMargin = Ui.dp(this, 20); stub.addView(stubVer, svLp);
+        TextView stubCurLabel = heroText("当前版本", 15, 0xFF8A8171, false);
+        stubCurLabel.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams sclLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sclLp.topMargin = Ui.dp(this, 14); sclLp.leftMargin = Ui.dp(this, 18);
+        stub.addView(stubCurLabel, sclLp);
         TextView stubCur = heroText("已是最新版", 16, Color.WHITE, true);
-        stubCur.setPadding(Ui.dp(this, 10), Ui.dp(this, 3),
-                Ui.dp(this, 10), Ui.dp(this, 3));
+        stubCur.setGravity(Gravity.CENTER);
+        stubCur.setIncludeFontPadding(false);
         GradientDrawable curBg = new GradientDrawable();
         curBg.setColor(0xFF1C1D22); curBg.setCornerRadius(Ui.dp(this, Ui.cornerDp(999)));
         stubCur.setBackground(curBg);
         LinearLayout.LayoutParams curLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        curLp.topMargin = Ui.dp(this, 10); stub.addView(stubCur, curLp);
+                Ui.dp(this, 147), Ui.dp(this, 44));
+        curLp.topMargin = Ui.dp(this, 42); stub.addView(stubCur, curLp);
         ticket.addView(stub, new LinearLayout.LayoutParams(
-                Ui.dp(this, 232), ViewGroup.LayoutParams.MATCH_PARENT));
-        // 打孔线
-        TextView holes = heroText("●\n●\n●\n●\n●\n●\n●\n●\n●\n●", 9, 0xFF1C1D22, false);
-        holes.setLineSpacing(0, 2.1f);
-        holes.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        LinearLayout.LayoutParams holesLp = new LinearLayout.LayoutParams(
-                Ui.dp(this, 24), ViewGroup.LayoutParams.MATCH_PARENT);
-        holesLp.leftMargin = Ui.dp(this, 14);
-        holesLp.rightMargin = Ui.dp(this, 14);
-        ticket.addView(holes, holesLp);
-        // 右条目：独立滚动区。整卡定高（右栏高减底部按钮行），
-        // 左票根 logo/版本号固定不动，只有右侧日志滚动（真机定案）。
+                Ui.dp(this, 235), ViewGroup.LayoutParams.MATCH_PARENT));
+        // 打孔线：14 个黑圆，圆心距左247、间距30、直径约16
+        TextView holes = heroText("●\n●\n●\n●\n●\n●\n●\n●\n●\n●\n●\n●\n●\n●",
+                13, 0xFF1C1D22, false);
+        holes.setIncludeFontPadding(false);
+        holes.setLineSpacing(Ui.dp(this, 13), 1f);
+        holes.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.TOP);
+        holes.setPadding(0, Ui.dp(this, 4), 0, 0);
+        ticket.addView(holes, new LinearLayout.LayoutParams(
+                Ui.dp(this, 24), ViewGroup.LayoutParams.MATCH_PARENT));
+        // 右条目：勾左缘距票边296、字左缘339、右缘距票边51，行高73
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setGravity(Gravity.TOP);
-        // 条目为清零后的本版记录，字号行距收
-        // 到整卡一屏装下（旧版 19 号+24 间距，卡高过右栏下边
-        // 被剪、按钮贴底）。黑圆白勾+条间分隔线照定版。
+        list.setPadding(Ui.dp(this, 37), Ui.dp(this, 10), Ui.dp(this, 51), Ui.dp(this, 10));
         for (int i = 0; i < items.size(); i++) {
             if (i > 0) {
                 View div = new View(this);
                 div.setBackgroundColor(0xFFD8D2C4);
                 LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 0.8f)));
-                divLp.topMargin = Ui.dp(this, 11);
-                divLp.bottomMargin = Ui.dp(this, 11);
-                divLp.leftMargin = Ui.dp(this, 30);
+                divLp.leftMargin = Ui.dp(this, 43);
                 list.addView(div, divLp);
             }
             LinearLayout ir = new LinearLayout(this);
             ir.setOrientation(LinearLayout.HORIZONTAL);
-            TextView check = heroText("✓", 11, Color.WHITE, true);
+            ir.setGravity(Gravity.CENTER_VERTICAL);
+            TextView check = heroText("✓", 12, Color.WHITE, true);
             check.setGravity(Gravity.CENTER);
+            check.setIncludeFontPadding(false);
             GradientDrawable checkBg = new GradientDrawable();
             checkBg.setColor(0xFF1C1D22);
             checkBg.setCornerRadius(Ui.dp(this, Ui.cornerDp(999)));
             check.setBackground(checkBg);
             ir.addView(check, new LinearLayout.LayoutParams(
-                    Ui.dp(this, 20), Ui.dp(this, 20)));
-            TextView it = heroText(items.get(i), 15, 0xFF26272C, true);
-            it.setLineSpacing(0, 1.3f);
+                    Ui.dp(this, 23), Ui.dp(this, 23)));
+            TextView it = heroText(items.get(i), 19, 0xFF26272C, true);
+            it.setIncludeFontPadding(false);
+            it.setLineSpacing(0, 1.25f);
             LinearLayout.LayoutParams itLp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            itLp.leftMargin = Ui.dp(this, 10); ir.addView(it, itLp);
+            itLp.leftMargin = Ui.dp(this, 20); ir.addView(it, itLp);
             list.addView(ir, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 73)));
         }
         ScrollView listScroll = new ScrollView(this);
         listScroll.setFocusable(true);
         listScroll.setVerticalScrollBarEnabled(false);
         listScroll.setSmoothScrollingEnabled(false);
         listScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        listScroll.setClipChildren(true);
+        listScroll.setFillViewport(false);
         listScroll.addView(list, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         ticket.addView(listScroll, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        int availH = rightScroll.getHeight();
-        int ticketH = availH > 0
-                ? Math.max(Ui.dp(this, 240), availH - Ui.dp(this, BIG_BTN_DP + 29))
-                : Ui.dp(this, 420);
+        rightRows.add(listScroll);
         paneArea.addView(ticket, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ticketH));
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 427)));
         pvBtnPair("检查更新", () -> checkUpdateFromHere(),
                 "有新版提醒我", () -> checkUpdateFromHere(), "updBtn");
     }
 
-    // ------------------------------------------------------------ 欢迎信（信件卡）
+    // ------------------------------------------------------------ 免责声明（条款卡）
     // 照 A DisclaimerViews：卡圆角16、图标盒32色14%底、编号11+标题14、正文12.5/19、
     // 页脚注卡 accent8%底。文案与 disclaimerRows 一致。
     private void buildDisclaimerPane(List<Row> rows) {
         // 定版：使用前看清三件事，工具/接口/数据三横排卡，条文在下全保留
-        TextView dTitle = Ui.text(this, "欢迎来到影视车 🎉", 24, Color.WHITE);
+        TextView dTitle = Ui.text(this, "使用前看清三件事", 24, Color.WHITE);
         dTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams dtLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -10931,9 +10814,9 @@ public class SettingsActivity extends TvActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         String[][] cards = {
-                {"影视", "短剧直播\n顶栏直达"},
-                {"搜索", "键盘热搜\n语音搜索"},
-                {"扫码", "手机同步\n不用打字"},
+                {"工具", "只播放浏览\n不存内容"},
+                {"接口", "自己填写\n来源自负"},
+                {"数据", "只存本机\n不上传"},
         };
         for (int i = 0; i < cards.length; i++) {
             LinearLayout tile = new LinearLayout(this);
@@ -10942,7 +10825,7 @@ public class SettingsActivity extends TvActivity {
             tile.setBackground(solidBg(P_CARD, 19, i == 1 ? ACC : P_LINE));
             tile.setPadding(Ui.dp(this, 20), Ui.dp(this, 20),
                     Ui.dp(this, 20), Ui.dp(this, 20));
-            TextView cdIcon = heroText(new String[]{"影","搜","码"}[i], 22, ACC, true);
+            TextView cdIcon = heroText(new String[]{"盾","链","锁"}[i], 22, ACC, true);
             cdIcon.setGravity(Gravity.CENTER);
             GradientDrawable cdBg = new GradientDrawable();
             cdBg.setColor(P_CHIP); cdBg.setCornerRadius(Ui.dp(this, Ui.cornerDp(999)));
@@ -10973,7 +10856,7 @@ public class SettingsActivity extends TvActivity {
         int clauseNo = 0;
         for (Row r : rows) {
             if (r.value == null || r.value.isEmpty()) {
-                if (r.title.startsWith("同意并继续")) {
+                if (r.title.startsWith("继续使用")) {
                     LinearLayout foot = new LinearLayout(this);
                     foot.setOrientation(LinearLayout.HORIZONTAL);
                     foot.setGravity(Gravity.CENTER_VERTICAL);
@@ -11066,17 +10949,10 @@ public class SettingsActivity extends TvActivity {
             addRow(new Row("包名", pkg.value, null)
                     .sec("版本信息").icon("包", 0xFF64748B));
         }
-        // 匿名统计开关（默认开）：只报版本号/32·64位/设备型号，
-        // 不报看什么、账号、接口；关了不报。点按/左右键同其他开关行。
-        addRow(new Row("匿名统计", onOff(AnonStats.isEnabled(this)), () -> {
-            boolean now = !AnonStats.isEnabled(this);
-            AnonStats.setEnabled(this, now);
-            rebuildKeepFocus("关于 FeiPlay");
-            setStatus(now ? "匿名统计已开：只报版本号、32/64 位和设备型号"
-                    : "匿名统计已关：不再上报");
-        }).sec("版本信息").icon("匿", 0xFF64748B)
-                .subtitle("只报版本号、32/64 位和设备型号，不报看什么、账号和接口"));
-        String[][] links = {};
+        String[][] links = {
+                {"项目主页", "wentuo121/FeiPlay-TV · 源码、下载与更新日志", "码", "0xFF6366F1"},
+                {"上游项目", "ingriddaleusag-dotcom/Koreplay", "上", "0xFF14B8A6"},
+        };
         for (String[] link : links) {
             Row src = byTitle.get(link[0]);
             if (src == null) continue;
@@ -11106,8 +10982,11 @@ public class SettingsActivity extends TvActivity {
         proto.addView(protoHead, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView protoBody = Ui.text(this,
-                "基于 Koreplay / FeiPlay-TV 二次开发，AGPL-3.0 开源，"
-                        + "署名与协议全文见仓库 LICENSE / NOTICE。", 12.5f, palette()[3]);
+                "FeiPlay 基于 Koreplay 二次开发，原作者 wentuo121，采用 GNU Affero "
+                        + "General Public License v3.0 开源。原仓库 "
+                        + "github.com/wentuo121/FeiPlay-TV。改包或二次分发须保留原作者与"
+                        + "上游署名、挂原仓库链接、标注修改、公开完整对应源码并以相同协议"
+                        + "授权，不得闭源或冒充官方版。", 12.5f, palette()[3]);
         protoBody.setLineSpacing(0, 1.44f);
         LinearLayout.LayoutParams protoBodyLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -11124,7 +11003,7 @@ public class SettingsActivity extends TvActivity {
                     .icon(t.substring(0, 1), 0xFF64748B));
         }
         endGroup();
-        TextView copyright = Ui.text(this, "© 2026 影视车\n内容来自你自己填写的接口", 14,
+        TextView copyright = Ui.text(this, "© wentuo121 · 基于 Koreplay 二次开发\n内容来自你自己填写的接口", 14,
                 alphaColor(palette()[3], 179));
         copyright.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(
@@ -11170,7 +11049,8 @@ public class SettingsActivity extends TvActivity {
         int crashCount = 0;
         for (File f : logs) {
             total += f.length();
-            if (f.getName().startsWith("crash_")) crashCount++;
+            if (f.getName().startsWith("crash_")
+                    || f.getName().startsWith("exit_")) crashCount++;
         }
         // 健康仪表四卡（定版图）：接口/直播/弹幕/崩溃，状态读真实配置与日志
         TextView healthTitle = Ui.text(this, "最近记录", 19, Color.WHITE);
@@ -11227,7 +11107,8 @@ public class SettingsActivity extends TvActivity {
         // 崩溃日志组
         boolean anyCrash = false;
         for (File f : logs) {
-            if (!f.getName().startsWith("crash_")) continue;
+            if (!f.getName().startsWith("crash_")
+                    && !f.getName().startsWith("exit_")) continue;
             anyCrash = true;
             addRow(logFileRow(f, "崩溃日志"));
         }
@@ -11248,7 +11129,8 @@ public class SettingsActivity extends TvActivity {
                 .subtitle("排查爬虫源 / 接口问题时打开"));
         boolean anyRuntime = false;
         for (File f : logs) {
-            if (f.getName().startsWith("crash_")) continue;
+            if (f.getName().startsWith("crash_")
+                    || f.getName().startsWith("exit_")) continue;
             anyRuntime = true;
             addRow(logFileRow(f, "运行日志"));
         }
@@ -11308,12 +11190,15 @@ public class SettingsActivity extends TvActivity {
 
     private Row logFileRow(File f, String section) {
         boolean crash = f.getName().startsWith("crash_");
+        boolean exit = f.getName().startsWith("exit_");
         String when = new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT)
                 .format(new Date(f.lastModified()));
-        Row row = new Row(crash ? "崩溃于 " + when : "运行日志",
+        Row row = new Row(crash ? "崩溃于 " + when
+                        : exit ? "异常退出于 " + when : "运行日志",
                 fmtSize(f.length()) + " ›", () -> showLogFile(f, ""))
                 .sec(section)
-                .icon(crash ? "崩" : "行", crash ? C_DANGER : 0xFF6366F1)
+                .icon(crash ? "崩" : exit ? "退" : "行",
+                        crash || exit ? C_DANGER : 0xFF6366F1)
                 .subtitle(f.getName() + " · 最近写入 " + when);
         return row;
     }

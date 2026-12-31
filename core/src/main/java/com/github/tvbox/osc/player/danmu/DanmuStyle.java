@@ -67,14 +67,6 @@ public final class DanmuStyle {
     public final boolean bold;
     public final int strokeStyle;
     /** 特效弹幕开关与各皮肤开关，和配色一起快照，设置页改动时 DanmuHelper 会 invalidate */
-    public final boolean effectEnabled;
-    public final int effectStep;
-    public final boolean effectHeart;
-    public final boolean effectBlossom;
-    public final boolean effectBadge;
-    public final boolean effectAurora;
-    public final boolean effectCandy;
-    public final boolean effectSword;
     private Typeface typeface;
     private boolean typefaceLoaded;
 
@@ -91,14 +83,6 @@ public final class DanmuStyle {
         this.font = DanmuHelper.getFont();
         this.bold = DanmuHelper.isBold();
         this.strokeStyle = DanmuHelper.getStrokeStyle();
-        this.effectEnabled = DanmuHelper.isEffectEnabled();
-        this.effectStep = DanmuHelper.getEffectStep();
-        this.effectHeart = DanmuHelper.effectHeart();
-        this.effectBlossom = DanmuHelper.effectBlossom();
-        this.effectBadge = DanmuHelper.effectBadge();
-        this.effectAurora = DanmuHelper.effectAurora();
-        this.effectCandy = DanmuHelper.effectCandy();
-        this.effectSword = DanmuHelper.effectSword();
     }
 
     public static DanmuStyle current() {

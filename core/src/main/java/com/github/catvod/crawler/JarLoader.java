@@ -384,13 +384,6 @@ public class JarLoader {
         }
     }
 
-    private volatile String lastProxyError = "";
-
-    public String proxyDiag() {
-        return "proxyMethods=" + proxyMethods.size() + " loaders=" + loaders.size()
-                + " err=" + lastProxyError;
-    }
-
     public Object[] proxyInvoke(Map<String, String> params) {
         String siteKey = params == null ? null : params.get("siteKey");
         if (!TextUtils.isEmpty(siteKey)) {
@@ -409,29 +402,8 @@ public class JarLoader {
 
     private Object[] proxyInvoke(Method method, Map<String, String> params) {
         try {
-            if (method == null) return null;
-            Object[] r = (Object[]) method.invoke(null, params);
-            if (r != null) {
-                lastProxyError = "code=" + (r.length > 0 ? String.valueOf(r[0]) : "?")
-                        + " len=" + r.length;
-                if (!(r.length > 0 && r[0] instanceof Integer && (Integer) r[0] >= 400)) return r;
-            }
-            // 壳注入的 siteKey 可能让聚合 Proxy 认不出动作，去掉再试一次
-            if (params != null) {
-                // 只留聚合动作参数重试：请求头/siteKey 混入可能让 Proxy 认不出
-                java.util.HashMap<String, String> clean = new java.util.HashMap<>();
-                for (String k : new String[]{"do", "kind", "m", "vid", "defn", "url", "h", "u", "type", "flag", "siteKey"}) {
-                    if (params.containsKey(k) && !"siteKey".equals(k)) clean.put(k, params.get(k));
-                }
-                Object[] r2 = (Object[]) method.invoke(null, clean);
-                if (r2 != null) return r2;
-            }
-            lastProxyError = "null-result";
-            return null;
+            return method == null ? null : (Object[]) method.invoke(null, params);
         } catch (Throwable e) {
-            Throwable c = e.getCause() != null ? e.getCause() : e;
-            lastProxyError = c.getClass().getSimpleName() + ":" + String.valueOf(c.getMessage());
-            if (lastProxyError.length() > 120) lastProxyError = lastProxyError.substring(0, 120);
             e.printStackTrace();
             return null;
         }

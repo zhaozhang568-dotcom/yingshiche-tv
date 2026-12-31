@@ -28,7 +28,6 @@ import com.github.tvbox.osc.bean.AbsXml;
 import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.bean.MovieSort;
 import com.github.tvbox.osc.bean.SourceBean;
-import com.github.tvbox.osc.util.ApiLinkCrypto;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.HistoryHelper;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
@@ -44,8 +43,6 @@ import java.util.List;
 public class MainActivity extends TvActivity {
     private static final int COLUMNS = 6;
     private final Handler main = new Handler(Looper.getMainLooper());
-    // 首页根状态连按两次返回才退出：记第一次返回时刻，2 秒内第二次才 finish。
-    private long lastHomeBackAt = 0L;
     private Button homeBtn;
     private final java.util.List<Button> navBtns = new ArrayList<>();
     private Button sourceBtn;
@@ -90,7 +87,6 @@ public class MainActivity extends TvActivity {
     private String shownApiUrl = "";
     // 横幅内容签名：没变不整横幅重刷（onResume/applyHomeLayout 高频调用）
     private String bannerSignature = "";
-    private String heroBatchSignature = "";
     // 海报预取去重（有界）：同一批图不反复 preload
     private final java.util.Set<String> prefetchedPics =
             new java.util.LinkedHashSet<>();
@@ -103,6 +99,10 @@ public class MainActivity extends TvActivity {
     private int pageCount = 1;
     private boolean loadingList = false;
     private boolean configLoading = false;
+    // 冷启动真刷在飞标记：onResume/同意免责/点首页的普通补加载不许
+    // 把它取消掉换回吃缓存（旧版首帧后连发两轮，第二轮就把第一轮吞了）
+    private boolean coldConfigRefreshActive = false;
+    private String coldConfigApiUrl = "";
     private int configGeneration = 0;
     private int listGeneration = 0;
     private String lastSortSourceKey = "";
@@ -169,7 +169,7 @@ public class MainActivity extends TvActivity {
                     return size() > (Ui.lite32() ? 8 : 16);
                 }
             };
-    private static String categorySnapshotKey(String api, String srcKey, String catId) {
+    private String categorySnapshotKey(String api, String srcKey, String catId) {
         return api + "|" + srcKey + "|" + catId;
     }
     private int lastPosterPos = -1;
@@ -189,13 +189,8 @@ public class MainActivity extends TvActivity {
             try { updateClock(); } catch (Throwable ignored) {}
             if (!resumed) return;
             long now = System.currentTimeMillis();
-            // 天气还没取到时 5 秒一刷，取到立刻显示，不等下一分钟；
-            // 有天气后对齐到下一分钟整点再刷，不每秒跑、不整页重绘。
-            if (YscWeather.needsRefresh()) {
-                main.postDelayed(this, 5000);
-            } else {
-                main.postDelayed(this, 60000 - (now % 60000) + 50);
-            }
+            // 对齐到下一分钟整点再刷，不每秒跑、不整页重绘。
+            main.postDelayed(this, 60000 - (now % 60000) + 50);
         }
     };
     private Button folderBackBtn;
@@ -237,6 +232,13 @@ public class MainActivity extends TvActivity {
     private String bannerItemKey = "";
     // 刮削图加载失败记 3 分钟：期间直接用源封面，不反复打死图留蓝块
     private final java.util.Map<String, Long> heroImgBad = new java.util.HashMap<>();
+    // 右卡等刮削横图：不先垫竖海报硬裁、横图到再突变换图（真机两图即此）；
+    // 等超时才退源海报。按卡记条目键+超时任务，重复 fill 不重置计时。
+    private final String[] sideArtWaitKeys = new String[3];
+    private final String[] sideLoadedPrimaries = new String[3];
+    private final Runnable[] sideArtTimeouts = new Runnable[3];
+    private final java.util.Set<String> sideArtTimedOut =
+            new java.util.HashSet<>();
     private boolean bannerPicLandscape = false;
     private int heroIndex = 0;
     private int categoryReturnPos = -1; // 分类行↓离开时记下，横幅/海报↑回原分类
@@ -303,7 +305,7 @@ public class MainActivity extends TvActivity {
         return Math.max(280, Math.min(520, screenDp - 64));
     }
 
-    /** 横幅真在屏上：可见、没被滚走、没被面板/欢迎信门盖住。 */
+    /** 横幅真在屏上：可见、没被滚走、没被面板/免责门盖住。 */
     private boolean bannerOnScreen() {
         if (!bannerVisible() || bannerOverlay == null) return false;
         if (disclaimerPanel != null
@@ -321,7 +323,7 @@ public class MainActivity extends TvActivity {
     private Button managePinBtn, manageUpBtn, manageDownBtn, manageDeleteBtn, manageCancelBtn;
     private SourceBean manageBean;
     private boolean manageDeleteArmed = false;
-    // 欢迎信门（首次启动，键照原版 A disclaimerAcceptedVersion，版本 2）
+    // 免责门（首次启动，键照原版 A disclaimerAcceptedVersion，条款版本 2）
     private FrameLayout disclaimerPanel;
     private Button disclaimerAcceptBtn;
     private Button disclaimerDeclineBtn;
@@ -340,8 +342,11 @@ public class MainActivity extends TvActivity {
         if (!disclaimerAccepted()) showDisclaimerGate();
         else if (!YscLogin.isLoggedIn()) showLoginGate();
         else { maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this); }
-        // 首帧先画骨架，接口加载延后到首帧后，不挡画面出现。
-        rootFrame.post(this::reloadConfig);
+        // 首帧先画骨架+铺快照秒开，接口延后到首帧后后台真联网刷新，
+        // 不吃上次配置缓存（接口作者更新站源冷启动也要生效），不挡画面。
+        coldConfigRefreshActive = true;
+        coldConfigApiUrl = shownApiUrl;
+        rootFrame.post(() -> reloadConfig(false, true));
         rootFrame.postDelayed(this::showLastCrashIfAny,
                 Ui.lite32() ? 4000 : 1500);
     }
@@ -396,6 +401,9 @@ public class MainActivity extends TvActivity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        // 回到首页算正常离开详情/起播，清诊断面包屑；进程死在详情里
+        // 面包屑还在，下次启动靠它记死在哪一步。
+        com.github.tvbox.osc.util.DiagnosticLogger.clearBreadcrumb();
         // 接口管理/设置里改了接口地址回来：首页还展示旧接口就切过去刷新。
         // 旧版只在分类为空时重载，改完接口回来分类海报还是旧的（假刷新）。
         String currentApi = Hawk.get(HawkConfig.API_URL, "");
@@ -405,7 +413,7 @@ public class MainActivity extends TvActivity {
             rootFrame.post(this::reloadConfig);
         } else if (categories.isEmpty() && posterAdapter != null
                 && posterAdapter.getItemCount() == 0 && !configLoading) {
-            // 回首页时分类海报还是空的就补加载（首启被欢迎信门/启动时序挡住时不空屏）。
+            // 回首页时分类海报还是空的就补加载（首启被免责门/启动时序挡住时不空屏）。
             rootFrame.post(this::reloadConfig);
         }
         applyHomeLayout(false);
@@ -420,14 +428,12 @@ public class MainActivity extends TvActivity {
         // 从详情/接口页回来：按站源+编号找原海报（列表在后台被分类加载
         // 换掉时下标会指到别的片），找不到才回导航。
         if (loginGateLaunched && YscLogin.isLoggedIn()) {
-            // 登录框/扫码登录完成回来：切到影视车接口强制刷新首页
+            // 登录完成回来：切到影视车接口强制刷新首页
             loginGateLaunched = false;
             shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
             reloadConfig(true);
             maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
         }
-        // 登录检测：回前台统一检测（启动、欢迎信同意后、退出登录回首页），
-        // 未登录直接弹登录框，不许绕过进首页使用。
         if (disclaimerAccepted() && !YscLogin.isLoggedIn()
                 && !loginGateLaunched) {
             showLoginGate();
@@ -435,7 +441,7 @@ public class MainActivity extends TvActivity {
         }
         if (disclaimerPanel != null
                 && disclaimerPanel.getVisibility() == View.VISIBLE) {
-            // 欢迎信焦点陷阱：回前台也只落同意钮，不落下层海报/导航
+            // 免责门焦点陷阱：回前台也只落同意钮，不落下层海报/导航
             disclaimerAcceptBtn.post(disclaimerAcceptBtn::requestFocus);
             return;
         }
@@ -524,19 +530,17 @@ public class MainActivity extends TvActivity {
         super.onPause();
     }
 
-    private boolean disclaimerAccepted() {
-        Integer v = Hawk.get("disclaimerAcceptedVersion", 0);
-        return v != null && v >= 2;
-    }
-
     private boolean loginGateLaunched = false;
-    // 进入主页验证接口提示：每进程只提示一轮（正在验证/验证成功），
-    // 失败走原有状态提示；后续切接口/刷新已有各自提示不重复刷。
 
-    /** 登录门：未登录先弹登录框（账号/密码/imei，可扫码登录）。 */
+    /** 登录门：未登录先弹登录框（账号/密码/imei），不许绕过进首页。 */
     private void showLoginGate() {
         loginGateLaunched = true;
         startActivity(new Intent(this, YscLoginActivity.class));
+    }
+
+    private boolean disclaimerAccepted() {
+        Integer v = Hawk.get("disclaimerAcceptedVersion", 0);
+        return v != null && v >= 2;
     }
 
     /** 启动时显示推荐页（recommendCalendarEnabled + recommendStartupTab，照原版 A）。 */
@@ -561,7 +565,7 @@ public class MainActivity extends TvActivity {
         updateCheckScheduled = true;
         rootFrame.postDelayed(() -> {
             if (isFinishing() || isDestroyed()) return;
-            // 31：面板/欢迎信门开着或不在前台不叠弹窗，延后重试至多 3 次
+            // 31：面板/免责门开着或不在前台不叠弹窗，延后重试至多 3 次
             if (!resumed || anyPanelVisible()) {
                 if (updateCheckRetries++ < 3)
                     rootFrame.postDelayed(this::scheduleUpdateCheckRetry,
@@ -592,9 +596,7 @@ public class MainActivity extends TvActivity {
         if (clockTime == null || clockDate == null) return;
         java.util.Date now = new java.util.Date();
         clockTime.setText(new java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA).format(now));
-        String yscWeather = YscWeather.text();
-        clockDate.setText(new java.text.SimpleDateFormat("M月d日 EEEE", java.util.Locale.CHINA).format(now)
-                + (yscWeather.isEmpty() ? "" : " " + yscWeather));
+        clockDate.setText(new java.text.SimpleDateFormat("M月d日 EEEE", java.util.Locale.CHINA).format(now));
     }
 
     private void updateRecommendNav() {
@@ -663,11 +665,9 @@ public class MainActivity extends TvActivity {
         clockTime.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         clockTime.setIncludeFontPadding(false);
         clockTime.setFocusable(false);
-        clockTime.setSingleLine(true);
         clockDate = Ui.text(this, "", 13, Ui.MUTED);
         clockDate.setIncludeFontPadding(false);
         clockDate.setFocusable(false);
-        clockDate.setSingleLine(true);
         LinearLayout.LayoutParams dateLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dateLp.leftMargin = Ui.dp(this, 8);
@@ -677,7 +677,6 @@ public class MainActivity extends TvActivity {
         clock.addView(clockDate, dateLp);
         LinearLayout.LayoutParams clockLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 36));
-        clockLp.leftMargin = Ui.dp(this, 12);
         clockLp.gravity = Gravity.CENTER_VERTICAL;
         header.addView(clock, clockLp);
         updateClock();
@@ -859,7 +858,7 @@ public class MainActivity extends TvActivity {
         rootLp.gravity = Gravity.TOP | Gravity.START;
         rootFrame.addView(root, rootLp);
         // 首次启动优化（32/64 同）：站源/接口/管理三个隐藏面板延后
-        // 到第一次打开才建，欢迎信面板已同意过就不建（首次没同意照常
+        // 到第一次打开才建，免责面板已同意过就不建（首次没同意照常
         // 建）；冷启动少建四棵隐藏视图树。
         if (!disclaimerAccepted()) buildDisclaimerPanel();
         setContentView(rootFrame);
@@ -956,10 +955,8 @@ public class MainActivity extends TvActivity {
             lastPosterKey = "";
             lastNavBtn = null;
             String currentApi = Hawk.get(HawkConfig.API_URL, "");
-            boolean force = Prefs.bool("ysc_force_refresh_pending", false);
-            if (force) Hawk.put("ysc_force_refresh_pending", false);
             if (!currentApi.equals(shownApiUrl)) switchApiUi(shownApiUrl, currentApi);
-            else reloadConfig(force);
+            else reloadConfig();
             homeBtn.requestFocus();
         }
     }
@@ -1384,13 +1381,21 @@ public class MainActivity extends TvActivity {
 
     private void loadHeroImg(ImageView iv, String primary, String fallbackPic,
                              int wPx, int hPx, boolean fit) {
-        try { loadHeroImgInner(iv, primary, fallbackPic, wPx, hPx, fit); }
-        catch (Throwable ignored) {}
+        loadHeroImg(iv, primary, fallbackPic, wPx, hPx, fit, true);
+    }
+
+    private void loadHeroImg(ImageView iv, String primary, String fallbackPic,
+                             int wPx, int hPx, boolean fit,
+                             boolean padFallback) {
+        try {
+            loadHeroImgInner(iv, primary, fallbackPic, wPx, hPx, fit,
+                    padFallback);
+        } catch (Throwable ignored) {}
     }
 
     private void loadHeroImgInner(ImageView iv, String primary,
                                   String fallbackPic, int wPx, int hPx,
-                                  boolean fit) {
+                                  boolean fit, boolean padFallback) {
         String fb = fallbackPic == null ? "" : fallbackPic;
         if (primary == null || primary.isEmpty() || primary.equals(fb)) {
             loadImg(iv, fb, wPx, hPx, fit);
@@ -1405,7 +1410,8 @@ public class MainActivity extends TvActivity {
             // 源封面（海报墙同图多半已缓存），刮削图到了再换，不留
             // 深蓝块干等。垫底走裸 Glide 不带失败回调，避免失败链
             // 反过来抢直连标记；直连成功会取消垫底请求防后到覆盖。
-            if (!fb.isEmpty() && !Ui.hasDirectCached(primary, wPx, hPx)) {
+            if (padFallback && !fb.isEmpty()
+                    && !Ui.hasDirectCached(primary, wPx, hPx)) {
                 Object fbModel = Ui.picModel(fb);
                 if (fbModel != null) {
                     com.bumptech.glide.RequestBuilder<
@@ -1653,7 +1659,7 @@ public class MainActivity extends TvActivity {
                     Ui.prefetchDirectImage(this, na.logo, 720, 200);
             }
         }
-        HeroArt.Callback heroCallback = (k, a) -> {
+        HeroArt.load(this, sourceKey, heroItems, (k, a) -> {
             // 流畅：刮削逐部回来只刷对应那张卡，不整行重载图片
             if (isFinishing() || isDestroyed() || !bannerVisible()) return;
             if (k.equals(bannerItemKey)) {
@@ -1683,26 +1689,7 @@ public class MainActivity extends TvActivity {
                     return;
                 }
             }
-        };
-        // 首批海报优先：当前横幅立即刮，其余横幅/右侧卡延后分批，
-        // 不与分类列表和海报图片抢带宽；同批只排一次延后任务。
-        HeroArt.load(this, sourceKey,
-                heroItems.subList(0, 1), heroCallback);
-        if (heroItems.size() > 1) {
-            String sig = sourceKey + "|" + HeroArt.keyOf(sourceKey, heroItems.get(0))
-                    + "|" + heroItems.size();
-            if (!sig.equals(heroBatchSignature)) {
-                heroBatchSignature = sig;
-                java.util.List<Movie.Video> rest =
-                        new ArrayList<>(heroItems.subList(1, heroItems.size()));
-                String batchSource = sourceKey;
-                main.postDelayed(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    if (!batchSource.equals(sourceKey)) return;
-                    HeroArt.load(this, batchSource, rest, heroCallback);
-                }, Ui.lite32() ? 6000 : 4000);
-            }
-        }
+        });
     }
 
     private int bwPrefetch() {
@@ -1868,9 +1855,57 @@ public class MainActivity extends TvActivity {
         float contentW = 1280f - Ui.EDGE_DP * 2;
         float weight = homeLayout == Ui.HOME_EMBY ? 1.85f : 1.9f;
         float cardWDp = (contentW - 16f) / (weight + 1f);
-        loadHeroImg(sideImgs[i], primary, fallback,
-                Math.min(1280, Ui.dp(this, cardWDp)),
-                Math.min(1280, Ui.dp(this, cardH)));
+        int imgW = Math.min(1280, Ui.dp(this, cardWDp));
+        int imgH = Math.min(1280, Ui.dp(this, cardH));
+        String sideKey = HeroArt.keyOf(sourceKey, v);
+        // 刮削还没回来：先空卡等横图，不垫竖海报硬裁再突变换横图；
+        // 6 秒还没刮到才退源海报（刮削失败/没匹配不留空卡）。
+        boolean artPending = backdrop.isEmpty() && art == null
+                && HeroArt.active() && !sideArtTimedOut.contains(sideKey);
+        if (artPending) {
+            if (!sideKey.equals(sideArtWaitKeys[i])) {
+                if (sideArtTimeouts[i] != null)
+                    main.removeCallbacks(sideArtTimeouts[i]);
+                sideArtWaitKeys[i] = sideKey;
+                sideLoadedPrimaries[i] = null;
+                try { Glide.with(this).clear(sideImgs[i]); }
+                catch (Throwable ignored) {}
+                sideImgs[i].setImageDrawable(null);
+                final Movie.Video waitItem = v;
+                Runnable timeout = () -> {
+                    if (!sideKey.equals(sideArtWaitKeys[i])) return;
+                    sideArtWaitKeys[i] = null;
+                    sideArtTimeouts[i] = null;
+                    if (sideArtTimedOut.size() > 64) sideArtTimedOut.clear();
+                    sideArtTimedOut.add(sideKey);
+                    int[] idx = sideIndices();
+                    if (i < idx.length && sideKey.equals(HeroArt.keyOf(
+                            sourceKey, posterAdapter.item(idx[i]))))
+                        fillSide(i, waitItem,
+                                HeroArt.cached(this, sourceKey, waitItem));
+                };
+                sideArtTimeouts[i] = timeout;
+                main.postDelayed(timeout, 6000);
+            }
+        } else {
+            if (sideArtTimeouts[i] != null) {
+                main.removeCallbacks(sideArtTimeouts[i]);
+                sideArtTimeouts[i] = null;
+            }
+            sideArtWaitKeys[i] = null;
+            if (!primary.equals(sideLoadedPrimaries[i])) {
+                sideLoadedPrimaries[i] = primary;
+                if (!Ui.hasDirectCached(primary, imgW, imgH)) {
+                    try { Glide.with(this).clear(sideImgs[i]); }
+                    catch (Throwable ignored) {}
+                    sideImgs[i].setImageDrawable(null);
+                }
+            }
+            // 右卡不垫源海报：横图没下完先空卡，到了整卡铺满一次到位，
+            // 不先竖图硬裁再突变换横图；横图真失败才退源海报。
+            loadHeroImg(sideImgs[i], primary, fallback, imgW, imgH,
+                    false, false);
+        }
         String name = v.name == null ? "" : v.name;
         String logo = art == null ? "" : art.logo;
         if (!logo.isEmpty()) {
@@ -1934,27 +1969,23 @@ public class MainActivity extends TvActivity {
         lastPosterKey = (TextUtils.isEmpty(v.sourceKey) ? sourceKey : v.sourceKey)
                 + "|" + v.id;
         String sk = TextUtils.isEmpty(v.sourceKey) ? sourceKey : v.sourceKey;
-        // action 先于 folder：tag 混写（folder,action）的开关条目别被当文件夹下钻
-        if (Ui.isActionItem(v, sk)) {
-            Ui.handleAction(this, v, sk, this::loadCurrentCategory, focusView);
-            return;
-        }
-        String catName = categoryIndex >= 0 && categoryIndex < categories.size()
-                ? categories.get(categoryIndex).name : "";
-        if (folderTitle != null && !folderTitle.isEmpty()
-                && Ui.isDoubanRecommend(sk, folderTitle)) catName = folderTitle;
-        // 豆瓣荐片条目带 folder 标签：必须先于文件夹下钻判定，否则点片
-        // 被当文件夹拉下一层、返回为空只剩「加载失败」，根本不进搜索。
-        if (Ui.isDoubanRecommendItem(v, sk, catName)) {
-            // 绑定豆瓣点片直接全站搜索，不先进详情
-            startActivity(Ui.doubanSearchIntent(this, v.name));
-            return;
-        }
         if (Ui.isFolder(v)) {
             openFolder(v, pos);
             return;
         }
-        startActivity(Ui.detailIntent(this, sk, v.id, v.name, v.pic, catName));
+        if (Ui.isActionItem(v, sk)) {
+            Ui.handleAction(this, v, sk, this::loadCurrentCategory, focusView);
+            return;
+        }
+        // Koh 定：首页选剧点剧全部直接进全站搜索（拿片名搜各站源，
+        // 同长按快搜），不进详情；海报/横幅/右侧小卡共用此入口。
+        if (!TextUtils.isEmpty(v.name)) {
+            Intent it = new Intent(this, SearchActivity.class);
+            it.putExtra("keyword", v.name);
+            startActivity(it);
+            return;
+        }
+        startActivity(Ui.detailIntent(this, sk, v.id, v.name, v.pic));
     }
 
     /** 点文件夹条目：整层压栈，首页内按条目站源+id 拉下一层（照 A，不弹新界面）。 */
@@ -2029,7 +2060,7 @@ public class MainActivity extends TvActivity {
         updateFolderBackBtn();
     }
 
-    // ------------------------------------------------------------ 欢迎信门（首次启动）
+    // ------------------------------------------------------------ 免责门（首次启动）
     private void buildDisclaimerPanel() {
         disclaimerPanel = new FrameLayout(this);
         disclaimerPanel.setBackgroundColor(Ui.BG);
@@ -2041,21 +2072,22 @@ public class MainActivity extends TvActivity {
         panel.setOrientation(LinearLayout.VERTICAL);
         int pad = Ui.dp(this, Ui.EDGE_DP);
         panel.setPadding(pad, Ui.dp(this, 24), pad, Ui.dp(this, 20));
-        TextView title = Ui.text(this, "欢迎来到影视车 🎉", 28, Ui.TEXT);
+        TextView title = Ui.text(this, "免责声明", 28, Ui.TEXT);
         title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         panel.addView(title);
-        TextView lead = Ui.text(this, "收到一封影视车来信。第一次打开影视车，送你一封小信——这封信只会出现一次，别急着关，花一分钟把它看完。", 16, Ui.MUTED);
+        TextView lead = Ui.text(this, "FeiPlay 仅为本地播放客户端，不提供任何音视频内容。", 16, Ui.MUTED);
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         llp.topMargin = Ui.dp(this, 8);
         panel.addView(lead, llp);
         String[][] clauses = {
-                {"自己人", "欢迎第一次打开影视车。能在这里遇见你，说明咱们都是自己人。看完点「同意并继续」，就不会再弹出来打扰你了。"},
-                {"电视版", "影视车是基于 Koreplay 二次开发的原生媒体播放器，电视版把观影做得简单板正：影视、短剧、直播都在顶栏，搜索有键盘、热搜和语音，详情左播右简介、底下选集，遥控方向键一路走得通。"},
-                {"先登录", "第一次用先登录：填账号、密码和 imei（5 位数字），影视车接口会自动生成并设为当前使用；也可以点「扫码登录」，用手机影视车扫一扫同步账号密码，再在电视上填 imei。"},
-                {"上手提示", "接口、站源、弹幕地址都填你自己的，填好之后播放页会自动匹配。播放卡顿先换线路、换站源或换播放内核，多数问题这样就能解决；设置里每一项都写了说明，慢慢逛，不着急。"},
-                {"提醒一句", "本应用不提供影视内容或影视源，只是一个播放器壳子。请合法使用内容，谨慎添加第三方接口与扩展，不要把自己的账号、密码、Key 随便发给别人，保护好账号和隐私。"},
-                {"郑重提示", "本软件仅供内部使用，禁止外传，不要泛滥传播；发现有人外传，直接踢群，没得商量。内置免费 Key 且用且珍惜，大家共用、很稳定，正常用足够了，别频繁刷、别折腾坏了，折腾坏了大家都没得用。"},
+                {"不提供内容", "本应用是播放器与数据解析工具，不制作、不托管、不索引、不推荐、不分发任何音视频内容；安装包内不包含影视资源、内容源地址或破解组件。"},
+                {"内容来源", "播放内容全部来自用户自行添加的第三方接口。接口由第三方独立运营，本应用作者与其不存在隶属、合作或代理关系，不对其内容与合法性作任何保证。"},
+                {"使用责任", "用户应确保所配置的接口与所观看的内容符合所在地法律法规，并自行承担由此产生的全部责任。请勿用于观看、下载或传播未经授权的作品。"},
+                {"不规避技术措施", "本应用不包含破解、去除 DRM、绕过付费墙或规避版权保护措施的功能。"},
+                {"担保与责任限制", "软件按现状提供，不作任何明示或默示担保。因使用或无法使用本软件造成的任何直接或间接损失，作者与贡献者不承担责任。"},
+                {"开源协议", "FeiPlay 基于 Koreplay 二次开发，采用 GNU Affero General Public License v3.0（AGPL-3.0）开源。分发修改版须保留版权与署名、提供完整对应源码并以相同协议授权；协议全文见项目仓库 LICENSE，版权与第三方来源见 NOTICE。"},
+                {"权利人通知", "如权利人认为本应用侵犯其合法权益，请通过项目仓库的 Issue 说明具体内容与权利依据，核实后我们会及时处理。"},
         };
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -2070,7 +2102,7 @@ public class MainActivity extends TvActivity {
             text.setLineSpacing(0, 1.25f);
             body.addView(text);
         }
-        TextView footer = Ui.text(this, "最后，愿你在这里看得顺心：好剧不卡顿，追剧不剧透。祝观影愉快 ✨ —— 尘醉流年 · 影视车", 14, Ui.TEXT);
+        TextView footer = Ui.text(this, "继续使用即表示你已阅读、理解并接受上述条款。", 14, Ui.TEXT);
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         flp.topMargin = Ui.dp(this, 16);
@@ -2135,153 +2167,132 @@ public class MainActivity extends TvActivity {
         showHomeCacheFor(Hawk.get(HawkConfig.API_URL, ""));
     }
 
-    private static class ParsedHomeCache {
-        String api, sourceKey, name, catId;
-        int catIndex;
-        List<MovieSort.SortData> cats;
-        List<Movie.Video> videos;
-        java.util.Map<String, List<Movie.Video>> feeds;
-    }
-    private static ParsedHomeCache parseHomeCache(String api) throws Exception {
-        String json = Hawk.get(homeCacheKey(api), "");
-        if (TextUtils.isEmpty(json)) json = Hawk.get("native_home_cache", "");
-        if (TextUtils.isEmpty(json)) return null;
-        org.json.JSONObject o = new org.json.JSONObject(json);
-        if (!api.equals(o.optString("api"))) return null;
-        String snapSourceKey = o.optString("sourceKey");
-        String snapName = o.optString("sourceName");
-        String snapCatId = o.optString("catId");
-        int snapCatIndex = o.optInt("catIndex", 0);
-        List<MovieSort.SortData> snapCats = new ArrayList<>();
-        org.json.JSONArray cats = o.optJSONArray("cats");
-        if (cats != null) {
-            for (int i = 0; i < cats.length(); i++) {
-                org.json.JSONObject c = cats.optJSONObject(i);
-                if (c == null) continue;
-                MovieSort.SortData sd = new MovieSort.SortData(
-                        c.optString("id"), c.optString("name"));
-                org.json.JSONArray fs = c.optJSONArray("filters");
-                if (fs != null) for (int j = 0; j < fs.length(); j++) {
-                    org.json.JSONObject fo = fs.optJSONObject(j);
-                    if (fo == null) continue;
-                    MovieSort.SortFilter f = new MovieSort.SortFilter();
-                    f.key = fo.optString("key");
-                    f.name = fo.optString("name");
-                    f.values = new java.util.LinkedHashMap<>();
-                    org.json.JSONArray vs = fo.optJSONArray("values");
-                    if (vs != null) for (int k = 0; k < vs.length(); k++) {
-                        org.json.JSONArray pair = vs.optJSONArray(k);
-                        if (pair != null && pair.length() >= 2)
-                            f.values.put(pair.optString(0), pair.optString(1));
-                    }
-                    if (!f.key.isEmpty() && !f.values.isEmpty())
-                        sd.filters.add(f);
-                }
-                org.json.JSONObject sel = c.optJSONObject("filterSelect");
-                if (sel != null) {
-                    java.util.Iterator<String> keys = sel.keys();
-                    while (keys.hasNext()) {
-                        String k = keys.next();
-                        sd.filterSelect.put(k, sel.optString(k));
-                    }
-                }
-                snapCats.add(sd);
-            }
-        }
-        List<Movie.Video> snapVideos = new ArrayList<>();
-        // 旧版快照没记海报所属分类，分类与海报可能错位：
-        // 只信分类、海报丢弃等并行列表拉回，不再错位展示。
-        if (!snapCatId.isEmpty()) {
-            org.json.JSONArray vids = o.optJSONArray("videos");
-            if (vids != null) {
-                for (int i = 0; i < vids.length(); i++) {
-                    org.json.JSONObject v = vids.optJSONObject(i);
-                    if (v == null) continue;
-                    Movie.Video video = new Movie.Video();
-                    video.id = v.optString("id");
-                    video.name = v.optString("name");
-                    video.pic = v.optString("pic");
-                    video.note = v.optString("note");
-                    video.sourceKey = v.optString("sourceKey");
-                    video.tag = v.optString("tag");
-                    video.action = v.optString("action");
-                    snapVideos.add(video);
-                }
-            }
-        }
-        // 各分类第一页快照一并读回内存（过期/串源的不收）
-        java.util.Map<String, List<Movie.Video>> snapFeeds =
-                new java.util.LinkedHashMap<>();
-        org.json.JSONObject feedsObj = o.optJSONObject("feeds");
-        if (feedsObj != null && !snapSourceKey.isEmpty()) {
-            long nowMs = System.currentTimeMillis();
-            java.util.Iterator<String> feedKeys = feedsObj.keys();
-            while (feedKeys.hasNext()) {
-                String feedCatId = feedKeys.next();
-                org.json.JSONObject feed = feedsObj.optJSONObject(feedCatId);
-                if (feed == null) continue;
-                long at = feed.optLong("at", 0);
-                if (at > 0 && nowMs - at > 30L * 24 * 3600 * 1000)
-                    continue;
-                List<Movie.Video> feedVideos = new ArrayList<>();
-                org.json.JSONArray fv = feed.optJSONArray("videos");
-                if (fv != null) for (int i = 0; i < fv.length(); i++) {
-                    org.json.JSONObject v = fv.optJSONObject(i);
-                    if (v == null) continue;
-                    Movie.Video video = new Movie.Video();
-                    video.id = v.optString("id");
-                    video.name = v.optString("name");
-                    video.pic = v.optString("pic");
-                    video.note = v.optString("note");
-                    video.sourceKey = v.optString("sourceKey");
-                    video.tag = v.optString("tag");
-                    video.action = v.optString("action");
-                    video.year = v.optInt("year");
-                    video.type = v.optString("type");
-                    video.area = v.optString("area");
-                    video.yearText = v.optString("yearText");
-                    video.style = v.optString("style");
-                    feedVideos.add(video);
-                }
-                if (!feedVideos.isEmpty())
-                    snapFeeds.put(categorySnapshotKey(api,
-                            snapSourceKey, feedCatId), feedVideos);
-            }
-        }
-        if (snapCats.isEmpty() && snapVideos.isEmpty()) return null;
-        ParsedHomeCache parsed = new ParsedHomeCache();
-        parsed.api = api;
-        parsed.sourceKey = snapSourceKey;
-        parsed.name = snapName;
-        parsed.cats = snapCats;
-        parsed.videos = snapVideos;
-        parsed.feeds = snapFeeds;
-        parsed.catId = snapCatId;
-        parsed.catIndex = snapCatIndex;
-        return parsed;
-    }
-
     /**
      * 落盘快照异步解析后提交：分类带筛选定义时 JSON 不小，旧版在
      * 主线程整段解析（冷启动首帧/切接口都卡一下）。解析在后台，
      * 提交前核代次+接口：真实数据已到/又切了接口就丢弃旧快照。
+     * 无快照时什么都不做，调用方已先清屏/保留现状。
      */
     private void showHomeCacheFor(String api) {
+        // 首页秒开开关真消费（kp_cache_home_instant）：关时不铺落盘快照
         if (TextUtils.isEmpty(api)
                 || !Prefs.bool("kp_cache_home_instant", true)) return;
         final int gen = homeCacheGen;
         new Thread(() -> {
             try {
-                ParsedHomeCache parsed = parseHomeCache(api);
-                if (parsed == null) return;
-                final ParsedHomeCache done = parsed;
+                String json = Hawk.get(homeCacheKey(api), "");
+                if (TextUtils.isEmpty(json)) json = Hawk.get("native_home_cache", "");
+                if (TextUtils.isEmpty(json)) return;
+                org.json.JSONObject o = new org.json.JSONObject(json);
+                if (!api.equals(o.optString("api"))) return;
+                String snapSourceKey = o.optString("sourceKey");
+                String snapName = o.optString("sourceName");
+                String snapCatId = o.optString("catId");
+                int snapCatIndex = o.optInt("catIndex", 0);
+                List<MovieSort.SortData> snapCats = new ArrayList<>();
+                org.json.JSONArray cats = o.optJSONArray("cats");
+                if (cats != null) {
+                    for (int i = 0; i < cats.length(); i++) {
+                        org.json.JSONObject c = cats.optJSONObject(i);
+                        if (c == null) continue;
+                        MovieSort.SortData sd = new MovieSort.SortData(
+                                c.optString("id"), c.optString("name"));
+                        org.json.JSONArray fs = c.optJSONArray("filters");
+                        if (fs != null) for (int j = 0; j < fs.length(); j++) {
+                            org.json.JSONObject fo = fs.optJSONObject(j);
+                            if (fo == null) continue;
+                            MovieSort.SortFilter f = new MovieSort.SortFilter();
+                            f.key = fo.optString("key");
+                            f.name = fo.optString("name");
+                            f.values = new java.util.LinkedHashMap<>();
+                            org.json.JSONArray vs = fo.optJSONArray("values");
+                            if (vs != null) for (int k = 0; k < vs.length(); k++) {
+                                org.json.JSONArray pair = vs.optJSONArray(k);
+                                if (pair != null && pair.length() >= 2)
+                                    f.values.put(pair.optString(0), pair.optString(1));
+                            }
+                            if (!f.key.isEmpty() && !f.values.isEmpty())
+                                sd.filters.add(f);
+                        }
+                        org.json.JSONObject sel = c.optJSONObject("filterSelect");
+                        if (sel != null) {
+                            java.util.Iterator<String> keys = sel.keys();
+                            while (keys.hasNext()) {
+                                String k = keys.next();
+                                sd.filterSelect.put(k, sel.optString(k));
+                            }
+                        }
+                        snapCats.add(sd);
+                    }
+                }
+                List<Movie.Video> snapVideos = new ArrayList<>();
+                // 旧版快照没记海报所属分类，分类与海报可能错位：
+                // 只信分类、海报丢弃等并行列表拉回，不再错位展示。
+                if (!snapCatId.isEmpty()) {
+                    org.json.JSONArray vids = o.optJSONArray("videos");
+                    if (vids != null) {
+                        for (int i = 0; i < vids.length(); i++) {
+                            org.json.JSONObject v = vids.optJSONObject(i);
+                            if (v == null) continue;
+                            Movie.Video video = new Movie.Video();
+                            video.id = v.optString("id");
+                            video.name = v.optString("name");
+                            video.pic = v.optString("pic");
+                            video.note = v.optString("note");
+                            video.sourceKey = v.optString("sourceKey");
+                            video.tag = v.optString("tag");
+                            video.action = v.optString("action");
+                            snapVideos.add(video);
+                        }
+                    }
+                }
+                // 各分类第一页快照一并读回内存（过期/串源的不收）
+                java.util.Map<String, List<Movie.Video>> snapFeeds =
+                        new java.util.LinkedHashMap<>();
+                org.json.JSONObject feedsObj = o.optJSONObject("feeds");
+                if (feedsObj != null && !snapSourceKey.isEmpty()) {
+                    long nowMs = System.currentTimeMillis();
+                    java.util.Iterator<String> feedKeys = feedsObj.keys();
+                    while (feedKeys.hasNext()) {
+                        String feedCatId = feedKeys.next();
+                        org.json.JSONObject feed = feedsObj.optJSONObject(feedCatId);
+                        if (feed == null) continue;
+                        long at = feed.optLong("at", 0);
+                        if (at > 0 && nowMs - at > 30L * 24 * 3600 * 1000)
+                            continue;
+                        List<Movie.Video> feedVideos = new ArrayList<>();
+                        org.json.JSONArray fv = feed.optJSONArray("videos");
+                        if (fv != null) for (int i = 0; i < fv.length(); i++) {
+                            org.json.JSONObject v = fv.optJSONObject(i);
+                            if (v == null) continue;
+                            Movie.Video video = new Movie.Video();
+                            video.id = v.optString("id");
+                            video.name = v.optString("name");
+                            video.pic = v.optString("pic");
+                            video.note = v.optString("note");
+                            video.sourceKey = v.optString("sourceKey");
+                            video.tag = v.optString("tag");
+                            video.action = v.optString("action");
+                            video.year = v.optInt("year");
+                            video.type = v.optString("type");
+                            video.area = v.optString("area");
+                            video.yearText = v.optString("yearText");
+                            video.style = v.optString("style");
+                            feedVideos.add(video);
+                        }
+                        if (!feedVideos.isEmpty())
+                            snapFeeds.put(categorySnapshotKey(api,
+                                    snapSourceKey, feedCatId), feedVideos);
+                    }
+                }
+                if (snapCats.isEmpty() && snapVideos.isEmpty()) return;
                 main.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     if (gen != homeCacheGen) return;
                     if (!api.equals(Hawk.get(HawkConfig.API_URL, ""))) return;
-                    categorySnapshots.putAll(done.feeds);
-                    commitHomeSnapshot(done.sourceKey, done.name, done.cats,
-                            done.videos, done.catId, done.catIndex);
+                    categorySnapshots.putAll(snapFeeds);
+                    commitHomeSnapshot(snapSourceKey, snapName, snapCats,
+                            snapVideos, snapCatId, snapCatIndex);
                 });
             } catch (Throwable ignored) {}
         }, "home-cache-parse").start();
@@ -2540,29 +2551,44 @@ public class MainActivity extends TvActivity {
     /**
      * forceRefresh=true 是用户明确刷新（长按接口/分类）：绕过配置缓存
      * 与 jar 缓存真联网拉，并清 sort/list/extend 运行时缓存。
-     * 旧版刷新也走 loadConfig(true)，缓存文件在就永远吃旧配置，
-     * 接口更新了刷多少次都不变（假刷新）。联网失败 ApiConfig 仍
-     * 回退缓存，不会刷一次空屏。普通加载/切换保持缓存优先保速度。
+     * coldRefresh=true 是冷启动后台真刷：同样绕配置缓存联网拉新，
+     * 但不作废在飞的快照解析、不删快照——快照先铺秒开，新配置回来
+     * 再替换；联网失败 ApiConfig 回退旧缓存，快照照常保留不空屏。
+     * 普通加载/切换保持缓存优先保速度。
      */
     private void reloadConfig(boolean forceRefresh) {
+        reloadConfig(forceRefresh, false);
+    }
+
+    private void reloadConfig(boolean forceRefresh, boolean coldRefresh) {
+        String apiUrl = Hawk.get(HawkConfig.API_URL, "");
+        // 冷启动真刷在飞时，同接口的普通补加载（onResume/同意免责/
+        // 点首页）直接跳过，不许取消真刷换回吃缓存；切到别的接口
+        // 或用户长按真刷新照常接管。
+        if (coldConfigRefreshActive && !coldRefresh && !forceRefresh
+                && apiUrl.equals(coldConfigApiUrl)) return;
+        if (!coldRefresh) coldConfigRefreshActive = false;
         // 旧版 configLoading 时直接 return：加载中切换接口被吞掉，
         // 还把海报清了空屏等；失败时 configLoading 还不复位，后面全吞。
         // 现在每次切换都新开一代，旧回调按代次丢弃，旧请求在 ApiConfig 取消。
         final int gen = ++configGeneration;
-        if (forceRefresh) homeCacheGen++; // 真刷新作废在飞的快照解析
-        String apiUrl = Hawk.get(HawkConfig.API_URL, "");
+        if (forceRefresh) homeCacheGen++; // 手动真刷新作废在飞的快照解析
         shownApiUrl = apiUrl;
-        if (forceRefresh) {
+        if (forceRefresh || coldRefresh) {
             com.github.tvbox.osc.viewmodel.SourceViewModel.clearRuntimeCache();
+        }
+        if (forceRefresh) {
             homeSnapshots.remove(apiUrl);
             prefetchedPics.clear();
         }
+        final boolean networkRefresh = forceRefresh || coldRefresh;
         // 不是切换目标的加载（刷新/设置回来）不参与回滚
         if (!pendingApiSwitchTo.isEmpty() && !pendingApiSwitchTo.equals(apiUrl)) {
             pendingApiSwitchFrom = "";
             pendingApiSwitchTo = "";
         }
         if (TextUtils.isEmpty(apiUrl)) {
+            coldConfigRefreshActive = false;
             configLoading = false;
             setStatus("还没填接口。按遥控器右键到「设置」，填接口地址后回来。");
             sourceBtn.setText("未加载");
@@ -2574,10 +2600,11 @@ public class MainActivity extends TvActivity {
         }
         configLoading = true;
         setStatus("");
-        ApiConfig.LoadConfigCallback configCallback =
-                new ApiConfig.LoadConfigCallback() {
+        new Thread(() -> {
+            ApiConfig.get().loadConfig(!networkRefresh, new ApiConfig.LoadConfigCallback() {
                 @Override public void success() {
                     if (gen != configGeneration) return;
+                    if (coldRefresh) coldConfigRefreshActive = false;
                     String spider = ApiConfig.get().getSpider();
                     if (TextUtils.isEmpty(spider)) {
                         main.post(() -> onConfigReady(gen));
@@ -2588,8 +2615,7 @@ public class MainActivity extends TvActivity {
                     SourceBean home = ApiConfig.get().getHomeSourceBean();
                     boolean needsJar = home == null || TextUtils.isEmpty(home.getKey())
                             || needsMainJar(home);
-                    ApiConfig.LoadConfigCallback jarCallback =
-                            new ApiConfig.LoadConfigCallback() {
+                    ApiConfig.get().loadJar(!networkRefresh, spider, new ApiConfig.LoadConfigCallback() {
                         @Override public void success() {
                             if (needsJar) main.post(() -> onConfigReady(gen));
                         }
@@ -2597,14 +2623,13 @@ public class MainActivity extends TvActivity {
                             if (needsJar) main.post(() -> onConfigReady(gen));
                         }
                         @Override public void notice(String msg) {}
-                    };
-                    // 接线对齐原版：JAR 按原版路径加载，不消费预热结果。
-                    ApiConfig.get().loadJar(!forceRefresh, spider, jarCallback);
+                    });
                     if (!needsJar) main.post(() -> onConfigReady(gen));
                 }
                 @Override public void error(String msg) {
                     main.post(() -> {
                         if (gen != configGeneration) return;
+                        if (coldRefresh) coldConfigRefreshActive = false;
                         configLoading = false;
                         if ("接口已切换".equals(msg)) return;
                         if (rollbackApiSwitch(apiUrl)) return;
@@ -2617,11 +2642,8 @@ public class MainActivity extends TvActivity {
                         if (gen == configGeneration) setStatus(msg);
                     });
                 }
-                };
-        // 接线对齐原版：配置按原版路径加载，不消费预热结果。
-        new Thread(() -> ApiConfig.get().loadConfig(
-                !forceRefresh, configCallback, MainActivity.this),
-                "load-config").start();
+            }, MainActivity.this);
+        }, "load-config").start();
     }
 
     /** 切换失败回滚：新地址已先落盘，不回滚重启还会加载坏接口。
@@ -2678,34 +2700,26 @@ public class MainActivity extends TvActivity {
         sourceBtn.setText(home.getName());
         updateApiLogo();
         loadSort();
-        // 首页首批内容优先：其他接口预取延后分批、低并发错开，
-        // 不与分类/海报/横幅抢带宽；切接口/真刷新后旧批次作废。
+        // 首页就绪后空闲预取其他接口配置，下次切换直接命中缓存。
         try {
             String current = Hawk.get(HawkConfig.API_URL, "");
             ArrayList<String> lines = Hawk.get(HawkConfig.API_LINE_LIST,
                     new ArrayList<String>());
             if (lines != null) {
-                java.util.List<String> urls = new ArrayList<>();
+                int prefetched = 0;
                 for (String line : lines) {
                     String url = HistoryHelper.getApiLineUrl(line);
-                    if (!TextUtils.isEmpty(url) && !url.equals(current)
-                            && !urls.contains(url)) urls.add(url);
-                    if (urls.size() >= (Ui.lite32() ? 1 : 3)) break;
-                }
-                for (int i = 0; i < urls.size(); i++) {
-                    final String url = urls.get(i);
-                    main.postDelayed(() -> {
-                        if (gen != configGeneration || isFinishing()
-                                || isDestroyed()) return;
-                        if (!current.equals(Hawk.get(HawkConfig.API_URL, "")))
-                            return;
+                    if (!TextUtils.isEmpty(url) && !url.equals(current)) {
                         ApiConfig.get().prefetchConfig(url);
-                    }, (Ui.lite32() ? 12000 : 6000) + i * 1500L);
+                        // 预取封顶：轻量档 1 条、64 位 8 条（31：旧版
+                        // 64 位全部接口一起预取抢带宽/线程）
+                        if (++prefetched >= (Ui.lite32() ? 1 : 8)) break;
+                    }
                 }
             }
         } catch (Throwable ignored) {}
-        // 直播预加载同样延后到首页稳定后，首次进直播仍不用现拉。
-        main.postDelayed(LiveLoader::preload, Ui.lite32() ? 15000 : 8000);
+        // 首页就绪后空闲预加载直播，首次进直播不用现拉配置+订阅
+        main.postDelayed(LiveLoader::preload, Ui.lite32() ? 10000 : 2500);
     }
 
     // ViewModel 与观察者只建一次：旧版每次切换新建 VM 加 observeForever，
@@ -2811,17 +2825,8 @@ public class MainActivity extends TvActivity {
             String kb = (TextUtils.isEmpty(b.sourceKey) ? sourceKey : b.sourceKey)
                     + "|" + b.id;
             if (!ka.equals(kb)) return false;
-            // 同 id 状态会变（盘搜开关 已关闭→已开启）：名字/备注/图变了必须重绑，
-            // 只比身份会把新状态吞掉，点完开关看着没动。
-            if (!eq(a.name, b.name) || !eq(a.note, b.note)
-                    || !eq(a.pic, b.pic) || !eq(a.tag, b.tag)
-                    || !eq(a.action, b.action)) return false;
         }
         return true;
-    }
-
-    private static boolean eq(String x, String y) {
-        return x == null ? y == null : x.equals(y);
     }
 
     private void loadSort() {
@@ -3105,22 +3110,6 @@ public class MainActivity extends TvActivity {
                         && pendingListCategoryId.equals(postersCategoryId)
                         && posterAdapter.getItemCount() > 0
                         && keepShownHomeContent()) return;
-                if (replace && folderId != null && title != null
-                        && title.trim().length() >= 2
-                        && !title.contains("分类") && !title.contains("开关")
-                        && !title.contains("设置") && !title.contains("筛选")
-                        && !title.contains("全部")) {
-                    // 文件夹下钻为空兜底：荐片类伪条目识别再漏也不停在
-                    // 「加载失败」，直接全站搜索片名；先退回上一层，
-                    // 搜索返回还停在原列表。真分类空结果同理搜分类名。
-                    String kw = title.trim();
-                    closeFolder();
-                    Intent search = new Intent(this, SearchActivity.class);
-                    search.putExtra("keyword", kw);
-                    search.putExtra("allSources", true);
-                    startActivity(search);
-                    return;
-                }
                 if (replace) setStatus("「" + title + "」加载失败或为空，返回换一个试试");
                 return;
             }
@@ -3949,13 +3938,11 @@ public class MainActivity extends TvActivity {
     }
 
     private String hostOf(String url) {
-        // 含账号密码的接口地址不许原样上屏，兜底名也打码
-        if (ApiLinkCrypto.isSensitive(url)) return "影视车";
         try {
             String host = android.net.Uri.parse(url).getHost();
             return TextUtils.isEmpty(host) ? url : host;
         } catch (Throwable e) {
-            return ApiLinkCrypto.maskForDisplay(url);
+            return url;
         }
     }
 
@@ -4059,10 +4046,8 @@ public class MainActivity extends TvActivity {
         noteUserKey(event);
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int code = event.getKeyCode();
-            // 按了别的键就取消待退出状态，避免隔着操作误凑成两次返回。
-            if (code != KeyEvent.KEYCODE_BACK) lastHomeBackAt = 0L;
             View cur = getCurrentFocus();
-            // 欢迎信焦点陷阱：只能在同意/不同意之间移动或确认，
+            // 免责门焦点陷阱：只能在同意/不同意之间移动或确认，
             // 方向键不许逃到下层导航/海报，返回键不生效（照原版 A）。
             // 旧版除返回外全放行，焦点能走进下层首页操作。
             if (disclaimerPanel != null && disclaimerPanel.getVisibility() == View.VISIBLE) {
@@ -4088,7 +4073,7 @@ public class MainActivity extends TvActivity {
                     disclaimerAcceptBtn.requestFocus();
                     return true;
                 }
-                // 上/下滚欢迎信（焦点仍在两钮上），返回/其余键全吞
+                // 上/下滚条款（焦点仍在两钮上），返回/其余键全吞
                 if ((code == KeyEvent.KEYCODE_DPAD_DOWN
                         || code == KeyEvent.KEYCODE_DPAD_UP)
                         && disclaimerScroll != null) {
@@ -4326,52 +4311,31 @@ public class MainActivity extends TvActivity {
                 hideApiPicker();
                 return true;
             }
-            if (!folderStack.isEmpty()) {
-                lastHomeBackAt = 0L;
-                closeFolder();
-                return true;
-            }
+            if (!folderStack.isEmpty()) { closeFolder(); return true; }
             View f = getCurrentFocus();
             // 导航其余项（直播/短剧/搜索/收藏/历史/设置）按返回回「首页」，不直接退应用。
             if (f != null && f != homeBtn && navBtns.contains(f)) {
-                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
             if (f == sourceBtn || f == apiLogoBtn || f == filterToggleBtn
                     || f == bannerView || sideIndexOf(f) >= 0) {
-                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
             if (f == posterGrid
                     || (f != null && f != homeBtn && isDescendant(posterGrid, f))) {
-                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
             if (f != null && isDescendant(categoryList, f)) {
-                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
             if (f != null && filterList != null && isDescendant(filterList, f)) {
-                lastHomeBackAt = 0L;
                 homeBtn.requestFocus();
                 return true;
             }
-            // 已在首页根状态（焦点在「首页」或无其它可返回层级）：
-            // 第一次返回只提示，2 秒内再按一次才退出软件；长按连发不计数。
-            if (event.getRepeatCount() > 0) return true;
-            long now = android.os.SystemClock.elapsedRealtime();
-            if (lastHomeBackAt != 0L && now - lastHomeBackAt <= 2000L) {
-                lastHomeBackAt = 0L;
-                finish();
-            } else {
-                lastHomeBackAt = now;
-                Toast.makeText(this, "再按一次退出", Toast.LENGTH_SHORT).show();
-            }
-            return true;
         }
         return super.dispatchKeyEvent(event);
     }

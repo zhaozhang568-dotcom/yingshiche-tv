@@ -1,5 +1,4 @@
 apply plugin: 'com.android.application'
-// AGP 9 built-in Kotlin: org.jetbrains.kotlin.android plugin removed (build failure run2)
 
 // 签名钥匙与密码不入库：路径走 -PfeiplayKeystore，密码走环境变量。
 def keystorePath = providers.gradleProperty('feiplayKeystore').getOrElse(System.getenv('RELEASE_KEYSTORE_PATH') ?: '')
@@ -60,8 +59,10 @@ android {
         jniLibs {
             useLegacyPackaging true
             excludes += ['lib/*/libp2p.so', 'lib/*/libxl_thunder_sdk.so',
-                         'lib/*/libxl_stat.so', 'lib/*/libijkffmpeg.so', 'lib/*/libijksdl.so',
-                         'lib/*/libplayer.so', 'lib/*/libnode.so',
+                         'lib/*/libxl_stat.so', 'lib/*/libijkffmpeg.so', 'lib/*/libijksdl.so']
+            // libavcodec 预编译库依赖 libc++_shared.so，必须随包（app jniLibs
+            // 放 NDK r29 对应 ABI 一份），排掉 FFmpeg 软解整条加载失败。
+            excludes += ['lib/*/libplayer.so', 'lib/*/libnode.so',
                          'lib/*/libnode_bridge.so', 'lib/*/libnode_project_bridge.so',
                          'lib/*/libnode_runner.so']
         }
@@ -139,6 +140,4 @@ dependencies {
     implementation 'com.google.zxing:core:3.3.0' // 扫码推送二维码生成（离线缓存已有）
 }
 
-// 32+64 合一包：Chaquopy 双架构资产都保留（旧单架构逻辑删 armeabi-v7a
-// 资产会让 32 位盒子 Python 源起不来）。
-
+// 32+64 合一包：Chaquopy 双架构资产都保留。

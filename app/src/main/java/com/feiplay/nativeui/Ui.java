@@ -101,8 +101,9 @@ final class Ui {
             {0xFF1D0A16, 0xFF33162A, 0xFFBCA6B4, 0xFFF06BA8},
     };
 
-    /** 播放缓冲（Koh 2026-12-29 定）：64 位改回旧版，往前囤
-     *  300 秒、时长优先、目标 384MB，不按内存封顶；32 位不改回，
+    /** 播放缓冲（Koh 2026-12-29 定，12-30 起播攒改 1 秒照 Kore）：
+     *  64 位往前囤 300 秒、起播攒 1 秒、卡住重攒 3 秒、时长优先、
+     *  目标 384MB，不按内存封顶；32 位不改回，
      *  保持改小封顶那套（与核心层 ExoPlayer 32 位分支同口径：
      *  最多 60 秒、字节上限按堆比例减半、下限 12MB、时长优先关，
      *  否则字节上限不生效）。 */
@@ -124,7 +125,7 @@ final class Ui {
         return new DefaultLoadControl.Builder()
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .setBackBuffer(0, false)
-                .setBufferDurationsMs(30_000, 300_000, 1_500, 3_000)
+                .setBufferDurationsMs(30_000, 300_000, 1_000, 3_000)
                 .setTargetBufferBytes(384 * 1024 * 1024)
                 .build();
     }
@@ -177,103 +178,8 @@ final class Ui {
         }
     }
 
-    /** 豆瓣荐片条目判定：分类名或站源名/键带豆瓣荐片字样。
-     *  这类条目本身不是可播站源，带站源引用进详情只会加载失败为空，
-     *  详情页「搜索播放」须走全站搜索。 */
-    static boolean isDoubanRecommend(String sourceKey, String categoryName) {
-        String cat = categoryName == null ? "" : categoryName;
-        if (cat.contains("豆瓣") || cat.contains("荐片")) return true;
-        String key = sourceKey == null ? "" : sourceKey;
-        String lower = key.toLowerCase(java.util.Locale.ROOT);
-        if (lower.contains("douban") || key.contains("豆瓣")
-                || key.contains("荐片")) return true;
-        try {
-            com.github.tvbox.osc.bean.SourceBean bean =
-                    com.github.tvbox.osc.api.ApiConfig.get().getSource(sourceKey);
-            String beanName = bean == null || bean.getName() == null
-                    ? "" : bean.getName();
-            return beanName.contains("豆瓣") || beanName.contains("荐片");
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    /** 豆瓣荐片条目级判定（分类名识别不到时兜底）：荐片源在聚合接口里
-     *  站源名/键不带豆瓣字样、子分类叫「热门电影」这类，分类名判定会漏；
-     *  但条目本身带 folder 标签、备注是「评分: 8.9」、封面走豆瓣图床，
-     *  三者任一命中即荐片伪条目。普通可播条目备注也有评分，所以评分
-     *  信号只在 folder 标签条目上认，不误伤直达详情的真片。 */
-    static boolean isDoubanRecommendItem(
-            com.github.tvbox.osc.bean.Movie.Video v,
-            String sourceKey, String categoryName) {
-        if (v == null) return false;
-        // 子分类/开关卡不是影片：照常下钻/执行，不当荐片搜
-        String nm = v.name == null ? "" : v.name.trim();
-        if (nm.contains("开关") || nm.contains("筛选")
-                || nm.equals("热门电影") || nm.equals("热播剧集")
-                || nm.equals("热门动漫") || nm.equals("热播综艺")
-                || nm.equals("豆瓣荐片") || nm.contains("荐片|")
-                || nm.contains("|荐片")) return false;
-        String nt = v.note == null ? "" : stripTags(v.note).trim();
-        if (nt.matches("^(共)?\\d+个(子)?分类.*")) return false;
-        if (isDoubanRecommend(sourceKey, categoryName)) return true;
-        String pic = v.pic == null ? "" : v.pic.toLowerCase(java.util.Locale.ROOT);
-        if (pic.contains("doubanio.com") || pic.contains("douban.com")) return true;
-        String tag = v.tag == null ? "" : v.tag.toLowerCase(java.util.Locale.ROOT);
-        if (tag.contains("douban")) return true;
-        if (isFolder(v)) {
-            String note = v.note == null ? "" : stripTags(v.note);
-            if (note.contains("评分") || note.contains("豆瓣")) return true;
-        }
-        return false;
-    }
-
-    /** 豆瓣荐片点片直接全站搜索（照推荐页搜索播放逻辑：keyword+allSources，
-     *  全部可搜索站源搜片名），不先进详情再点搜索播放。 */
-    static Intent doubanSearchIntent(Activity act, String name) {
-        Intent it = new Intent(act, SearchActivity.class);
-        it.putExtra("keyword", name == null ? "" : name.trim());
-        it.putExtra("allSources", true);
-        return it;
-    }
-
     static Intent detailIntent(Activity act, String sourceKey, String vodId,
                                String name, String pic) {
-        return detailIntent(act, sourceKey, vodId, name, pic, "");
-    }
-
-    static Intent detailIntent(Activity act, String sourceKey, String vodId,
-                               String name, String pic, String categoryName,
-                               boolean forceDoubanRecommend) {
-        if (forceDoubanRecommend && name != null && !name.trim().isEmpty()) {
-            Intent it = new Intent(act, TmdbDetailActivity.class);
-            it.putExtra("title", name.trim());
-            it.putExtra("poster", pic == null ? "" : pic);
-            it.putExtra("doubanRecommend", true);
-            String vid = vodId == null ? "" : vodId.trim();
-            String digits = vid.replaceAll("^douban[_-]?", "");
-            if (digits.matches("\\d+")) it.putExtra("doubanId", digits);
-            return it;
-        }
-        return detailIntent(act, sourceKey, vodId, name, pic, categoryName);
-    }
-
-    static Intent detailIntent(Activity act, String sourceKey, String vodId,
-                               String name, String pic, String categoryName) {
-        // 豆瓣荐片点片：不带站源引用进详情（带了详情按该源拉取为空、
-        // 搜索播放被直达分支绕过不搜索），只带片名/海报进详情页，
-        // 「搜索播放」走全站搜索全部站源。
-        if (isDoubanRecommend(sourceKey, categoryName)
-                && name != null && !name.trim().isEmpty()) {
-            Intent it = new Intent(act, TmdbDetailActivity.class);
-            it.putExtra("title", name.trim());
-            it.putExtra("poster", pic == null ? "" : pic);
-            it.putExtra("doubanRecommend", true);
-            String vid = vodId == null ? "" : vodId.trim();
-            String digits = vid.replaceAll("^douban[_-]?", "");
-            if (digits.matches("\\d+")) it.putExtra("doubanId", digits);
-            return it;
-        }
         boolean integration = Prefs.bool("tmdbIntegrationEnabled", true);
         boolean style2 = integration && Prefs.bool("tmdbInlinePlaybackStyle2Enabled", false);
         boolean inline = integration && Prefs.bool("tmdbDisableDetailJump", false)
@@ -885,20 +791,38 @@ final class Ui {
         return FOLDER_NOTE_PATTERN.matcher(sb.toString()).matches();
     }
 
-    /** 海报图片焦点框：黑衬边+白框两描边，白底/黑底封面都看得见。只圈图片。
-     *  旧版黑5+白4+内黑2叠在图内共吃约11dp边缘，选中时封面看着被裁一圈、
-     *  没选中完整（Koh真机照片大横幅）。改细框黑1+白2共3dp贴边，
-     *  不再吃图。 */
+    /** 海报图片焦点框（Koh 2026-12-29 定方案二·双色描边）：
+     *  外线跟所选焦点色走（白框白线/粉框粉线）2dp，内线深黑 2dp，
+     *  贴卡边。白底封面靠内黑线、深色封面靠外白线，都看得清。
+     *  旧版外黑1+内白2：黑太细、白贴白底封面看不见（星河白底卡真机）。
+     *  只圈图片不圈标题；全局封面焦点都走这里，各页不再自画。 */
     static Drawable posterFrame(Context c) {
-        GradientDrawable outer = round(Color.TRANSPARENT, Color.BLACK, dp(c, 1), dp(c, cornerDp(10)));
-        GradientDrawable mid = round(Color.TRANSPARENT, focusColor(), dp(c, 2), dp(c, cornerDp(9)));
-        LayerDrawable layer = new LayerDrawable(new Drawable[]{outer, mid});
-        int i1 = dp(c, 1);
-        layer.setLayerInset(1, i1, i1, i1, i1);
+        return posterFrame(c, 10);
+    }
+
+    /** 同上，半径跟卡图走（12/14/16 的卡、999 圆头像）。 */
+    static Drawable posterFrame(Context c, float radiusDp) {
+        float r = cornerDp(radiusDp);
         StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_focused}, layer);
-        s.addState(new int[]{}, round(Color.TRANSPARENT, Color.TRANSPARENT, 0, dp(c, cornerDp(8))));
+        s.addState(new int[]{android.R.attr.state_focused},
+                posterFrameFocused(c, radiusDp));
+        s.addState(new int[]{}, round(Color.TRANSPARENT, Color.TRANSPARENT,
+                0, dp(c, Math.max(0, r - 2))));
         return s;
+    }
+
+    /** 双色描边聚焦层本身：手动切前景的卡（剧场版选集剧照，
+     *  焦点在整卡不在图上、状态列表认不到）直接拿这一层。 */
+    static Drawable posterFrameFocused(Context c, float radiusDp) {
+        float r = cornerDp(radiusDp);
+        GradientDrawable outer = round(Color.TRANSPARENT, focusColor(),
+                dp(c, 2), dp(c, r));
+        GradientDrawable inner = round(Color.TRANSPARENT, Color.BLACK,
+                dp(c, 2), dp(c, Math.max(0, r - 2)));
+        LayerDrawable layer = new LayerDrawable(new Drawable[]{outer, inner});
+        int inset = dp(c, 2);
+        layer.setLayerInset(1, inset, inset, inset, inset);
+        return layer;
     }
 
     /**
@@ -2117,18 +2041,7 @@ final class Ui {
 
     static boolean isActionItem(com.github.tvbox.osc.bean.Movie.Video v, String sourceKey) {
         if (v == null) return false;
-        if (!TextUtils.isEmpty(v.action)) return true;
-        // tag 写法不一（action / folder,action / Action）：分词认，别只认整串相等，
-        // 否则开关类条目被当普通影片进详情、详情又空，看着就是点不动。
-        if (v.tag != null) {
-            for (String t : v.tag.toLowerCase(java.util.Locale.ROOT).split("[^a-z]+")) {
-                if ("action".equals(t)) return true;
-            }
-        }
-        // 无 tag/action 的开关伪条目（如「盘搜开关: 已关闭 / 点击开启盘搜」）：
-        // 名字带开关、备注写点击的，按 action 执行源内切换，不进详情。
-        if (v.name != null && v.name.contains("\u5f00\u5173")
-                && v.note != null && stripTags(v.note).contains("\u70b9\u51fb")) return true;
+        if (!TextUtils.isEmpty(v.action) || "action".equals(v.tag)) return true;
         try {
             com.github.tvbox.osc.bean.SourceBean bean =
                     com.github.tvbox.osc.api.ApiConfig.get().getSource(sourceKey);
@@ -2188,14 +2101,6 @@ final class Ui {
                     if (bean != null) com.github.tvbox.osc.api.ApiConfig.get().getCSP(bean)
                             .detailContent(java.util.Collections.singletonList(fallbackDetailId));
                 } catch (Throwable e) { logIgnored("actionDetailFallback", e); }
-                // detailContent 触发的开关切换同样要清缓存刷新，不然状态不变
-                act.runOnUiThread(() -> refreshAfterAction(sourceKey, onRefresh));
-                return;
-            }
-            if (empty) {
-                // 空回包也可能已在源内切换状态（如盘搜开关）：清缓存刷新列表，
-                // 旧版直接吞掉，点完毫无反应看着像点不动。
-                act.runOnUiThread(() -> refreshAfterAction(sourceKey, onRefresh));
                 return;
             }
             act.runOnUiThread(() -> handleActionResult(act, result, sourceKey, onRefresh, returnFocus));
@@ -2230,27 +2135,11 @@ final class Ui {
         return r == null ? "" : r;
     }
 
-    /** action 执行后刷新：先清该源分类/列表缓存再回调，不然刷新吃 5 分钟
-     *  列表缓存、开关状态还是旧的，点完跟没点一样。 */
-    private static void refreshAfterAction(String sourceKey, Runnable onRefresh) {
-        try {
-            com.github.tvbox.osc.viewmodel.SourceViewModel.clearSortCache(sourceKey);
-        } catch (Throwable e) { logIgnored("actionClearCache", e); }
-        if (onRefresh != null) onRefresh.run();
-    }
-
     private static void handleActionResult(Activity act, String result, String sourceKey,
                                            Runnable onRefresh, View returnFocus) {
-        if (result == null || result.trim().isEmpty()) {
-            refreshAfterAction(sourceKey, onRefresh);
-            return;
-        }
+        if (result == null || result.trim().isEmpty()) return;
         JSONObject json = parseJsonObject(result);
-        if (json == null) {
-            toast(act, result);
-            refreshAfterAction(sourceKey, onRefresh);
-            return;
-        }
+        if (json == null) { toast(act, result); return; }
         String toastText = json.optString("toast", "");
         if (!toastText.isEmpty()) toast(act, toastText);
         JSONObject actionMap = null;
@@ -2258,11 +2147,7 @@ final class Ui {
         if (data instanceof JSONObject) actionMap = (JSONObject) data;
         else if (data instanceof String) actionMap = parseJsonObject((String) data);
         else if (json.has("type") || json.has("actionId")) actionMap = json;
-        if (actionMap == null) {
-            // 只有 toast（如「已开启」）也刷新列表，开关状态跟着变
-            if (!toastText.isEmpty()) refreshAfterAction(sourceKey, onRefresh);
-            return;
-        }
+        if (actionMap == null) return;
         String actionId = actionMap.optString("actionId", "");
         switch (actionId) {
             case "__keep__": {
@@ -2301,7 +2186,7 @@ final class Ui {
                 break;
             }
             case "__refresh__":
-                refreshAfterAction(sourceKey, onRefresh);
+                if (onRefresh != null) onRefresh.run();
                 break;
             case "__copy__":
                 // 电视版不走剪贴板，直接显示内容

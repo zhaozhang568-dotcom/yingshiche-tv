@@ -14,14 +14,8 @@ public class NativeApp extends App {
             Ui.trimImageMemory(this, level);
     }
 
-    /** 已删功能的旧存量清理：一次性标记 + 后台低优先级，
-     *  不再每次启动在主线程删键/递归扫缓存目录。 */
+    /** 已删功能的旧存量清理（只删键/缓存，不动其它设置）。 */
     private void cleanRemovedFeatureData() {
-        try {
-            if (com.orhanobut.hawk.Hawk.get(
-                    "ysc_clean_removed_v1", false)) return;
-        } catch (Throwable ignored) {}
-        Thread t = new Thread(() -> {
         try {
             String[] keys = {
                     "mobile_next_precache_wifi_only", "mobile_play_repeat",
@@ -45,11 +39,7 @@ public class NativeApp extends App {
             java.io.File[] lib = subs.listFiles(
                     (d, n) -> n.startsWith("lib_"));
             if (lib != null) for (java.io.File f : lib) f.delete();
-            com.orhanobut.hawk.Hawk.put("ysc_clean_removed_v1", true);
         } catch (Throwable ignored) {}
-        }, "ysc-clean-removed");
-        t.setPriority(Thread.MIN_PRIORITY);
-        t.start();
     }
 
     private static void deleteTree(java.io.File f) {
@@ -72,7 +62,7 @@ public class NativeApp extends App {
                 String name = "crash_" + new java.text.SimpleDateFormat("yyyyMMdd_HHmmss",
                         java.util.Locale.ROOT).format(new java.util.Date()) + ".log";
                 java.io.FileWriter w = new java.io.FileWriter(new java.io.File(dir, name));
-                w.write("影视车 TV 崩溃日志\n线程：" + thread.getName() + "\n");
+                w.write("FeiPlay 原生版崩溃日志\n线程：" + thread.getName() + "\n");
                 java.io.PrintWriter pw = new java.io.PrintWriter(w);
                 e.printStackTrace(pw);
                 pw.close();

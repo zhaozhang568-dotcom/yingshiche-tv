@@ -258,13 +258,6 @@ public class FolderActivity extends TvActivity {
         if (cur == null) return;
         lastPos = pos;
         lastKey = keyOf(v);
-        String sk0 = TextUtils.isEmpty(v.sourceKey) ? cur.sourceKey : v.sourceKey;
-        // 豆瓣荐片 folder 伪条目先于下钻：进详情搜索播放全站搜
-        if (!Ui.isActionItem(v, sk0)
-                && Ui.isDoubanRecommend(sk0, cur.title)) {
-            startActivity(Ui.doubanSearchIntent(this, v.name));
-            return;
-        }
         if (Ui.isFolder(v)) {
             if (TextUtils.isEmpty(v.id) || v.id.equals(cur.categoryId)) return;
             // 真进新页：新开一层 FolderActivity，不在本页原地换列表；

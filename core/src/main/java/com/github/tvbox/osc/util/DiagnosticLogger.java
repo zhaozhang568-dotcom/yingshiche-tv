@@ -1,7 +1,10 @@
 package com.github.tvbox.osc.util;
 
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Build;
@@ -86,6 +89,12 @@ public final class DiagnosticLogger {
     private static final String RUNTIME_LOG_BACKUP = "runtime.log.1";
     private static final String CRASH_PREFIX = "crash_";
     private static final String CRASH_SUFFIX = ".log";
+    /** 系统退出记录（内存杀/原生崩/卡死等 Java handler 抓不到的死法） */
+    private static final String EXIT_PREFIX = "exit_";
+    /** 面包屑：进详情/起播前落，正常回首页清；进程死了它还在 */
+    private static final String BREADCRUMB_FILE = "breadcrumb.txt";
+    private static final String PREFS_NAME = "diagnostic_logger";
+    private static final String PREF_LAST_EXIT_TS = "last_exit_ts";
     /** 运行日志单文件超过这个大小就轮转一份 .1 备份，总占用最多约两倍 */
     private static final long RUNTIME_LOG_MAX_BYTES = 2L * 1024 * 1024;
     /** 崩溃现场最多保留这么多份，超出的从最旧的开始删 */
@@ -141,6 +150,198 @@ public final class DiagnosticLogger {
         });
 
         ioExecutor.execute(DiagnosticLogger::purgeOldCrashLogsQuietly);
+        // 上次进程怎么死的：Java 崩溃 handler 只抓得到 Java 崩，内存被系统
+        // 杀、原生崩、卡死都抓不到。安卓 11+ 系统自己记了退出原因，下次
+        // 启动读出来写进诊断日志；面包屑还在说明死在详情/起播那一步。
+        ioExecutor.execute(DiagnosticLogger::recordLastExitQuietly);
+    }
+
+    // ---------------------------------------------------------------- 面包屑 + 系统退出原因
+
+    /** 进详情/起播前落面包屑（同步写小文件，进程马上死也留得下）。 */
+    public static void writeBreadcrumb(String step, String sourceKey, String title) {
+        File dir = logDir;
+        if (dir == null) return;
+        try {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            String text = "步骤: " + safe(step) + "\n"
+                    + "站源: " + safe(sourceKey) + "\n"
+                    + "剧名: " + safe(title) + "\n"
+                    + "时间: " + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
+                            Locale.getDefault()).format(new Date()) + "\n";
+            try (Writer w = new OutputStreamWriter(
+                    new FileOutputStream(new File(dir, BREADCRUMB_FILE), false),
+                    StandardCharsets.UTF_8)) {
+                w.write(text);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 正常离开详情/起播（回首页）清面包屑。 */
+    public static void clearBreadcrumb() {
+        File dir = logDir;
+        if (dir == null) return;
+        ioExecutor.execute(() -> {
+            try {
+                //noinspection ResultOfMethodCallIgnored
+                new File(dir, BREADCRUMB_FILE).delete();
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private static String safe(String s) {
+        return s == null ? "" : s.replace('\n', ' ').trim();
+    }
+
+    private static String readBreadcrumb() {
+        File dir = logDir;
+        if (dir == null) return "";
+        File f = new File(dir, BREADCRUMB_FILE);
+        if (!f.isFile() || f.length() == 0) return "";
+        try {
+            byte[] buf = new byte[(int) Math.min(f.length(), 4096)];
+            try (FileInputStream in = new FileInputStream(f)) {
+                int n = in.read(buf);
+                return n > 0 ? new String(buf, 0, n, StandardCharsets.UTF_8).trim() : "";
+            }
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void recordLastExitQuietly() {
+        try {
+            Context context = appContext;
+            File dir = logDir;
+            if (context == null || dir == null) return;
+            String breadcrumb = readBreadcrumb();
+            // 面包屑先清掉再判断：这次启动已经消费了它，留着会误报下一次
+            //noinspection ResultOfMethodCallIgnored
+            new File(dir, BREADCRUMB_FILE).delete();
+
+            if (Build.VERSION.SDK_INT < 30) {
+                // 安卓 11 以下系统不记退出原因；面包屑还在就说明上次没正常
+                // 回首页，至少把死在哪一步记下来。
+                if (!breadcrumb.isEmpty()) {
+                    writeExitLog("系统没记退出原因（安卓版本低于 11）", 0, "", breadcrumb);
+                }
+                return;
+            }
+            ActivityManager am = (ActivityManager)
+                    context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return;
+            List<ApplicationExitInfo> exits = am.getHistoricalProcessExitReasons(
+                    context.getPackageName(), 0, 5);
+            if (exits == null || exits.isEmpty()) return;
+            ApplicationExitInfo latest = null;
+            for (ApplicationExitInfo e : exits) {
+                // 只认主进程的死活，子进程死了 App 还在不算闪退
+                if (context.getPackageName().equals(e.getProcessName())) {
+                    latest = e;
+                    break;
+                }
+            }
+            if (latest == null) return;
+            SharedPreferences prefs = context.getSharedPreferences(
+                    PREFS_NAME, Context.MODE_PRIVATE);
+            long ts = latest.getTimestamp();
+            if (ts <= prefs.getLong(PREF_LAST_EXIT_TS, 0)) return; // 这次已记过
+            prefs.edit().putLong(PREF_LAST_EXIT_TS, ts).apply();
+            int reason = latest.getReason();
+            if (!isAbnormalExit(reason)) return; // 用户手动结束/正常退出不记
+            String desc = latest.getDescription();
+            writeExitLog(exitReasonText(reason), ts,
+                    desc == null ? "" : desc, breadcrumb);
+        } catch (Throwable ignored) {
+            // 记退出原因本身绝不能影响启动
+        }
+    }
+
+    /** ApplicationExitInfo.REASON_* 原始值，避免低版本编译/运行问题。 */
+    private static boolean isAbnormalExit(int reason) {
+        switch (reason) {
+            case 2:  // SIGNALED 被信号杀
+            case 3:  // LOW_MEMORY 内存不够被系统杀
+            case 4:  // CRASH Java 崩（与 crash 日志互证）
+            case 5:  // CRASH_NATIVE 原生崩
+            case 6:  // ANR 卡死无响应
+            case 7:  // INITIALIZATION_FAILURE 初始化失败
+            case 9:  // EXCESSIVE_RESOURCE_USAGE 资源用太多被杀
+            case 12: // DEPENDENCY_DIED 依赖进程死了
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static String exitReasonText(int reason) {
+        switch (reason) {
+            case 2: return "被系统信号杀掉";
+            case 3: return "内存不够，被系统杀掉";
+            case 4: return "程序报错崩溃";
+            case 5: return "原生层崩溃（播放器/爬虫等底层）";
+            case 6: return "卡死无响应，被系统杀掉";
+            case 7: return "初始化失败";
+            case 9: return "资源用得太多，被系统杀掉";
+            case 12: return "依赖的进程死了";
+            default: return "异常退出（原因码 " + reason + "）";
+        }
+    }
+
+    private static void writeExitLog(String reasonText, long exitTs,
+                                     String systemDesc, String breadcrumb) {
+        File dir = logDir;
+        if (dir == null) return;
+        try {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            Date when = exitTs > 0 ? new Date(exitTs) : new Date();
+            File file = new File(dir, EXIT_PREFIX
+                    + FILE_TIME_FORMAT.get().format(when) + CRASH_SUFFIX);
+            StringBuilder sb = new StringBuilder();
+            sb.append("上次退出记录\n");
+            sb.append("退出时间: ").append(new SimpleDateFormat(
+                    "yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(when)).append('\n');
+            sb.append("死因: ").append(reasonText).append('\n');
+            if (!systemDesc.isEmpty()) {
+                sb.append("系统说明: ").append(systemDesc).append('\n');
+            }
+            if (!breadcrumb.isEmpty()) {
+                sb.append("死时停在哪一步:\n").append(breadcrumb).append('\n');
+            } else {
+                sb.append("死时停在哪一步: 没留下面包屑（不在详情/起播，或已正常回首页）\n");
+            }
+            Context context = appContext;
+            if (context != null) {
+                sb.append("设备: ").append(Build.MANUFACTURER).append(' ')
+                        .append(Build.MODEL).append('\n');
+                sb.append("系统: Android ").append(Build.VERSION.RELEASE)
+                        .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
+            }
+            try (Writer w = new OutputStreamWriter(
+                    new FileOutputStream(file, false), StandardCharsets.UTF_8)) {
+                w.write(sb.toString());
+            }
+            purgeOldExitLogsQuietly();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void purgeOldExitLogsQuietly() {
+        File dir = logDir;
+        if (dir == null) return;
+        File[] files = dir.listFiles((d, name) ->
+                name.startsWith(EXIT_PREFIX) && name.endsWith(CRASH_SUFFIX));
+        if (files == null || files.length <= CRASH_LOG_MAX_COUNT) return;
+        List<File> list = new ArrayList<>(Arrays.asList(files));
+        Collections.sort(list, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        for (int i = CRASH_LOG_MAX_COUNT; i < list.size(); i++) {
+            //noinspection ResultOfMethodCallIgnored
+            list.get(i).delete();
+        }
     }
 
     private static File resolveLogDir(Context context) {
@@ -299,7 +500,9 @@ public final class DiagnosticLogger {
         if (files == null) return result;
         for (File f : files) {
             if (!f.isFile() || f.length() == 0) continue;
-            result.add(new LogFile(f, f.getName().startsWith(CRASH_PREFIX)));
+            if (BREADCRUMB_FILE.equals(f.getName())) continue; // 面包屑不是日志
+            result.add(new LogFile(f, f.getName().startsWith(CRASH_PREFIX)
+                    || f.getName().startsWith(EXIT_PREFIX)));
         }
         Collections.sort(result, (a, b) -> Long.compare(b.getLastModified(), a.getLastModified()));
         return result;

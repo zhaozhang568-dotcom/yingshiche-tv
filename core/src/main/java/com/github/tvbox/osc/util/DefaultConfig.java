@@ -186,34 +186,8 @@ public class DefaultConfig {
     }
 
     public static String checkReplaceProxy(String urlOri) {
-        if (urlOri == null) return null;
-        String address = ControlManager.get().getAddress(true);
-        if (address == null || address.isEmpty()) return urlOri;
         if (urlOri.startsWith("proxy://"))
-            return urlOri.replace("proxy://", address + "proxy?");
-        // 解析/聚合常把别家壳的本地代理端口写死（如 127.0.0.1:12360/proxy?do=…），
-        // 本壳代理在 9978，照原样喂播放器必然连接被拒。只认本机 /proxy 路径，
-        // 参数原样保留；弹幕/Node 等本机其它路径不碰。
-        java.util.regex.Matcher m = Pattern.compile(
-                "^(https?://)(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?(/proxy\\?.*)$",
-                Pattern.CASE_INSENSITIVE).matcher(urlOri);
-        if (m.matches()) {
-            // 聚合代理参数里带真地址（h=https://…/index.m3u8）时直接用真地址，
-            // 本壳代理不认 do=tencent 这类动作，绕进去只会回 500。
-            try {
-                String query = m.group(4).substring(m.group(4).indexOf('?') + 1);
-                for (String pair : query.split("&")) {
-                    int eq = pair.indexOf('=');
-                    if (eq <= 0) continue;
-                    String k = pair.substring(0, eq);
-                    if (!k.equals("h") && !k.equals("u") && !k.equals("url")) continue;
-                    String v = java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
-                    if ((v.startsWith("http://") || v.startsWith("https://"))
-                            && v.contains(".m3u8")) return v;
-                }
-            } catch (Throwable ignored) {}
-            return address + m.group(4).substring(1);
-        }
+            return urlOri.replace("proxy://", ControlManager.get().getAddress(true) + "proxy?");
         return urlOri;
     }
 

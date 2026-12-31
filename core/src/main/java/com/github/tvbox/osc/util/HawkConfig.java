@@ -61,7 +61,6 @@ public class HawkConfig {
     public static final String LIVE_WEB_HEADER = "live_web_header";
     public static final String DEFAULT_LOAD_LIVE = "DEFAULT_LOAD_LIVE";
     public static final String SEARCH_HISTORY = "search_history";
-    public static final String REMOTE_TVBOX = "remote_tvbox_host";
     public static final String DANMU_OPEN = "danmu_open";
     public static final String DANMU_MAX_LINE = "danmu_max_line";
     public static final String DANMU_SPEED = "danmu_speed";
@@ -77,19 +76,7 @@ public class HawkConfig {
     public static final String DANMU_GRADIENT_DIRECTION = "danmu_gradient_direction";
     public static final String DANMU_FONT = "danmu_font";
     public static final String DANMU_BOLD = "danmu_bold";
-    public static final String DANMU_SHOW_BOTTOM = "danmu_show_bottom";
-    public static final String DANMU_SHOW_TOP = "danmu_show_top";
-    public static final String DANMU_SHOW_SCROLL = "danmu_show_scroll";
-    public static final String DANMU_SHOW_REVERSE = "danmu_show_reverse";
     public static final String DANMU_STROKE_STYLE = "danmu_stroke_style";
-    public static final String DANMU_EFFECT_ENABLED = "danmu_effect_enabled";
-    public static final String DANMU_EFFECT_STEP = "danmu_effect_step";
-    public static final String DANMU_EFFECT_HEART = "danmu_effect_heart";
-    public static final String DANMU_EFFECT_BLOSSOM = "danmu_effect_blossom";
-    public static final String DANMU_EFFECT_BADGE = "danmu_effect_badge";
-    public static final String DANMU_EFFECT_AURORA = "danmu_effect_aurora";
-    public static final String DANMU_EFFECT_CANDY = "danmu_effect_candy";
-    public static final String DANMU_EFFECT_SWORD = "danmu_effect_sword";
     public static final String DANMU_API = "danmu_api";
     /** 弹幕渲染引擎：0 = 逐帧引擎（默认），1 = 旧引擎 DFM */
     public static final String DANMU_ENGINE = "danmu_engine";
