@@ -3946,6 +3946,16 @@ public class SettingsActivity extends TvActivity {
     /** 当前接口自定义名：先接口列表，再接口历史（名\t地址），都没有返回空。 */
     private String currentApiName(List<String> lines, String cur) {
         if (cur == null || cur.isEmpty()) return "";
+        // 登录生成的「影视车」接口是集合地址，加载后当前接口会切到
+        // 集合第一条线路，显示名跟着变成线路名。来源行还是影视车时
+        // 当前接口显示恢复成影视车，不改线路本身的名字与地址。
+        String source = Prefs.str(HawkConfig.API_LINE_SOURCE, "");
+        if (!source.isEmpty() && !source.equals(cur)) {
+            for (String line : lines)
+                if (source.equals(HistoryHelper.getApiLineUrl(line))
+                        && "影视车".equals(HistoryHelper.getApiLineName(line)))
+                    return "影视车";
+        }
         for (String line : lines)
             if (cur.equals(HistoryHelper.getApiLineUrl(line)))
                 return HistoryHelper.getApiLineName(line);
@@ -4232,6 +4242,7 @@ public class SettingsActivity extends TvActivity {
                             }
                             ls.add(HistoryHelper.buildApiLine(name, r[2]));
                             Hawk.put(HawkConfig.API_LINE_LIST, new ArrayList<>(ls));
+                            Hawk.put(HawkConfig.API_LINE_SOURCE, "");
                             Hawk.put(HawkConfig.API_URL, r[2]);
                             markChanged();
                             backToRightList();
@@ -4381,13 +4392,7 @@ public class SettingsActivity extends TvActivity {
             rows.add(new Row("提示", "不支持猫源接口，请换普通接口", null));
         }
         // 底部当前接口卡（照 A TvApiPane）：标题+名·地址+说明
-        String curName = "";
-        for (String line : lines) {
-            if (cur.equals(HistoryHelper.getApiLineUrl(line))) {
-                curName = HistoryHelper.getApiLineName(line);
-                break;
-            }
-        }
+        String curName = currentApiName(lines, cur);
         Row currentCard = new Row("当前接口", "", null).kind(ROW_CURRENT);
         currentCard.sub = cur.isEmpty() ? "还没选择接口"
                 : (TextUtils.isEmpty(curName)
