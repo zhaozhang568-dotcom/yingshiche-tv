@@ -400,7 +400,15 @@ public class MainActivity extends TvActivity {
         // 接口管理/设置里改了接口地址回来：首页还展示旧接口就切过去刷新。
         // 旧版只在分类为空时重载，改完接口回来分类海报还是旧的（假刷新）。
         String currentApi = Hawk.get(HawkConfig.API_URL, "");
-        if (!currentApi.equals(shownApiUrl) && !configLoading) {
+        // 设置里标记的强制刷新回首页就消费：接口管理入口进设置不走
+        // startActivityForResult，只靠 onActivityResult 会把标记晾着，
+        // 回来分类不空也不重载，强制刷新等于没生效。经导航进设置时
+        // onActivityResult 先于 onResume 已消费并清标记，这里不会重复。
+        boolean forcePending = Prefs.bool("ysc_force_refresh_pending", false);
+        if (forcePending) {
+            Hawk.put("ysc_force_refresh_pending", false);
+            rootFrame.post(() -> reloadConfig(true));
+        } else if (!currentApi.equals(shownApiUrl) && !configLoading) {
             switchApiUi(shownApiUrl, currentApi);
         } else if (homeRefreshPending && !configLoading) {
             rootFrame.post(this::reloadConfig);
