@@ -522,6 +522,7 @@ final class PlayResolve {
         // 本地代理 do=tencent 这类地址靠当前播放站源找爬虫处理器：
         // 不记 sourceKey 时 proxyLocal 只能落首页源，首页源不是当前源
         // 的盒子上处理器找不到，本地代理直接 404（EXO/MPV 都一样）。
+        lastSourceKey = sourceKey == null ? "" : sourceKey;
         try {
             if (!TextUtils.isEmpty(sourceKey))
                 ApiConfig.get().setCurrentPlaySourceKey(sourceKey);
@@ -627,30 +628,16 @@ final class PlayResolve {
                 Map<String, String> candidateHeaders =
                         mergeDeliveryHeaders(mainHeaders, parsedHeaders);
                 applyLoopbackProxyFormat(candidate, candidateHeaders);
-                // JSON 并发抢答只认第一个非空地址，不验活：赢家给的
-                // 本地代理地址在有些盒子上直接 404（处理器没挂上），
-                // 接受了就 EXO 出错、重解析还是它、切 MPV 同地址
-                // 还是 404。本地地址先探活，404 就当没解析成，
-                // 落到网页嗅探（默认解析器）兜底。远程地址不探，
-                // 防一次性签名地址被探活请求烧掉。
-                probeLoopback(main, token, candidate, candidateHeaders, ok -> {
-                    if (token.cancelled()) return;
-                    if (ok) {
-                        resolved.from = "源解析".equals(parsedFrom)
-                                && !"源解析".equals(sniffFirstName)
-                                ? sniffFirstName
-                                : (parsedFrom == null ? "" : parsedFrom);
-                        resolved.url = candidate;
-                        resolved.headers = candidateHeaders;
-                        applyUrlAuth(resolved);
-                        cb.onDone(resolved, null, false);
-                    } else {
-                        startSniff(activity, main, token, resolved,
-                                pageUrl, parserPlayUrl, mainHeaders, click,
-                                sourceKey, interactive, stage, urlHeaders,
-                                sniffFirstName, cb);
-                    }
-                });
+                // 播放器当门槛：短地址/12360没监听也先喂播放器，
+                // 不探活拦截落嗅探；播放器拒绝后 Detail 换下一候选。
+                resolved.from = "源解析".equals(parsedFrom)
+                        && !"源解析".equals(sniffFirstName)
+                        ? sniffFirstName
+                        : (parsedFrom == null ? "" : parsedFrom);
+                resolved.url = candidate;
+                resolved.headers = candidateHeaders;
+                applyUrlAuth(resolved);
+                cb.onDone(resolved, null, false);
                 return;
             }
             startSniff(activity, main, token, resolved,
@@ -826,14 +813,48 @@ final class PlayResolve {
         return false;
     }
 
-    /** 赢家地址判定（照默影视）：长度 >40、不等于页面；
-     *  本机 /proxy 空壳可短，但 TCP 必须就绪。 */
+    /** 播放器当门槛：非空且不等于页面就喂播放器，短地址与
+     *  12360没监听都不直接落嗅探；拒绝后换下一候选。 */
     static boolean isWinnerUrl(String candidate, String pageUrl) {
         if (TextUtils.isEmpty(candidate)) return false;
-        String u = candidate.trim();
-        if (u.equals(pageUrl)) return false;
-        if (isLoopbackProxy(u)) return tcpReady(u);
-        return u.length() > 40;
+        return !candidate.trim().equals(pageUrl);
+    }
+
+    static final class Alternate {
+        String url = "";
+        String from = "";
+        Map<String, String> headers = new HashMap<>();
+    }
+
+    private static volatile Map<String, String> lastMainHeaders;
+    private static volatile String lastSourceKey = "";
+    private static volatile String lastPageUrl = "";
+
+    static String diagSnapshot() { return JsonParallel.LAST_DIAG; }
+
+    /** 播放器拒绝后取下一候选（后台收集的替补），跳过已试地址。 */
+    static Alternate nextAlternate(java.util.Set<String> triedUrls) {
+        synchronized (JsonParallel.LAST_ALTERNATES) {
+            for (JSONObject r : JsonParallel.LAST_ALTERNATES) {
+                String u = r.optString("url", "").trim();
+                if (u.isEmpty() || u.equals(lastPageUrl)) continue;
+                String full = attachSiteKey(normalizeUrl(
+                        r.optString("playUrl", "") + normalizeUrl(u)),
+                        lastSourceKey);
+                if (triedUrls != null && triedUrls.contains(full)) continue;
+                Alternate alt = new Alternate();
+                alt.url = full;
+                alt.from = r.optString("jxFrom", "");
+                alt.headers = mergeDeliveryHeaders(lastMainHeaders, headers(r));
+                applyLoopbackProxyFormat(alt.url, alt.headers);
+                Resolved tmp = new Resolved();
+                tmp.url = alt.url; tmp.headers = alt.headers;
+                applyUrlAuth(tmp);
+                alt.url = tmp.url; alt.headers = tmp.headers;
+                return alt;
+            }
+        }
+        return null;
     }
 
     /**
@@ -886,6 +907,8 @@ final class PlayResolve {
                                   String playUrl, ParseBean only, String flag,
                                   Map<String, String> mainHeaders,
                                   StageListener stage, JsonCallback cb) {
+        lastMainHeaders = mainHeaders;
+        lastPageUrl = pageUrl;
         LinkedHashMap<String, String> jx = new LinkedHashMap<>();
         Map<String, Map<String, String>> jxHeaders = new HashMap<>();
         List<ParseBean> extBeans = new ArrayList<>();
@@ -957,9 +980,7 @@ final class PlayResolve {
                     JSONObject r = JsonParallel.parse(jx, pageUrl, jxHeaders);
                     if (r != null) {
                         String u = r.optString("url", "");
-                        if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)
-                                && (u.trim().length() > 40
-                                    || isLoopbackProxy(u))) {
+                        if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)) {
                             parsedUrl = normalizeUrl(
                                     r.optString("playUrl", "") + normalizeUrl(u));
                             parsedHeaders = headers(r);
@@ -989,7 +1010,9 @@ final class PlayResolve {
                             .append(" len=").append(u.trim().length())
                             .append(isLoopbackProxy(u)
                                     ? " 12360tcp=" + (tcpReady(u) ? "通" : "不通")
-                                    : (u.trim().length() > 40 ? " 可赢" : " 短/空"));
+                                            + " 喂播放器"
+                                    : (u.trim().isEmpty() ? " 空"
+                                            : " 喂播放器"));
                     if (!TextUtils.isEmpty(u) && isWinnerUrl(u, pageUrl)) {
                         parsedUrl = normalizeUrl(payload.optString("playUrl",
                                 r.optString("playUrl", "")) + normalizeUrl(u));

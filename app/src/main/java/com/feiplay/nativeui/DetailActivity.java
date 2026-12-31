@@ -322,6 +322,9 @@ public class DetailActivity extends TvActivity {
     private String preloadUrl = null;
     private String preloadFrom = ""; // 预载集解析来自，接力起播时才提示
     private String lastParseDiag = ""; // 诊断版：候选type/返回形态/赢家，状态行常驻
+    private final java.util.Set<String> triedCandidateUrls =
+            new java.util.HashSet<>();
+    private String lastPlayerReject = "";
     private String preloadDanmakuUrl = "";
     private Map<String, String> preloadHeaders = null;
     private boolean preloadResolving = false;
@@ -6184,6 +6187,37 @@ public class DetailActivity extends TvActivity {
                     playEpisode(episodeIndex, true);
                     return;
                 }
+                // 播放器当门槛：拒绝就换下一候选，不直接报错/重解析同一赢家。
+                if (episodeIndex >= 0 && player != null) {
+                    lastPlayerReject = "播放器拒绝 code=" + e.errorCode
+                            + " " + e.getErrorCodeName();
+                    PlayResolve.Alternate alt =
+                            PlayResolve.nextAlternate(triedCandidateUrls);
+                    if (alt != null) {
+                        triedCandidateUrls.add(alt.url);
+                        long pos = Math.max(0, player.getCurrentPosition());
+                        if (pos > 3000) {
+                            resumePos = pos;
+                            resumeForEpisode = episodeIndex;
+                        }
+                        Movie.Video.UrlBean.UrlInfo.InfoBean ep =
+                                eps.get(episodeIndex);
+                        startPlayback(alt.url, alt.headers, ep);
+                        showParseFrom(alt.from);
+                        String diag = PlayResolve.diagSnapshot();
+                        statusTv.setMaxLines(14);
+                        statusTv.setEllipsize(null);
+                        statusTv.setText(lastPlayerReject + "，换候选:"
+                                + (TextUtils.isEmpty(alt.from) ? "?" : alt.from)
+                                + "\n" + (diag.isEmpty() ? lastParseDiag : diag));
+                        if (chromeStatus != null && fullscreen) {
+                            chromeStatus.setText(lastPlayerReject
+                                    + "，换候选:" + alt.from);
+                            chromeStatus.setVisibility(View.VISIBLE);
+                        }
+                        return;
+                    }
+                }
                 // 出错恢复阶梯（照上游）：先等播放器自己恢复一小会儿，
                 // 不行同源同线路重新解析一次，再不行按自动换源开关换源；
                 // 开关关才弹错提示手动。防无限重试：每阶只走一次，
@@ -6952,6 +6986,8 @@ public class DetailActivity extends TvActivity {
         Movie.Video.UrlBean.UrlInfo.InfoBean ep = eps.get(idx);
         String flag = lines().get(lineIndex).flag;
         lastParseDiag = "";
+        lastPlayerReject = "";
+        triedCandidateUrls.clear();
         statusTv.setText("正在解析「" + ep.name + "」…");
         syncDock();
         Runnable rollback = () -> {
@@ -7062,6 +7098,7 @@ public class DetailActivity extends TvActivity {
                         externalSubs.clear();
                         externalSubs.addAll(resolved.subs);
                         episodeDanmakuUrl = resolved.danmakuUrl;
+                        triedCandidateUrls.add(resolved.url);
                         startPlayback(resolved.url, resolved.headers, ep);
                         showParseFrom(resolved.from);
                     });
@@ -7778,7 +7815,9 @@ public class DetailActivity extends TvActivity {
         final long resumeAt = pos;
         if (errorStage == 0) {
             errorStage = 1;
-            String msg = "播放出错，正在恢复…";
+            String msg = (lastPlayerReject.isEmpty() ? "播放出错"
+                    : lastPlayerReject) + "，无替补候选，正在恢复…"
+                    + (lastParseDiag.isEmpty() ? "" : "\n" + lastParseDiag);
             playErrorText = msg;
             if (statusTv != null) statusTv.setText(msg);
             if (errorRecoverRunnable != null)
@@ -7811,7 +7850,9 @@ public class DetailActivity extends TvActivity {
         }
         if (errorStage == 1) {
             errorStage = 2;
-            String msg = "播放出错，正在重新解析…";
+            String msg = (lastPlayerReject.isEmpty() ? "播放出错"
+                    : lastPlayerReject) + "，正在重新解析…"
+                    + (lastParseDiag.isEmpty() ? "" : "\n" + lastParseDiag);
             playErrorText = msg;
             if (statusTv != null) statusTv.setText(msg);
             resumePos = resumeAt;

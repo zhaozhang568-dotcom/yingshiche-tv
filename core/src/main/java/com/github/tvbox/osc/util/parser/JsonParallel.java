@@ -38,6 +38,10 @@ public class JsonParallel {
 
     /** 诊断版：上一轮每候选返回形态（host+path打码、无query/token）。 */
     public static volatile String LAST_DIAG = "";
+    /** 播放器当门槛：首个可喂地址先起播，其余候选后台继续收集，
+     *  播放器拒绝时上层从这里换下一个，不直接报错/落嗅探。 */
+    public static final List<JSONObject> LAST_ALTERNATES =
+            java.util.Collections.synchronizedList(new ArrayList<>());
 
     private static final Set<Call> ACTIVE_CALLS = ConcurrentHashMap.newKeySet();
     private static final Set<Future<?>> ACTIVE_FUTURES = ConcurrentHashMap.newKeySet();
@@ -51,6 +55,7 @@ public class JsonParallel {
      *  解析地址没 "?" 时 mixUrl 会把 ext 整个丢掉，4K 带残缺头请求。 */
     public static JSONObject parse(LinkedHashMap<String, String> jx, String url,
                                    Map<String, Map<String, String>> reqHeadersByName) {
+        LAST_ALTERNATES.clear();
         if (jx == null || jx.isEmpty() || url == null) return new JSONObject();
         int threads = android.os.Process.is64Bit() ? 5 : 4;
         ThreadPoolExecutor executor = new ThreadPoolExecutor(threads, threads, 0,
@@ -69,6 +74,7 @@ public class JsonParallel {
         JSONObject emptyResult = null;
         List<Call> calls = new ArrayList<>();
         List<String> diagLines = java.util.Collections.synchronizedList(new ArrayList<>());
+        boolean[] handedOff = {false};
         Set<String> diagDone = ConcurrentHashMap.newKeySet();
         try {
             for (final String jxName : jx.keySet()) {
@@ -132,13 +138,18 @@ public class JsonParallel {
                 } catch (Throwable th) {
                     SpiderDebug.log(th);
                 }
-                // 赢家收紧（照默影视）：空、等于页面、短垃圾地址都不赢，
-                // 继续等别的候选，不让垃圾抢赢取消真正的 4K。
-                // 本机 /proxy 空壳（如 12360）例外认长度，但要 TCP 就绪。
+                // 播放器当门槛：非空且不等于页面的地址都先喂播放器，
+                // 短地址/12360没监听不因长度或TCP直接落嗅探；
+                // 播放器拒绝后上层换后台收集的下一候选。
                 if (result != null && result.length() > 0) {
-                    if (isWinner(result.optString("url", ""), url)) {
+                    if (isPlausible(result.optString("url", ""), url)) {
                         LAST_DIAG = buildDiag(jx, diagLines, diagDone,
                                 result.optString("jxFrom", ""));
+                        handedOff[0] = true;
+                        collectAlternatesAsync(completion, futures, calls,
+                                executor, jx, diagLines, diagDone, url,
+                                result.optString("jxFrom", ""), deadline,
+                                futures.size() - i - 1);
                         return result;
                     }
                     if (emptyResult == null) emptyResult = result;
@@ -147,23 +158,76 @@ public class JsonParallel {
         } catch (Throwable th) {
             SpiderDebug.log(th);
         } finally {
-            synchronized (calls) {
-                for (Call call : calls) {
-                    call.cancel();
-                    ACTIVE_CALLS.remove(call);
+            if (!handedOff[0]) {
+                synchronized (calls) {
+                    for (Call call : calls) {
+                        call.cancel();
+                        ACTIVE_CALLS.remove(call);
+                    }
                 }
+                for (Future<JSONObject> future : futures) {
+                    future.cancel(true);
+                    ACTIVE_FUTURES.remove(future);
+                }
+                executor.shutdownNow();
             }
-            for (Future<JSONObject> future : futures) {
-                future.cancel(true);
-                ACTIVE_FUTURES.remove(future);
-            }
-            executor.shutdownNow();
         }
         LAST_DIAG = buildDiag(jx, diagLines, diagDone, "");
         if (emptyResult != null) return emptyResult;
         return new JSONObject();
     }
 
+
+
+    static boolean isPlausible(String candidate, String pageUrl) {
+        if (candidate == null) return false;
+        String u = candidate.trim();
+        return !u.isEmpty() && !u.equals(pageUrl);
+    }
+
+    /** 首个可喂地址起播后，后台继续收其余候选作替补（不取消请求），
+     *  播放器拒绝时换下一个；到截止时间或全部返回后收尾。 */
+    private static void collectAlternatesAsync(
+            CompletionService<JSONObject> completion,
+            List<Future<JSONObject>> futures, List<Call> calls,
+            ThreadPoolExecutor executor,
+            LinkedHashMap<String, String> jx, List<String> diagLines,
+            Set<String> diagDone, String pageUrl, String winner,
+            long deadline, int remaining) {
+        Thread t = new Thread(() -> {
+            try {
+                for (int i = 0; i < remaining; i++) {
+                    long waitMs = TimeUnit.NANOSECONDS.toMillis(
+                            deadline - System.nanoTime());
+                    if (waitMs <= 0) break;
+                    Future<JSONObject> done = completion.poll(waitMs,
+                            TimeUnit.MILLISECONDS);
+                    if (done == null) break;
+                    JSONObject r = null;
+                    try { r = done.get(); } catch (Throwable ignored) {}
+                    if (r != null && isPlausible(r.optString("url", ""), pageUrl))
+                        LAST_ALTERNATES.add(r);
+                    LAST_DIAG = buildDiag(jx, diagLines, diagDone, winner);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                LAST_DIAG = buildDiag(jx, diagLines, diagDone, winner);
+                synchronized (calls) {
+                    for (Call call : calls) {
+                        call.cancel();
+                        ACTIVE_CALLS.remove(call);
+                    }
+                }
+                for (Future<JSONObject> f : futures) {
+                    f.cancel(true);
+                    ACTIVE_FUTURES.remove(f);
+                }
+                executor.shutdownNow();
+            }
+        }, "json-alternates");
+        t.setDaemon(true);
+        t.start();
+    }
 
     private static String buildDiag(LinkedHashMap<String, String> jx,
                                     List<String> lines, Set<String> done,
@@ -205,8 +269,8 @@ public class JsonParallel {
         if (u.isEmpty()) verdict = rawUrl.isEmpty() ? "空" : "被判空";
         else if (u.equals(pageUrl)) verdict = "等于页面";
         else if (isLoopbackProxy(u))
-            verdict = "12360tcp=" + (tcpReady(u) ? "通" : "不通");
-        else verdict = u.length() > 40 ? "可赢" : "短<=40";
+            verdict = "12360tcp=" + (tcpReady(u) ? "通" : "不通") + " 喂播放器";
+        else verdict = u.length() > 40 ? "喂播放器" : "短<=40 喂播放器";
         StringBuilder sb = new StringBuilder();
         sb.append(name).append(" http").append(http).append(" ")
                 .append(hostPath(rawUrl.isEmpty() ? u : rawUrl))
