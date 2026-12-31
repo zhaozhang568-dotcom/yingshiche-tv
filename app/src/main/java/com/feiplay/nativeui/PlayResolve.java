@@ -78,6 +78,64 @@ final class PlayResolve {
         }
     }
 
+    /** 交付失败过的解析候选（解析器名）：同集重解析时排除，
+     *  不再同一赢家循环。10 分钟过期，手动刷新后自然恢复。 */
+    private static final Map<String, Long> FAILED_CANDIDATES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static String candidateKey(String sourceKey, String pageUrl,
+                                       String flag) {
+        return (sourceKey == null ? "" : sourceKey) + "\n"
+                + (flag == null ? "" : flag) + "\n"
+                + (pageUrl == null ? "" : pageUrl);
+    }
+
+    static void markFailedCandidate(String sourceKey, String pageUrl,
+                                    String flag, String name) {
+        if (TextUtils.isEmpty(name) || TextUtils.isEmpty(pageUrl)) return;
+        FAILED_CANDIDATES.put(candidateKey(sourceKey, pageUrl, flag)
+                + "\n" + name.trim(), System.currentTimeMillis());
+    }
+
+    private static java.util.Set<String> excludedCandidates(String key) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, Long> e : FAILED_CANDIDATES.entrySet()) {
+            if (now - e.getValue() > 10 * 60_000L) {
+                FAILED_CANDIDATES.remove(e.getKey());
+            } else if (e.getKey().startsWith(key + "\n")) {
+                out.add(e.getKey().substring(key.length() + 1));
+            }
+        }
+        return out;
+    }
+
+    /** 最近一次交付成功的解析候选（按站源）：播放器出错重解析时
+     *  把它排除，换下一候选，不再同一赢家循环。 */
+    private static final Map<String, String[]> LAST_CANDIDATE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static void rememberCandidate(String sourceKey, String pageUrl,
+                                          String flag, String name) {
+        if (TextUtils.isEmpty(name)) return;
+        LAST_CANDIDATE.put(sourceKey == null ? "" : sourceKey,
+                new String[]{candidateKey(sourceKey, pageUrl, flag),
+                        name.trim()});
+    }
+
+    static void markLastCandidateFailed(String sourceKey) {
+        String[] last = LAST_CANDIDATE.get(sourceKey == null ? "" : sourceKey);
+        if (last == null) return;
+        FAILED_CANDIDATES.put(last[0] + "\n" + last[1],
+                System.currentTimeMillis());
+    }
+
+    static boolean isSecondStage(JSONObject raw, String url) {
+        if (raw != null && (raw.optInt("parse", 0) == 1
+                || raw.optInt("jx", 0) == 1)) return true;
+        return url != null && url.startsWith("video://");
+    }
+
     static final class Quality {
         final String name;
         final String url;
@@ -548,20 +606,72 @@ final class PlayResolve {
                 final ParseBean only = named;
                 if (stage != null) stage.onStage("json");
                 jsonParse(main, token, pageUrl, "", only, result.optString("flag", ""),
-                        (parsedUrl, parsedHeaders, parsedFrom) -> {
+                        excludedCandidates(candidateKey(sourceKey, pageUrl,
+                                result.optString("flag", ""))),
+                        (parsedUrl, parsedHeaders, parsedFrom, parsedRaw) -> {
                             if (token.cancelled()) return;
-                            if (!TextUtils.isEmpty(parsedUrl)) {
-                                resolved.from = TextUtils.isEmpty(parsedFrom)
-                                        ? only.getName() : parsedFrom;
-                                resolved.url = attachSiteKey(
-                                        normalizeUrl(parsedUrl), sourceKey);
-                                resolved.headers = parsedHeaders == null
-                                        ? new HashMap<>() : parsedHeaders;
-                                applyUrlAuth(resolved);
-                                cb.onDone(resolved, null, false);
-                            } else {
+                            if (TextUtils.isEmpty(parsedUrl)) {
                                 cb.onDone(null, "指定解析器没返回播放地址，换一条线路", true);
+                                return;
                             }
+                            Map<String, String> merged = new LinkedHashMap<>();
+                            if (mainHeaders != null) merged.putAll(mainHeaders);
+                            if (parsedHeaders != null) {
+                                for (Map.Entry<String, String> e
+                                        : parsedHeaders.entrySet())
+                                    putHeader(merged, e.getKey(), e.getValue());
+                            }
+                            String fromName = TextUtils.isEmpty(parsedFrom)
+                                    ? only.getName() : parsedFrom;
+                            if (isSecondStage(parsedRaw, parsedUrl)) {
+                                // 指定解析器返回 parse/jx：二段嗅探
+                                if (stage != null) stage.onStage("sniff");
+                                String rawPlayUrl = parsedRaw == null ? ""
+                                        : parsedRaw.optString("playUrl", "").trim();
+                                String sniffPage = normalizeUrl(parsedUrl);
+                                if (rawPlayUrl.startsWith("http")
+                                        && !sniffPage.startsWith(rawPlayUrl))
+                                    sniffPage = rawPlayUrl + sniffPage;
+                                String rawClick = parsedRaw == null ? ""
+                                        : parsedRaw.optString("click", "");
+                                List<WebSniffer.Candidate> one = new ArrayList<>();
+                                one.add(new WebSniffer.Candidate(sniffPage,
+                                        merged, TextUtils.isEmpty(rawClick)
+                                        ? click : rawClick, fromName));
+                                Runnable cancel = WebSniffer.sniffCandidates(
+                                        activity, one, sourceKey, interactive,
+                                        (sniffedUrl, sniffedHeaders,
+                                         sniffedFrom, error) -> {
+                                            if (token.cancelled()) return;
+                                            if (!TextUtils.isEmpty(sniffedUrl)) {
+                                                rememberCandidate(sourceKey,
+                                                        pageUrl, flag, fromName);
+                                                resolved.from = fromName;
+                                                resolved.url = attachSiteKey(
+                                                        normalizeUrl(sniffedUrl),
+                                                        sourceKey);
+                                                resolved.headers =
+                                                        sniffedHeaders == null
+                                                        || sniffedHeaders.isEmpty()
+                                                        ? merged : sniffedHeaders;
+                                                applyUrlAuth(resolved);
+                                                cb.onDone(resolved, null, false);
+                                            } else {
+                                                cb.onDone(null,
+                                                        "指定解析器没返回播放地址，换一条线路",
+                                                        true);
+                                            }
+                                        });
+                                token.setCancelAction(cancel);
+                                return;
+                            }
+                            rememberCandidate(sourceKey, pageUrl, flag, fromName);
+                            resolved.from = fromName;
+                            resolved.url = attachSiteKey(
+                                    normalizeUrl(parsedUrl), sourceKey);
+                            resolved.headers = merged;
+                            applyUrlAuth(resolved);
+                            cb.onDone(resolved, null, false);
                         });
                 return;
             }
@@ -585,52 +695,112 @@ final class PlayResolve {
         // 两段成功都记指定解析器名，不记「源解析」。
         final String sniffFirstName = TextUtils.isEmpty(specifiedName)
                 ? "源解析" : specifiedName;
+        final java.util.Set<String> excluded = excludedCandidates(
+                candidateKey(sourceKey, pageUrl, flag));
+        final int[] attempts = {0};
+        final Runnable[] attemptRef = new Runnable[1];
         JsonCallback jsonCb =
-                (parsedUrl, parsedHeaders, parsedFrom) -> {
+                (parsedUrl, parsedHeaders, parsedFrom, parsedRaw) -> {
             if (token.cancelled()) return;
-            if (!TextUtils.isEmpty(parsedUrl)) {
-                String candidate = attachSiteKey(
-                        normalizeUrl(parsedUrl), sourceKey);
-                Map<String, String> candidateHeaders = parsedHeaders == null
-                        ? new HashMap<>() : parsedHeaders;
-                // JSON 并发抢答只认第一个非空地址，不验活：赢家给的
-                // 本地代理地址在有些盒子上直接 404（处理器没挂上），
-                // 接受了就 EXO 出错、重解析还是它、切 MPV 同地址
-                // 还是 404。本地地址先探活，404 就当没解析成，
-                // 落到网页嗅探（默认解析器）兜底。远程地址不探，
-                // 防一次性签名地址被探活请求烧掉。
-                probeLoopback(main, token, candidate, candidateHeaders, ok -> {
-                    if (token.cancelled()) return;
-                    if (ok) {
-                        resolved.from = "源解析".equals(parsedFrom)
-                                && !"源解析".equals(sniffFirstName)
-                                ? sniffFirstName
-                                : (parsedFrom == null ? "" : parsedFrom);
-                        resolved.url = candidate;
-                        resolved.headers = candidateHeaders;
-                        applyUrlAuth(resolved);
-                        cb.onDone(resolved, null, false);
-                    } else {
-                        startSniff(activity, main, token, resolved,
-                                pageUrl, parserPlayUrl, mainHeaders, click,
-                                sourceKey, interactive, stage, urlHeaders,
-                                sniffFirstName, userJxList, flag, onlyParser, cb);
-                    }
-                });
+            if (TextUtils.isEmpty(parsedUrl)) {
+                startSniff(activity, main, token, resolved,
+                        pageUrl, parserPlayUrl, mainHeaders, click,
+                        sourceKey, interactive, stage, urlHeaders,
+                        sniffFirstName, userJxList, flag, onlyParser, cb);
                 return;
             }
-            startSniff(activity, main, token, resolved,
-                    pageUrl, parserPlayUrl, mainHeaders, click,
-                    sourceKey, interactive, stage, urlHeaders,
-                    sniffFirstName, userJxList, flag, onlyParser, cb);
+            // 完整请求头：源头打底、解析返回的头覆盖（含 Cookie）
+            Map<String, String> candidateHeaders = new LinkedHashMap<>();
+            if (mainHeaders != null) candidateHeaders.putAll(mainHeaders);
+            if (parsedHeaders != null) {
+                for (Map.Entry<String, String> e : parsedHeaders.entrySet())
+                    putHeader(candidateHeaders, e.getKey(), e.getValue());
+            }
+            String fromName = "源解析".equals(parsedFrom)
+                    && !"源解析".equals(sniffFirstName)
+                    ? sniffFirstName
+                    : (parsedFrom == null ? "" : parsedFrom);
+            Runnable failCandidate = () -> {
+                // 交付失败：排除这个候选，换下一个解析候选再试；
+                // 候选耗尽才落网页嗅探，不再同一赢家循环。
+                if (!TextUtils.isEmpty(parsedFrom)) {
+                    excluded.add(parsedFrom);
+                    markFailedCandidate(sourceKey, pageUrl, flag, parsedFrom);
+                }
+                if (attempts[0] < 3 && attemptRef[0] != null) attemptRef[0].run();
+                else startSniff(activity, main, token, resolved,
+                        pageUrl, parserPlayUrl, mainHeaders, click,
+                        sourceKey, interactive, stage, urlHeaders,
+                        sniffFirstName, userJxList, flag, onlyParser, cb);
+            };
+            if (isSecondStage(parsedRaw, parsedUrl)) {
+                // 原始 JSON 带 parse/jx：照手机二段嗅探，解析页 =
+                // playUrl 前缀 + 地址，click/完整头一起带上。
+                if (stage != null) stage.onStage("sniff");
+                String rawPlayUrl = parsedRaw == null ? ""
+                        : parsedRaw.optString("playUrl", "").trim();
+                String sniffPage = normalizeUrl(parsedUrl);
+                if (rawPlayUrl.startsWith("http")
+                        && !sniffPage.startsWith(rawPlayUrl))
+                    sniffPage = rawPlayUrl + sniffPage;
+                String rawClick = parsedRaw == null ? ""
+                        : parsedRaw.optString("click", "");
+                List<WebSniffer.Candidate> one = new ArrayList<>();
+                one.add(new WebSniffer.Candidate(sniffPage, candidateHeaders,
+                        TextUtils.isEmpty(rawClick) ? click : rawClick,
+                        fromName));
+                Runnable cancel = WebSniffer.sniffCandidates(
+                        activity, one, sourceKey, interactive,
+                        (sniffedUrl, sniffedHeaders, sniffedFrom, error) -> {
+                            if (token.cancelled()) return;
+                            if (!TextUtils.isEmpty(sniffedUrl)) {
+                                rememberCandidate(sourceKey, pageUrl, flag,
+                                        parsedFrom);
+                                resolved.from = TextUtils.isEmpty(sniffedFrom)
+                                        ? fromName : sniffedFrom;
+                                resolved.url = attachSiteKey(
+                                        normalizeUrl(sniffedUrl), sourceKey);
+                                resolved.headers = sniffedHeaders == null
+                                        || sniffedHeaders.isEmpty()
+                                        ? candidateHeaders : sniffedHeaders;
+                                applyUrlAuth(resolved);
+                                cb.onDone(resolved, null, false);
+                            } else {
+                                failCandidate.run();
+                            }
+                        });
+                token.setCancelAction(cancel);
+                return;
+            }
+            String candidate = attachSiteKey(
+                    normalizeUrl(parsedUrl), sourceKey);
+            probeLoopback(main, token, candidate, candidateHeaders, ok -> {
+                if (token.cancelled()) return;
+                if (ok) {
+                    rememberCandidate(sourceKey, pageUrl, flag, parsedFrom);
+                    resolved.from = fromName;
+                    resolved.url = candidate;
+                    resolved.headers = candidateHeaders;
+                    applyUrlAuth(resolved);
+                    cb.onDone(resolved, null, false);
+                } else {
+                    failCandidate.run();
+                }
+            });
         };
-        if (skipJson) {
-            jsonCb.onResult(null, null, null);
-        } else if (userJxList) {
-            jsonParse(main, token, url, "", onlyParser, flag, jsonCb);
-        } else {
-            jsonParse(main, token, url, parserPlayUrl, jsonCb);
-        }
+        attemptRef[0] = () -> {
+            attempts[0]++;
+            if (skipJson) {
+                jsonCb.onResult(null, null, null, null);
+            } else if (userJxList) {
+                jsonParse(main, token, url, "", onlyParser, flag,
+                        excluded, jsonCb);
+            } else {
+                jsonParse(main, token, url, parserPlayUrl, null, "",
+                        excluded, jsonCb);
+            }
+        };
+        attemptRef[0].run();
     }
 
     /** 网页嗅探兜底（JSON 没解析成或本地地址探活 404 时走这里）。 */
@@ -717,15 +887,39 @@ final class PlayResolve {
                     || "::1".equals(host);
         } catch (Throwable ignored) {}
         if (!loopback) { cb.onResult(true); return; }
-        // 别家本机 /proxy（如 JAR 12360）不探活误杀：照壳子原样交付，
-        // 服务没起时刷新重试即可；探活 404 打去嗅探只会更慢更挂。
-        // 本壳 9978 仍探活，404 落嗅探兜底（保留 1.7.8 原行为）。
+        // 别家本机 /proxy（如 JAR 12360）不发 HTTP 探活误杀/烧地址：
+        // 只做 TCP 连接就绪判定（不发请求），端口没监听说明 jar
+        // 代理没起、地址喂 EXO 必出错，判失败换下一候选；
+        // 端口在听就原样交付。地址本身不改写、不换端口。
         try {
             URI uri = new URI(url);
             String path = uri.getPath();
             if (path != null && path.endsWith("/proxy")
                     && uri.getPort() != com.github.tvbox.osc.server.RemoteServer.serverPort) {
-                cb.onResult(true);
+                final int port = uri.getPort();
+                final String host = uri.getHost();
+                try {
+                    PARSE_POOL.execute(() -> {
+                        boolean ready = false;
+                        java.net.Socket socket = null;
+                        try {
+                            socket = new java.net.Socket();
+                            socket.connect(new java.net.InetSocketAddress(
+                                    host, port), 800);
+                            ready = true;
+                        } catch (Throwable ignored) {
+                        } finally {
+                            if (socket != null) try { socket.close(); }
+                            catch (Throwable ignored) {}
+                        }
+                        boolean result = ready;
+                        main.post(() -> {
+                            if (!token.cancelled()) cb.onResult(result);
+                        });
+                    });
+                } catch (Throwable e) {
+                    cb.onResult(true);
+                }
                 return;
             }
         } catch (Throwable ignored) {}
@@ -813,12 +1007,8 @@ final class PlayResolve {
     }
 
     private interface JsonCallback {
-        void onResult(String url, Map<String, String> headers, String from);
-    }
-
-    private static void jsonParse(Handler main, Token token, String pageUrl,
-                                  String playUrl, JsonCallback cb) {
-        jsonParse(main, token, pageUrl, playUrl, null, "", cb);
+        void onResult(String url, Map<String, String> headers, String from,
+                      JSONObject raw);
     }
 
     /**
@@ -829,9 +1019,15 @@ final class PlayResolve {
      */
     private static void jsonParse(Handler main, Token token, String pageUrl,
                                   String playUrl, ParseBean only, String flag,
+                                  java.util.Set<String> excluded,
                                   JsonCallback cb) {
+        if (excluded == null) excluded = java.util.Collections.emptySet();
         LinkedHashMap<String, String> jx = new LinkedHashMap<>();
         List<ParseBean> extBeans = new ArrayList<>();
+        if (only != null && excluded.contains(only.getName())) {
+            cb.onResult(null, null, null, null);
+            return;
+        }
         if (only != null) {
             if (only.getType() == 1) {
                 String u = only.getUrl();
@@ -840,15 +1036,17 @@ final class PlayResolve {
             } else if (only.getType() == 2 || only.getType() == 3) {
                 extBeans.add(only);
             } else if (only.getType() == 4) {
-                collectSuperParse(jx, extBeans, flag);
+                collectSuperParse(jx, extBeans, flag, excluded);
             }
         } else {
-            if (!TextUtils.isEmpty(playUrl) && playUrl.startsWith("http"))
+            if (!TextUtils.isEmpty(playUrl) && playUrl.startsWith("http")
+                    && !excluded.contains("源解析"))
                 jx.put("源解析", playUrl);
             try {
                 List<ParseBean> beans = ApiConfig.get().getParseBeanList();
                 if (beans != null) for (ParseBean bean : beans) {
                     if (bean == null) continue;
+                    if (excluded.contains(bean.getName())) continue;
                     if (bean.getType() == 1) {
                         String u = bean.getUrl();
                         if (TextUtils.isEmpty(u) || !u.startsWith("http")) continue;
@@ -861,12 +1059,13 @@ final class PlayResolve {
                 }
             } catch (Throwable ignored) {}
         }
-        if (jx.isEmpty() && extBeans.isEmpty()) { cb.onResult(null, null, null); return; }
+        if (jx.isEmpty() && extBeans.isEmpty()) { cb.onResult(null, null, null, null); return; }
         try {
         PARSE_POOL.execute(() -> {
             String parsedUrl = null;
             Map<String, String> parsedHeaders = null;
             String parsedFrom = null;
+            JSONObject parsedRaw = null;
             // 两段各自兜错：JSON 并发解析抛错不许连带插件解析器一起跳过
             // （旧版一个 try 包两段，第一段抛了第二段永远轮不到）。
             try {
@@ -874,11 +1073,17 @@ final class PlayResolve {
                     JSONObject r = JsonParallel.parse(jx, pageUrl);
                     if (r != null) {
                         String u = r.optString("url", "");
-                        if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)) {
-                            parsedUrl = normalizeUrl(
-                                    r.optString("playUrl", "") + normalizeUrl(u));
+                        boolean second = isSecondStage(r, u);
+                        if (!TextUtils.isEmpty(u)
+                                && (second || !u.equals(pageUrl))) {
+                            // 二段解析不拼 playUrl（上层嗅探时拼），
+                            // 直达地址才拼代理前缀（照旧）。
+                            parsedUrl = second ? normalizeUrl(u)
+                                    : normalizeUrl(r.optString("playUrl", "")
+                                            + normalizeUrl(u));
                             parsedHeaders = headers(r);
                             parsedFrom = r.optString("jxFrom", "");
+                            parsedRaw = r;
                         }
                     }
                 }
@@ -892,30 +1097,51 @@ final class PlayResolve {
                     JSONObject data = r.optJSONObject("data");
                     JSONObject payload = !TextUtils.isEmpty(r.optString("url", ""))
                             ? r : (data != null ? data : r);
+                    // 原始 JSON 保留：顶层与 data 合并，parse/jx/
+                    // playUrl/click/完整头都不丢。
+                    JSONObject raw = new JSONObject(r.toString());
+                    java.util.Iterator<String> pk = payload.keys();
+                    while (pk.hasNext()) {
+                        String k = pk.next();
+                        raw.put(k, payload.opt(k));
+                    }
                     String u = payload.optString("url", "");
-                    if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)) {
-                        parsedUrl = normalizeUrl(payload.optString("playUrl",
-                                r.optString("playUrl", "")) + normalizeUrl(u));
-                        parsedHeaders = headers(payload);
-                        if (parsedHeaders.isEmpty()) parsedHeaders = headers(r);
+                    boolean second = isSecondStage(raw, u);
+                    if (TextUtils.isEmpty(u) && second
+                            && !raw.optString("playUrl", "").trim().isEmpty())
+                        u = pageUrl;
+                    if (!TextUtils.isEmpty(u)
+                            && (second || !u.equals(pageUrl))) {
+                        parsedUrl = second ? normalizeUrl(u)
+                                : normalizeUrl(payload.optString("playUrl",
+                                        r.optString("playUrl", ""))
+                                        + normalizeUrl(u));
+                        parsedHeaders = headers(raw);
                         parsedFrom = bean.getName();
+                        parsedRaw = raw;
                     }
                 }
             } catch (Throwable ignored) {}
             String fu = parsedUrl;
             Map<String, String> fh = parsedHeaders;
             String ff = parsedFrom;
-            main.post(() -> { if (!token.cancelled()) cb.onResult(fu, fh, ff); });
+            JSONObject fr = parsedRaw;
+            main.post(() -> {
+                if (!token.cancelled()) cb.onResult(fu, fh, ff, fr);
+            });
         });
         } catch (java.util.concurrent.RejectedExecutionException e) {
             // 解析池满：回失败让调用方走嗅探/直连，不无限排队等
-            main.post(() -> { if (!token.cancelled()) cb.onResult(null, null, null); });
+            main.post(() -> {
+                if (!token.cancelled()) cb.onResult(null, null, null, null);
+            });
         }
     }
 
     /** type4 聚合：type0/1 候选里 flag 匹配的优先（照原版 superParse 口径）。 */
     private static void collectSuperParse(LinkedHashMap<String, String> jx,
-                                          List<ParseBean> extBeans, String flag) {
+                                          List<ParseBean> extBeans, String flag,
+                                          java.util.Set<String> excluded) {
         try {
             List<ParseBean> beans = ApiConfig.get().getParseBeanList();
             if (beans == null) return;
@@ -926,6 +1152,7 @@ final class PlayResolve {
             List<ParseBean> all = new ArrayList<>();
             for (ParseBean b : beans) {
                 if (b == null || b.getType() != 1) continue;
+                if (excluded != null && excluded.contains(b.getName())) continue;
                 all.add(b);
                 if (parserMatchesFlag(b, flag)) matched.add(b);
             }
