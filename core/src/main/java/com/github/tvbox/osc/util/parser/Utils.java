@@ -76,40 +76,52 @@ public class Utils {
 
     public static JSONObject jsonParse(String input, String json) throws JSONException {
         JSONObject jsonPlayData = new JSONObject(json);
-        String url;
-        if (jsonPlayData.has("data")) {
-            url = jsonPlayData.getJSONObject("data").getString("url");
-        } else {
-            url = jsonPlayData.getString("url");
-        }
-        if (url.startsWith("//")) {
-            url = "https:" + url;
-        }
-        if (!url.startsWith("http")) {
-            return null;
-        }
-        if (url.equals(input)) {
-            if (isVip(url) || !isVideoFormat(url)) {
-                return null;
+        JSONObject data = jsonPlayData.optJSONObject("data");
+        // 保留原始 JSON：parse/jx/playUrl/click/header/headers/cookie 等
+        // 全部带回上层（照手机 resolveJson），data 里的字段并到顶层，
+        // 不再只留 url+UA/Referer 把二段嗅探和完整请求头削掉。
+        JSONObject taskResult = new JSONObject(jsonPlayData.toString());
+        if (data != null) {
+            java.util.Iterator<String> keys = data.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                taskResult.put(k, data.opt(k));
             }
         }
-        if (Utils.isBlackVodUrl(input, url)) {
+        String url = taskResult.optString("url", "").trim();
+        if (url.startsWith("//")) url = "https:" + url;
+        boolean secondStage = taskResult.optInt("parse", 0) == 1
+                || taskResult.optInt("jx", 0) == 1
+                || url.startsWith("video://");
+        if (url.isEmpty()) {
+            // 没地址但明确要二段解析且带 playUrl 前缀：留给上层嗅探
+            if (secondStage && !taskResult.optString("playUrl", "").trim().isEmpty()) {
+                taskResult.put("url", input);
+                return taskResult;
+            }
             return null;
         }
-        JSONObject headers = new JSONObject();
-        String ua = jsonPlayData.optString("user-agent", "");
-        if (ua.trim().length() > 0) {
-            headers.put("User-Agent", " " + ua);
+        if (!url.startsWith("http") && !url.startsWith("video://")) return null;
+        if (url.equals(input) && !secondStage) {
+            if (isVip(url) || !isVideoFormat(url)) return null;
         }
-        String referer = jsonPlayData.optString("referer", "");
-        if (referer.trim().length() > 0) {
-            headers.put("Referer", " " + referer);
-        }
-
-        headers = Utils.fixJsonVodHeader(headers, input, url);
-        JSONObject taskResult = new JSONObject();
-        taskResult.put("header", headers);
+        if (Utils.isBlackVodUrl(input, url)) return null;
         taskResult.put("url", url);
+        // 完整请求头原样保留，只补 UA/Referer 散字段与站点修正，
+        // 不覆盖解析器已经给的 header/headers（含 Cookie）。
+        JSONObject headers = taskResult.optJSONObject("header");
+        if (headers == null) {
+            headers = new JSONObject();
+            taskResult.put("header", headers);
+        }
+        String ua = taskResult.optString("user-agent", "");
+        if (ua.trim().length() > 0 && !headers.has("User-Agent"))
+            headers.put("User-Agent", " " + ua);
+        String referer = taskResult.optString("referer", "");
+        if (referer.trim().length() > 0 && !headers.has("Referer"))
+            headers.put("Referer", " " + referer);
+        headers = Utils.fixJsonVodHeader(headers, input, url);
+        taskResult.put("header", headers);
         return taskResult;
     }
 }
