@@ -385,19 +385,37 @@ public class JarLoader {
     }
 
     public Object[] proxyInvoke(Map<String, String> params) {
+        // 错误码结果（某 jar 不认 do= 动作回 404）不能截断：继续试其余 jar，
+        // 全失败才回第一个错误。站源 jar 先试、recent 次之、其余兜底。
+        Object[] error = null;
+        java.util.LinkedHashSet<String> tried = new java.util.LinkedHashSet<>();
         String siteKey = params == null ? null : params.get("siteKey");
         if (!TextUtils.isEmpty(siteKey)) {
-            Object[] result = proxyInvoke(proxyMethods.get(siteJarKeys.get(siteKey)), params);
-            if (result != null) return result;
+            String key = siteJarKeys.get(siteKey);
+            if (key != null && tried.add(key)) {
+                Object[] result = proxyInvoke(proxyMethods.get(key), params);
+                if (result != null && !isProxyError(result)) return result;
+                if (result != null && error == null) error = result;
+            }
         }
-        Object[] result = proxyInvoke(proxyMethods.get(recent), params);
-        if (result != null) return result;
+        if (tried.add(recent)) {
+            Object[] result = proxyInvoke(proxyMethods.get(recent), params);
+            if (result != null && !isProxyError(result)) return result;
+            if (result != null && error == null) error = result;
+        }
         for (Map.Entry<String, Method> entry : proxyMethods.entrySet()) {
-            if (entry.getKey().equals(recent)) continue;
-            result = proxyInvoke(entry.getValue(), params);
-            if (result != null) return result;
+            if (!tried.add(entry.getKey())) continue;
+            Object[] result = proxyInvoke(entry.getValue(), params);
+            if (result != null && !isProxyError(result)) return result;
+            if (result != null && error == null) error = result;
         }
-        return null;
+        return error;
+    }
+
+    private static boolean isProxyError(Object[] result) {
+        return result != null && result.length > 0
+                && result[0] instanceof Number
+                && ((Number) result[0]).intValue() >= 400;
     }
 
     private Object[] proxyInvoke(Method method, Map<String, String> params) {

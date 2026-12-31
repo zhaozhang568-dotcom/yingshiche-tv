@@ -2057,6 +2057,9 @@ public class ApiConfig {
         String api = source.getApi();
 
         String siteKey = param.get("siteKey");
+        // 登记的当前站源只作本地路由判断，不塞进 param 喂 jar：
+        // 壳子原版不带 siteKey，jar 收到陌生 siteKey 可能回 404。
+        if (TextUtils.isEmpty(siteKey)) siteKey = currentPlaySourceKey;
         String action = param.get("do");
 
         // 带 siteKey 的 py/js 请求按该站点自己的爬虫处理，直播的 do=py&siteKey=xx 不能落到点播爬虫上
@@ -2197,10 +2200,7 @@ public class ApiConfig {
 
     private SourceBean getCurrentProxySource(Map<String, String> param) {
         String siteKey = param.get("siteKey");
-        if (TextUtils.isEmpty(siteKey)) {
-            siteKey = currentPlaySourceKey;
-            if (!TextUtils.isEmpty(siteKey)) param.put("siteKey", siteKey);
-        }
+        if (TextUtils.isEmpty(siteKey)) siteKey = currentPlaySourceKey;
         SourceBean sourceBean = TextUtils.isEmpty(siteKey) ? null : getSource(siteKey);
         return sourceBean == null ? ApiConfig.get().getHomeSourceBean() : sourceBean;
     }
