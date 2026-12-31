@@ -125,8 +125,9 @@ final class WebSniffer {
         Set<String> seen = new HashSet<>();
         for (Candidate c : candidates) {
             if (c == null || httpUrl(c.url) == null) continue;
+            // 青黛能播口径：嗅探全候选依次试，不再只试前 4 个——
+            // flag 匹配/能出真地址的候选排在后面时，前 4 截断永远轮不到。
             if (seen.add(c.url)) list.add(c);
-            if (list.size() >= 4) break;
         }
         Chain chain = new Chain();
         Runnable cancel = () -> {

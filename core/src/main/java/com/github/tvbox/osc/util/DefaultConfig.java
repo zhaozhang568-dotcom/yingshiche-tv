@@ -189,16 +189,51 @@ public class DefaultConfig {
         if (urlOri == null) return null;
         if (urlOri.startsWith("proxy://"))
             return urlOri.replace("proxy://", ControlManager.get().getAddress(true) + "proxy?");
-        // 聚合解析/JAR 常把别家壳本地代理端口写死（如 127.0.0.1:12360/proxy?do=...），
-        // 本壳代理在 RemoteServer.serverPort（默认 9978），不换端口播放器连不上直接失败。
+        // 青黛能播口径：聚合解析/JAR 写死的本地代理端口（如 12360）
+        // 先探活——有监听保留原端口（那头 jar 代理自己接得住 do= 动作），
+        // 没监听（死端口）才换本壳代理 9978 走 jar recent 兜底。
+        // 无条件换 9978 会把本来活着的 12360 也掐掉（现行口径问题）。
         java.util.regex.Matcher m = LOCAL_PROXY.matcher(urlOri);
-        if (m.matches())
-            return ControlManager.get().getAddress(true) + "proxy?" + m.group(1);
+        if (m.matches()) {
+            String portStr = m.group(1);
+            if (portStr != null && !portStr.isEmpty()) {
+                try {
+                    int port = Integer.parseInt(portStr);
+                    if (isLocalPortAlive(port)) return urlOri;
+                } catch (Throwable ignored) {}
+            }
+            return ControlManager.get().getAddress(true) + "proxy?" + m.group(2);
+        }
         return urlOri;
     }
 
+    /** 本机端口探活（250ms 超时，结果缓存 30 秒防每集重复探）。
+     *  主线程调用时 socket 可能被系统拦，抛错按死端口处理换 9978，
+     *  不卡界面；解析线程（jsonParse 后台池）里探活正常生效。 */
+    private static final java.util.Map<Integer, long[]> PORT_PROBE_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static boolean isLocalPortAlive(int port) {
+        long now = System.currentTimeMillis();
+        long[] cached = PORT_PROBE_CACHE.get(port);
+        if (cached != null && now - cached[0] < 30_000L) return cached[1] == 1;
+        boolean alive = false;
+        java.net.Socket socket = null;
+        try {
+            socket = new java.net.Socket();
+            socket.connect(new java.net.InetSocketAddress("127.0.0.1", port), 250);
+            alive = socket.isConnected();
+        } catch (Throwable ignored) {
+            alive = false;
+        } finally {
+            if (socket != null) try { socket.close(); } catch (Throwable ignored) {}
+        }
+        PORT_PROBE_CACHE.put(port, new long[]{now, alive ? 1 : 0});
+        return alive;
+    }
+
     private static final Pattern LOCAL_PROXY = Pattern.compile(
-            "https?://(?:127\\.0\\.0\\.1|localhost)(?::\\d+)?/proxy\\?(.*)",
+            "https?://(?:127\\.0\\.0\\.1|localhost)(?::(\\d+))?/proxy\\?(.*)",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
     /** 是否本机代理地址（proxy:// 或写死端口的 127.0.0.1/localhost /proxy?）。 */

@@ -613,148 +613,82 @@ final class PlayResolve {
                 return;
             }
         }
-        // 照手机 MobilePlayResolver.superParse 调度：type0 网页嗅探与
-        // type1/2/3/4 JSON/插件/聚合不再串行排队，两路并发竞速，
-        // 先出真地址者赢、另一路立即取消；flag 匹配候选优先（jsonParse/
-        // webSniff 内部分别排），并发封顶 4（嗅探候选上限 4 + 解析池
-        // 封顶 4/32 位 2），两路全失败重试共 3 轮（间隔 800ms*轮次，
-        // 等于手动刷新，冷启动 jar/WebView 没就绪时靠重试救回）。
-        // 旧串行口径空壳 JSON 先赢或嗅探轮不到就 404/无果（run90-92）。
+        // 青黛能播路线（run20/24/27/30 同包名能播口径）：串行——
+        // 先 JSON/插件/聚合解析，出真地址直接播；失败或只回空壳
+        // 本地代理地址时，再网页嗅探全候选依次试；嗅探也无果才
+        // 交付空壳地址走 jar recent 兜底（12360 探活保留/死换 9978
+        // 在 DefaultConfig.checkReplaceProxy）。不再并发竞速扣空壳。
         if (stage != null) stage.onStage("json");
-        superParseRace(activity, main, token, resolved, pageUrl, playUrl,
+        serialParse(activity, main, token, resolved, pageUrl, playUrl,
                 mainHeaders, urlHeaders, click, sourceKey,
-                result.optString("flag", ""), interactive, stage, cb, 0);
+                result.optString("flag", ""), interactive, stage, cb);
     }
 
-    private static void superParseRace(Activity activity, Handler main,
-                                       Token token, Resolved resolved,
-                                       String pageUrl, String playUrl,
-                                       Map<String, String> mainHeaders,
-                                       Map<String, String> urlHeaders,
-                                       String click, String sourceKey,
-                                       String flag, boolean interactive,
-                                       StageListener stage, Callback cb,
-                                       int round) {
+    private static void serialParse(Activity activity, Handler main,
+                                    Token token, Resolved resolved,
+                                    String pageUrl, String playUrl,
+                                    Map<String, String> mainHeaders,
+                                    Map<String, String> urlHeaders,
+                                    String click, String sourceKey,
+                                    String flag, boolean interactive,
+                                    StageListener stage, Callback cb) {
         if (token.cancelled()) return;
-        Token jsonToken = new Token();
-        Token sniffToken = new Token();
-        // 父令牌取消（换集/退页）连带取消两路子任务
-        token.setCancelAction(() -> { jsonToken.cancel(); sniffToken.cancel(); });
-        AtomicBoolean done = new AtomicBoolean(false);
-        // 本轮终局/重试只许判定一次：看门狗、空壳宽限、两路全失败
-        // 三者谁先到谁定局，防重复回调/重复重试（run93 卡嗅探）。
-        AtomicBoolean settled = new AtomicBoolean(false);
-        long roundStart = android.os.SystemClock.uptimeMillis();
-        java.util.concurrent.atomic.AtomicInteger pending =
-                new java.util.concurrent.atomic.AtomicInteger(2);
-        String[] diags = {"", ""};
-        String[] sniffError = {null};
-        // 空壳代理地址不立即赢竞速：先扣住等嗅探真地址，嗅探也无果
-        // 才作兜底。但嗅探链是 4 候选串行*单候选20秒=最长80秒/轮，
-        // 再重试3轮就是4分钟，空壳一直扣着不交付=界面卡死（run93）。
-        // 空壳到手后只给嗅探15秒宽限，超时取消嗅探交付空壳兜底。
-        String[] shellUrl = {null};
-        Map<String, String>[] shellHeaders = new Map[1];
-        Runnable deliverShell = () -> {
-            if (token.cancelled() || shellUrl[0] == null) return;
-            if (!settled.compareAndSet(false, true)) return;
-            if (!done.compareAndSet(false, true)) return;
-            sniffToken.cancel();
-            resolved.diag = diags[0] + "（并发第" + (round + 1)
-                    + "轮,嗅探宽限超时交付空壳）";
-            resolved.url = shellUrl[0];
-            resolved.headers = mergeFallbackHeaders(
-                    shellHeaders[0], mainHeaders);
-            applyUrlAuth(resolved);
-            cb.onDone(resolved, null, false);
-        };
-        Runnable bothFailed = () -> {
-            if (token.cancelled() || done.get()) return;
-            if (!settled.compareAndSet(false, true)) return;
-            // 重试只救快速失败（冷启动 jar/WebView 没就绪，两路很快
-            // 全灭）；本轮已耗20秒以上说明嗅探真跑满了超时，再重试
-            // 只是把同一批候选再卡两遍，直接定局交付兜底/报错。
-            boolean fastFail = android.os.SystemClock.uptimeMillis()
-                    - roundStart < 20_000L;
-            if (round < 2 && fastFail) {
-                main.postDelayed(() -> superParseRace(activity, main, token,
-                        resolved, pageUrl, playUrl, mainHeaders, urlHeaders,
-                        click, sourceKey, flag, interactive, stage, cb,
-                        round + 1), 800L * (round + 1));
-            } else if (shellUrl[0] != null
-                    && done.compareAndSet(false, true)) {
-                resolved.diag = diags[0] + "（并发第" + (round + 1) + "轮）";
-                resolved.url = shellUrl[0];
-                resolved.headers = mergeFallbackHeaders(
-                        shellHeaders[0], mainHeaders);
-                applyUrlAuth(resolved);
-                cb.onDone(resolved, null, false);
-            } else if (isWebPage(pageUrl)) {
-                cb.onDone(null, (TextUtils.isEmpty(sniffError[0])
-                        ? "网页嗅探没找到视频，换一条线路" : sniffError[0])
-                        + "（" + diags[0] + "；重试3轮）", true);
-            } else {
-                if (stage != null) stage.onStage("direct");
-                resolved.diag = diags[0] + "->并发解析无果直连兜底 flag=" + flag;
-                resolved.url = pageUrl;
-                resolved.headers = urlHeaders == null
-                        ? new HashMap<>() : urlHeaders;
-                applyUrlAuth(resolved);
-                cb.onDone(resolved, null, false);
-            }
-        };
-        // 整轮看门狗45秒：无空壳时嗅探链80秒/轮同样卡死界面，
-        // 超时取消两路按全失败定局（慢失败不重试，见 bothFailed）。
-        // 验证窗暂停超时等极端情况也由它兜底，不无限挂。
-        main.postDelayed(() -> {
-            if (token.cancelled() || done.get() || settled.get()) return;
-            jsonToken.cancel();
-            sniffToken.cancel();
-            if (shellUrl[0] != null) deliverShell.run();
-            else bothFailed.run();
-        }, 45_000L);
-        jsonParse(main, jsonToken, pageUrl, playUrl, null, flag,
+        jsonParse(main, token, pageUrl, playUrl, null, flag,
                 (parsedUrl, parsedHeaders, parseDiag) -> {
-                    if (token.cancelled() || done.get()) return;
-                    diags[0] = parseDiag;
-                    if (!TextUtils.isEmpty(parsedUrl)
-                            && DefaultConfig.isEmptyShellLocalProxy(parsedUrl)) {
-                        shellUrl[0] = parsedUrl;
-                        shellHeaders[0] = parsedHeaders;
-                        main.postDelayed(deliverShell, 15_000L);
-                        if (pending.decrementAndGet() == 0) bothFailed.run();
-                    } else if (!TextUtils.isEmpty(parsedUrl)
-                            && done.compareAndSet(false, true)) {
-                        sniffToken.cancel();
-                        resolved.diag = parseDiag + "（并发第" + (round + 1) + "轮）";
+                    if (token.cancelled()) return;
+                    boolean shell = !TextUtils.isEmpty(parsedUrl)
+                            && DefaultConfig.isEmptyShellLocalProxy(parsedUrl);
+                    if (!TextUtils.isEmpty(parsedUrl) && !shell) {
+                        resolved.diag = parseDiag + "（串行JSON）";
                         resolved.url = parsedUrl;
                         resolved.headers = mergeFallbackHeaders(
                                 parsedHeaders, mainHeaders);
                         applyUrlAuth(resolved);
                         cb.onDone(resolved, null, false);
-                    } else if (pending.decrementAndGet() == 0) {
-                        bothFailed.run();
+                        return;
                     }
-                });
-        if (stage != null) stage.onStage("sniff");
-        webSniff(activity, sniffToken, pageUrl, playUrl, mainHeaders, click,
-                sourceKey, flag, interactive,
-                (sniffedUrl, sniffedHeaders, error) -> {
-                    if (token.cancelled() || done.get()) return;
-                    sniffError[0] = error;
-                    if (!TextUtils.isEmpty(sniffedUrl)
-                            && done.compareAndSet(false, true)) {
-                        jsonToken.cancel();
-                        resolved.diag = "网页嗅探赢家 flag=" + flag
-                                + "（并发第" + (round + 1) + "轮）";
-                        resolved.url = sniffedUrl;
-                        resolved.headers = mergeFallbackHeaders(
-                                sniffedHeaders, mainHeaders);
-                        applyUrlAuth(resolved);
-                        cb.onDone(resolved, null, false);
-                    } else if (pending.decrementAndGet() == 0) {
-                        bothFailed.run();
-                    }
+                    // JSON 失败/空壳：串行转网页嗅探全候选
+                    String shellUrl = shell ? parsedUrl : null;
+                    Map<String, String> shellHeaders = parsedHeaders;
+                    if (stage != null) stage.onStage("sniff");
+                    webSniff(activity, token, pageUrl, playUrl, mainHeaders,
+                            click, sourceKey, flag, interactive,
+                            (sniffedUrl, sniffedHeaders, error) -> {
+                                if (token.cancelled()) return;
+                                if (!TextUtils.isEmpty(sniffedUrl)) {
+                                    resolved.diag = "网页嗅探赢家 flag=" + flag
+                                            + "（串行JSON失败后嗅探全候选）";
+                                    resolved.url = sniffedUrl;
+                                    resolved.headers = mergeFallbackHeaders(
+                                            sniffedHeaders, mainHeaders);
+                                    applyUrlAuth(resolved);
+                                    cb.onDone(resolved, null, false);
+                                } else if (shellUrl != null) {
+                                    // 嗅探全候选无果：空壳地址交付，
+                                    // 本地代理走 jar recent 兜底
+                                    resolved.diag = parseDiag
+                                            + "（串行嗅探全候选无果,jar recent兜底）";
+                                    resolved.url = shellUrl;
+                                    resolved.headers = mergeFallbackHeaders(
+                                            shellHeaders, mainHeaders);
+                                    applyUrlAuth(resolved);
+                                    cb.onDone(resolved, null, false);
+                                } else if (isWebPage(pageUrl)) {
+                                    cb.onDone(null, (TextUtils.isEmpty(error)
+                                            ? "网页嗅探没找到视频，换一条线路"
+                                            : error) + "（" + parseDiag + "）",
+                                            true);
+                                } else {
+                                    if (stage != null) stage.onStage("direct");
+                                    resolved.diag = parseDiag
+                                            + "->串行解析无果直连兜底 flag=" + flag;
+                                    resolved.url = pageUrl;
+                                    resolved.headers = urlHeaders == null
+                                            ? new HashMap<>() : urlHeaders;
+                                    applyUrlAuth(resolved);
+                                    cb.onDone(resolved, null, false);
+                                }
+                            });
                 });
     }
 
