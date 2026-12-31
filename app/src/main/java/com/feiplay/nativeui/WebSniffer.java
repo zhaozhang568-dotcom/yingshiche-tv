@@ -85,11 +85,20 @@ final class WebSniffer {
         }
     }
 
-    // 单候选超时照壳子 1.6.4 恒 20 秒（其 TIMEOUT_MS=0x4e20 不分架构）：
-    // 32 位电视曾砍半到 10 秒，解析页还没出流就判失败，壳子能播咱不能。
+    // 单候选超时封顶（run95 能播但慢）：全候选串行每条恒 20 秒，
+    // 候选多时总时长几分钟。分档封顶：首候选（flag 匹配/默认在前）
+    // 12 秒、次两条 10 秒、其余 7 秒，整链总预算 60 秒到点停，
+    // 空壳兜底及时交付不再无限串行等。
     // 子播放器页 32 位仍最多再开 2 个 WebView（主+2=3 个同时，64 位主+5=6），
     // 每个 WebView 都是整套渲染进程内存，32 位堆里 6 个并存太重。
-    private static final long TIMEOUT_MS = 20_000L;
+    private static final long TIMEOUT_MS = 12_000L;
+    private static final long CHAIN_BUDGET_MS = 60_000L;
+
+    private static long candidateTimeoutMs(int idx) {
+        if (idx <= 0) return 12_000L;
+        if (idx < 3) return 10_000L;
+        return 7_000L;
+    }
     private static final int MAX_CHILDREN = Ui.lite32() ? 2 : 5;
     private static final Set<Session> ACTIVE =
             Collections.newSetFromMap(new ConcurrentHashMap<>());
@@ -115,6 +124,7 @@ final class WebSniffer {
         final AtomicBoolean cancelled = new AtomicBoolean(false);
         volatile Session current;
         long waitDeadline = 0; // 32 位全局封顶时排队等空位的截止时刻
+        long chainDeadline = 0; // 整链总预算截止（uptime）
     }
 
     /** 依次试候选（默认解析在前由调用方排），任一成功即返回，全失败回最后错误。
@@ -139,6 +149,7 @@ final class WebSniffer {
             cb.onResult(null, null, "没有可嗅探的网页地址");
             return cancel;
         }
+        chain.chainDeadline = SystemClock.uptimeMillis() + CHAIN_BUDGET_MS;
         sniffAt(chain, activity, list, 0, sourceKey, interactive, cb, "网页嗅探没找到视频");
         return cancel;
     }
@@ -170,8 +181,16 @@ final class WebSniffer {
             return;
         }
         chain.waitDeadline = 0;
+        long remain = chain.chainDeadline - SystemClock.uptimeMillis();
+        if (idx > 0 && remain < 3_000L) {
+            cb.onResult(null, null, lastError);
+            return;
+        }
+        long timeoutMs = Math.min(candidateTimeoutMs(idx),
+                Math.max(3_000L, remain));
         Candidate c = list.get(idx);
         Session session = new Session(activity, sourceKey, c.click, interactive,
+                timeoutMs,
                 (url, headers, error) -> {
                     if (chain.cancelled.get()) return;
                     if (url != null) cb.onResult(url, headers, null);
@@ -222,6 +241,7 @@ final class WebSniffer {
         private final String sourceKey;
         private final String click;
         private final boolean interactive;
+        private final long timeoutMs;
         private final Callback cb;
         private final WebSniffRules.Snapshot rules = WebSniffRules.snapshot();
         private final Handler handler = new Handler(Looper.getMainLooper());
@@ -246,11 +266,12 @@ final class WebSniffer {
                 new java.util.concurrent.atomic.AtomicInteger(0);
 
         Session(Activity activity, String sourceKey, String click,
-                boolean interactive, Callback cb) {
+                boolean interactive, long timeoutMs, Callback cb) {
             this.activity = activity;
             this.sourceKey = sourceKey == null ? "" : sourceKey;
             this.click = click == null ? "" : click;
             this.interactive = interactive;
+            this.timeoutMs = timeoutMs > 0 ? timeoutMs : TIMEOUT_MS;
             this.cb = cb;
         }
 
@@ -268,7 +289,7 @@ final class WebSniffer {
             Map<String, String> initial = playbackHeaders(url, url, url, safe,
                     Collections.emptyMap(), ua,
                     CookieManager.getInstance().getCookie(url));
-            handler.postDelayed(timeout, TIMEOUT_MS);
+            handler.postDelayed(timeout, timeoutMs);
             try {
                 createBrowser(url, initial, true);
             } catch (Throwable e) {
@@ -643,7 +664,7 @@ final class WebSniffer {
             }
             if (anyAlive && !anyDialog) {
                 handler.removeCallbacks(timeout);
-                handler.postDelayed(timeout, TIMEOUT_MS);
+                handler.postDelayed(timeout, timeoutMs);
             }
         }
 

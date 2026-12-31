@@ -50,7 +50,7 @@ public class JsonParallel {
                 }, new ThreadPoolExecutor.DiscardPolicy());
         OkHttpClient base = OkGoHelper.getDefaultClient();
         OkHttpClient client = (base != null ? base.newBuilder() : new OkHttpClient.Builder())
-                .callTimeout(15, TimeUnit.SECONDS)
+                .callTimeout(8, TimeUnit.SECONDS)
                 .build();
         CompletionService<JSONObject> completion = new ExecutorCompletionService<>(executor);
         List<Future<JSONObject>> futures = new ArrayList<>();
@@ -89,7 +89,7 @@ public class JsonParallel {
                 futures.add(future);
                 ACTIVE_FUTURES.add(future);
             }
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             JSONObject shellFallback = null;
             for (int i = 0; i < futures.size(); i++) {
                 long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
@@ -110,7 +110,15 @@ public class JsonParallel {
                 if (result != null && result.length() > 0) {
                     if (DefaultConfig.isEmptyShellLocalProxy(
                             result.optString("url", ""))) {
-                        if (shellFallback == null) shellFallback = result;
+                        if (shellFallback == null) {
+                            shellFallback = result;
+                            // 空壳快速转嗅探（run95 能播但慢）：空壳到手
+                            // 只再给真地址 2.5 秒宽限，不等满竞速截止/
+                            // 其余慢解析器，超时回空壳让调用方立刻嗅探。
+                            long grace = System.nanoTime()
+                                    + TimeUnit.MILLISECONDS.toNanos(2500);
+                            if (grace < deadline) deadline = grace;
+                        }
                     } else {
                         return result;
                     }
