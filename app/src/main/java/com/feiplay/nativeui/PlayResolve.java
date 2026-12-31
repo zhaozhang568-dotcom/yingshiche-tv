@@ -641,17 +641,42 @@ final class PlayResolve {
         // 父令牌取消（换集/退页）连带取消两路子任务
         token.setCancelAction(() -> { jsonToken.cancel(); sniffToken.cancel(); });
         AtomicBoolean done = new AtomicBoolean(false);
+        // 本轮终局/重试只许判定一次：看门狗、空壳宽限、两路全失败
+        // 三者谁先到谁定局，防重复回调/重复重试（run93 卡嗅探）。
+        AtomicBoolean settled = new AtomicBoolean(false);
+        long roundStart = android.os.SystemClock.uptimeMillis();
         java.util.concurrent.atomic.AtomicInteger pending =
                 new java.util.concurrent.atomic.AtomicInteger(2);
         String[] diags = {"", ""};
         String[] sniffError = {null};
         // 空壳代理地址不立即赢竞速：先扣住等嗅探真地址，嗅探也无果
-        // 才作兜底（重试轮次里丢弃重跑，jar 就绪后下一轮能接住）
+        // 才作兜底。但嗅探链是 4 候选串行*单候选20秒=最长80秒/轮，
+        // 再重试3轮就是4分钟，空壳一直扣着不交付=界面卡死（run93）。
+        // 空壳到手后只给嗅探15秒宽限，超时取消嗅探交付空壳兜底。
         String[] shellUrl = {null};
         Map<String, String>[] shellHeaders = new Map[1];
+        Runnable deliverShell = () -> {
+            if (token.cancelled() || shellUrl[0] == null) return;
+            if (!settled.compareAndSet(false, true)) return;
+            if (!done.compareAndSet(false, true)) return;
+            sniffToken.cancel();
+            resolved.diag = diags[0] + "（并发第" + (round + 1)
+                    + "轮,嗅探宽限超时交付空壳）";
+            resolved.url = shellUrl[0];
+            resolved.headers = mergeFallbackHeaders(
+                    shellHeaders[0], mainHeaders);
+            applyUrlAuth(resolved);
+            cb.onDone(resolved, null, false);
+        };
         Runnable bothFailed = () -> {
             if (token.cancelled() || done.get()) return;
-            if (round < 2) {
+            if (!settled.compareAndSet(false, true)) return;
+            // 重试只救快速失败（冷启动 jar/WebView 没就绪，两路很快
+            // 全灭）；本轮已耗20秒以上说明嗅探真跑满了超时，再重试
+            // 只是把同一批候选再卡两遍，直接定局交付兜底/报错。
+            boolean fastFail = android.os.SystemClock.uptimeMillis()
+                    - roundStart < 20_000L;
+            if (round < 2 && fastFail) {
                 main.postDelayed(() -> superParseRace(activity, main, token,
                         resolved, pageUrl, playUrl, mainHeaders, urlHeaders,
                         click, sourceKey, flag, interactive, stage, cb,
@@ -678,6 +703,16 @@ final class PlayResolve {
                 cb.onDone(resolved, null, false);
             }
         };
+        // 整轮看门狗45秒：无空壳时嗅探链80秒/轮同样卡死界面，
+        // 超时取消两路按全失败定局（慢失败不重试，见 bothFailed）。
+        // 验证窗暂停超时等极端情况也由它兜底，不无限挂。
+        main.postDelayed(() -> {
+            if (token.cancelled() || done.get() || settled.get()) return;
+            jsonToken.cancel();
+            sniffToken.cancel();
+            if (shellUrl[0] != null) deliverShell.run();
+            else bothFailed.run();
+        }, 45_000L);
         jsonParse(main, jsonToken, pageUrl, playUrl, null, flag,
                 (parsedUrl, parsedHeaders, parseDiag) -> {
                     if (token.cancelled() || done.get()) return;
@@ -686,6 +721,7 @@ final class PlayResolve {
                             && DefaultConfig.isEmptyShellLocalProxy(parsedUrl)) {
                         shellUrl[0] = parsedUrl;
                         shellHeaders[0] = parsedHeaders;
+                        main.postDelayed(deliverShell, 15_000L);
                         if (pending.decrementAndGet() == 0) bothFailed.run();
                     } else if (!TextUtils.isEmpty(parsedUrl)
                             && done.compareAndSet(false, true)) {
