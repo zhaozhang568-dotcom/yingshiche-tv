@@ -48,6 +48,9 @@ public class JarLoader {
     // 诊断：最近一次 proxyInvoke 试了哪些 jar、各自回什么码，
     // 失败提示里显示，分清主 jar 没加载还是不认 do= 动作。
     private volatile String lastProxyDiag = "";
+    // 诊断：最近一次 invokeInit 分支与异常（旧版全被吞，Go 代理
+    // 没起来也看不见）。protected/dexNative/Init 结果进诊断行。
+    private volatile String lastInitDiag = "";
 
     public boolean load(String cache) {
         File file = FileUtils.contentNamed(new File(cache), jarDir());
@@ -202,18 +205,31 @@ public class JarLoader {
 
     private boolean invokeInit(DexClassLoader loader, String jar) {
         boolean protectedJar = false;
+        boolean dexNative = false;
         try {
             Class<?> clz = loader.loadClass("com.github.catvod.spider.Init");
-            protectedJar = protectedInitJar.check(jar) && hasDexNative(loader);
+            dexNative = hasDexNative(loader);
+            protectedJar = protectedInitJar.check(jar) && dexNative;
             if (protectedJar) {
                 Log.i(TAG, "echo-load initProtectedJar file=" + jar);
-                return protectedInitJar.init(clz);
+                boolean ok = protectedInitJar.init(clz);
+                lastInitDiag = "init protected=true dexNative=true 结果=" + ok;
+                return ok;
             } else {
                 Method method = clz.getMethod("init", Context.class);
                 method.invoke(null, App.getInstance());
+                lastInitDiag = "init protected=false dexNative=" + dexNative
+                        + " 结果=Init.init完成";
             }
         } catch (Throwable e) {
             e.printStackTrace();
+            Throwable cause = e instanceof java.lang.reflect.InvocationTargetException
+                    && ((java.lang.reflect.InvocationTargetException) e).getTargetException() != null
+                    ? ((java.lang.reflect.InvocationTargetException) e).getTargetException() : e;
+            lastInitDiag = "init protected=" + protectedJar
+                    + " dexNative=" + dexNative
+                    + " 异常=" + cause.getClass().getSimpleName()
+                    + ":" + String.valueOf(cause.getMessage());
         }
         return !protectedJar;
     }
@@ -438,7 +454,8 @@ public class JarLoader {
                 + " loaders=" + loaders.size()
                 + " recent=" + shortKey(recent)
                 + " main=" + shortKey(mainContentKey)
-                + " 试=" + lastProxyDiag;
+                + " 试=" + lastProxyDiag
+                + " " + lastInitDiag;
     }
 
     private static boolean isProxyError(Object[] result) {

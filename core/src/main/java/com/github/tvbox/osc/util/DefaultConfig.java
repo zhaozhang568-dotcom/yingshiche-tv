@@ -185,51 +185,46 @@ public class DefaultConfig {
         return result;
     }
 
+    /**
+     * 照 FeiPlay 壳子 1.6.4 原样：只认 proxy:// 换本壳代理（9978）。
+     * 聚合解析写死的 http://127.0.0.1:12360/proxy?do=... 原样不动——
+     * 12360 不是本壳代理，是 jar 自己 startGoProxy 起的 Go 代理口，
+     * do=tencent 一类动作只有它认。换成 9978 等于送错门：
+     * 本壳 proxyLocal 转 jar Proxy.proxy 不认 do= 回 404（run91-94 实证）。
+     * 作者已确认 jar 没限制，不是包名白名单。
+     */
     public static String checkReplaceProxy(String urlOri) {
         if (urlOri == null) return null;
         if (urlOri.startsWith("proxy://"))
             return urlOri.replace("proxy://", ControlManager.get().getAddress(true) + "proxy?");
-        // 青黛能播口径：聚合解析/JAR 写死的本地代理端口（如 12360）
-        // 先探活——有监听保留原端口（那头 jar 代理自己接得住 do= 动作），
-        // 没监听（死端口）才换本壳代理 9978 走 jar recent 兜底。
-        // 无条件换 9978 会把本来活着的 12360 也掐掉（现行口径问题）。
-        java.util.regex.Matcher m = LOCAL_PROXY.matcher(urlOri);
-        if (m.matches()) {
-            String portStr = m.group(1);
-            if (portStr != null && !portStr.isEmpty()) {
-                try {
-                    int port = Integer.parseInt(portStr);
-                    if (isLocalPortAlive(port)) return urlOri;
-                } catch (Throwable ignored) {}
-            }
-            return ControlManager.get().getAddress(true) + "proxy?" + m.group(2);
-        }
         return urlOri;
     }
 
-    /** 本机端口探活（250ms 超时，结果缓存 30 秒防每集重复探）。
-     *  主线程调用时 socket 可能被系统拦，抛错按死端口处理换 9978，
-     *  不卡界面；解析线程（jsonParse 后台池）里探活正常生效。 */
-    private static final java.util.Map<Integer, long[]> PORT_PROBE_CACHE =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    /** 本地代理地址的端口（诊断用，取不到回 -1）。 */
+    public static int localProxyPort(String url) {
+        if (url == null) return -1;
+        java.util.regex.Matcher m = LOCAL_PROXY.matcher(url);
+        if (!m.matches()) return -1;
+        String portStr = m.group(1);
+        if (portStr == null || portStr.isEmpty()) return 80;
+        try { return Integer.parseInt(portStr); } catch (Throwable th) { return -1; }
+    }
 
-    private static boolean isLocalPortAlive(int port) {
-        long now = System.currentTimeMillis();
-        long[] cached = PORT_PROBE_CACHE.get(port);
-        if (cached != null && now - cached[0] < 30_000L) return cached[1] == 1;
-        boolean alive = false;
+    /** 本机端口探活（诊断用，250ms 超时不缓存）：只能后台线程调，
+     *  主线程 socket 会被系统拦出假阴性。探活只记诊断、不改地址——
+     *  旧口径探活判死就换 9978，正是把活着的 12360 掐掉的来源之一。 */
+    public static boolean probeLocalPort(int port) {
+        if (port <= 0) return false;
         java.net.Socket socket = null;
         try {
             socket = new java.net.Socket();
             socket.connect(new java.net.InetSocketAddress("127.0.0.1", port), 250);
-            alive = socket.isConnected();
+            return socket.isConnected();
         } catch (Throwable ignored) {
-            alive = false;
+            return false;
         } finally {
             if (socket != null) try { socket.close(); } catch (Throwable ignored) {}
         }
-        PORT_PROBE_CACHE.put(port, new long[]{now, alive ? 1 : 0});
-        return alive;
     }
 
     private static final Pattern LOCAL_PROXY = Pattern.compile(
@@ -243,9 +238,10 @@ public class DefaultConfig {
 
     /**
      * 空壳本机代理：本地代理地址里没有真地址参数（h/u/url），
-     * 只有 do/vid/kind 一类动作参数。聚合解析（4K官解等）常先回这种地址，
-     * 本壳 jar 不认 do= 动作直接回 404，喂播放器必失败——不能当解析赢家，
-     * 竞速要继续等带真地址的结果。带 h/u/url 的本地代理是真地址，不在此列。
+     * 只有 do/vid/kind 一类动作参数。这是聚合解析（4K官解等）回的
+     * jar Go 代理动作地址（12360），照壳子原样直接喂播放器，
+     * jar 代理自己出流——不能丢弃、不能换端口。带 h/u/url 的
+     * 本地代理是真地址，不在此列。本判定只剩诊断/分类用途。
      */
     public static boolean isEmptyShellLocalProxy(String url) {
         if (!isLocalProxy(url)) return false;

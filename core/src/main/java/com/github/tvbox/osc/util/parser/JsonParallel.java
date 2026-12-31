@@ -4,7 +4,6 @@ import android.util.Base64;
 
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.tvbox.osc.util.BoundedBody;
-import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.OkGoHelper;
 
 import org.json.JSONObject;
@@ -90,7 +89,6 @@ public class JsonParallel {
                 ACTIVE_FUTURES.add(future);
             }
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            JSONObject shellFallback = null;
             for (int i = 0; i < futures.size(); i++) {
                 long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                 if (waitMs <= 0) break;
@@ -102,26 +100,14 @@ public class JsonParallel {
                 } catch (Throwable th) {
                     SpiderDebug.log(th);
                 }
-                // 空壳本地代理（do/vid 动作地址）丢弃不交付：
-                // 移动端解析口径不需要 jar。空壳到手只再给真地址
-                // 2.5 秒宽限（嗅探一路已并发在跑），超时回空结果，
-                // 调用方这一路判失败、等嗅探真地址。
+                // 照壳子 tryJsonParse 原样：第一个非空结果就赢，
+                // 空壳本地代理（12360 do/vid 动作地址）也直接交付——
+                // 那是 jar Go 代理口，喂播放器它自己出流。
+                // 丢弃空壳只剩裸页面嗅探，type0=0 必失败（run97 实证）。
                 if (result != null && result.length() > 0) {
-                    if (DefaultConfig.isEmptyShellLocalProxy(
-                            result.optString("url", ""))) {
-                        if (shellFallback == null) {
-                            shellFallback = result;
-                            long grace = System.nanoTime()
-                                    + TimeUnit.MILLISECONDS.toNanos(2500);
-                            if (grace < deadline) deadline = grace;
-                        }
-                    } else {
-                        return result;
-                    }
+                    return result;
                 }
             }
-            // shellFallback 只作宽限计时标记，空壳本身不回交付
-            if (shellFallback != null) return new JSONObject();
         } catch (Throwable th) {
             SpiderDebug.log(th);
         } finally {
