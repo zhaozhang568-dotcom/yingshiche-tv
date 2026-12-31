@@ -3946,26 +3946,46 @@ public class SettingsActivity extends TvActivity {
     /** 当前接口自定义名：先接口列表，再接口历史（名\t地址），都没有返回空。 */
     private String currentApiName(List<String> lines, String cur) {
         if (cur == null || cur.isEmpty()) return "";
-        // 登录生成的「影视车」接口是集合地址，加载后当前接口会切到
-        // 集合第一条线路，显示名跟着变成线路名。来源行还是影视车时
-        // 当前接口显示恢复成影视车，不改线路本身的名字与地址。
-        String source = Prefs.str(HawkConfig.API_LINE_SOURCE, "");
-        if (!source.isEmpty() && !source.equals(cur)) {
-            for (String line : lines)
-                if (source.equals(HistoryHelper.getApiLineUrl(line))
-                        && "影视车".equals(HistoryHelper.getApiLineName(line)))
-                    return "影视车";
-        }
+        String lineName = "";
         for (String line : lines)
-            if (cur.equals(HistoryHelper.getApiLineUrl(line)))
-                return HistoryHelper.getApiLineName(line);
-        try {
-            ArrayList<String> hist = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
-            if (hist != null) for (String line : hist)
-                if (cur.equals(HistoryHelper.getApiLineUrl(line)))
-                    return HistoryHelper.getApiLineName(line);
-        } catch (Throwable ignored) { /* 失败走默认值/跳过，不挡当前操作 */ }
-        return "";
+            if (cur.equals(HistoryHelper.getApiLineUrl(line))) {
+                lineName = HistoryHelper.getApiLineName(line);
+                break;
+            }
+        if (lineName.isEmpty()) {
+            try {
+                ArrayList<String> hist = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
+                if (hist != null) for (String line : hist)
+                    if (cur.equals(HistoryHelper.getApiLineUrl(line))) {
+                        lineName = HistoryHelper.getApiLineName(line);
+                        break;
+                    }
+            } catch (Throwable ignored) { /* 失败走默认值/跳过，不挡当前操作 */ }
+        }
+        // 登录生成的「影视车」接口是集合地址，加载后当前接口会切到
+        // 集合第一条线路，显示名跟着变成线路名/域名。run102 只认
+        // 「来源行还在列表且名叫影视车」，存量数据里该行被清掉、
+        // 去重或改名时就不生效（真机仍显示域名）。改认来源本身：
+        // 来源是含凭证的登录集合地址、当前线路同属登录域名时，
+        // 显示恢复成影视车，不改线路本身的名字与地址；手动切到
+        // 其他域名接口时不误显。
+        String host = "";
+        try { host = android.net.Uri.parse(cur).getHost(); }
+        catch (Throwable ignored) { /* 解析失败按非登录域名处理 */ }
+        boolean loginHost = "vip.115yun.cc".equals(host);
+        String source = ApiLinkCrypto.decryptFromStorage(
+                Prefs.str(HawkConfig.API_LINE_SOURCE, "").trim());
+        if (loginHost && !source.isEmpty() && !source.equals(cur)
+                && ApiLinkCrypto.isSensitive(source))
+            return "影视车";
+        // 存量兜底：来源已被清掉，但仍是登录状态、当前是登录域名，
+        // 且行名只是域名/地址占位（自动补行写进去的），同样显示
+        // 影视车；用户自己改过的自定义名不覆盖。
+        boolean placeholder = lineName.isEmpty() || lineName.equals(cur)
+                || lineName.equals(host);
+        if (loginHost && placeholder && YscLogin.isLoggedIn())
+            return "影视车";
+        return lineName;
     }
 
     private boolean apiSpeedRunning;
@@ -4271,8 +4291,9 @@ public class SettingsActivity extends TvActivity {
             String name = HistoryHelper.getApiLineName(line);
             String url = HistoryHelper.getApiLineUrl(line);
             boolean current = url != null && url.equals(cur);
-            Row apiRow = new Row(TextUtils.isEmpty(name) ? "未命名接口"
-                    : ApiLinkCrypto.maskForDisplay(name), "",
+            String shownName = current ? currentApiName(lines, cur) : name;
+            Row apiRow = new Row(TextUtils.isEmpty(shownName) ? "未命名接口"
+                    : ApiLinkCrypto.maskForDisplay(shownName), "",
                     () -> {
                         Hawk.put(HawkConfig.API_URL, url);
                         markChanged();
