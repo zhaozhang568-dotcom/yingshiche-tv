@@ -7220,8 +7220,28 @@ public class DetailActivity extends TvActivity {
         if (!hasUa) http.setUserAgent(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                         + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
-        if (headers != null && !headers.isEmpty()) http.setDefaultRequestProperties(headers);
+        // TVBox-Format 是类型提示不是 HTTP 头：剥掉不发给服务器，
+        // 转成 MediaItem mime 让工厂选对 HLS/DASH（12360 空壳无
+        // 扩展名时靠它/loopback 判定，不按 Progressive 吃清单）。
+        String formatHint = "";
+        Map<String, String> reqHeaders = new HashMap<>();
+        if (headers != null) for (Map.Entry<String, String> e : headers.entrySet()) {
+            if (e.getKey() == null || e.getValue() == null) continue;
+            if (e.getKey().equalsIgnoreCase("TVBox-Format")) formatHint = e.getValue();
+            else reqHeaders.put(e.getKey(), e.getValue());
+        }
+        if (!reqHeaders.isEmpty()) http.setDefaultRequestProperties(reqHeaders);
         MediaItem.Builder item = new MediaItem.Builder().setUri(Uri.parse(url));
+        String fmt = formatHint.trim().toLowerCase(Locale.ROOT);
+        String lowerUrl = url.toLowerCase(Locale.ROOT);
+        if (fmt.equals("hls") || fmt.contains("mpegurl") || fmt.contains("m3u8")
+                || lowerUrl.contains(".m3u8")
+                || PlayResolve.isLoopbackProxy(url)) {
+            item.setMimeType(MimeTypes.APPLICATION_M3U8);
+        } else if (fmt.equals("dash") || fmt.equals("mpd")
+                || fmt.contains("dash+xml") || lowerUrl.contains(".mpd")) {
+            item.setMimeType(MimeTypes.APPLICATION_MPD);
+        }
         // 外挂字幕真挂载：源给的 srt/vtt/ass/ttml 以 SubtitleConfiguration 侧载，
         // 字幕面板里与内挂轨一起选。
         if (!externalSubs.isEmpty()) {
