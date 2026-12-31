@@ -5,8 +5,6 @@ import android.os.Build;
 import android.webkit.ValueCallback;
 import android.webkit.WebView;
 
-import com.github.tvbox.osc.util.DefaultConfig;
-
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.Arrays;
@@ -98,11 +96,11 @@ public class Utils {
         if (Utils.isBlackVodUrl(input, url)) {
             return null;
         }
-        // 空壳本地代理（只有 do/vid、没真地址参数）不算解析成功：
-        // 本壳 jar 不认该动作回 404。返回 null 让竞速继续等真地址。
-        if (DefaultConfig.isEmptyShellLocalProxy(url)) {
-            return null;
-        }
+        // 空壳本地代理（只有 do/vid、没真地址参数）照壳子 1.6.4 口径不丢弃：
+        // 它是 jar 代理动作地址，jar 加载好后本壳 proxyLocal 能接住
+        // （壳子刷新两次能播就是 jar 就绪后这条路通了）。
+        // 竞速层（JsonParallel）把它作兜底：先等带真地址的结果，
+        // 全无真地址才用它，不能无条件拒绝否则刷新多少次都播不了。
         JSONObject headers = new JSONObject();
         String ua = jsonPlayData.optString("user-agent", "");
         if (ua.trim().length() > 0) {

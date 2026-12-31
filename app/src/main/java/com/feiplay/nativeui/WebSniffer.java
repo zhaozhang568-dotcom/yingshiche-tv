@@ -85,11 +85,11 @@ final class WebSniffer {
         }
     }
 
-    // 32 位轻量档嗅探降档：单候选超时 10 秒（64 位 20 秒不变），
-    // 子播放器页最多再开 2 个 WebView（主+2=3 个同时，64 位主+5=6）。
-    // 每个 WebView 都是整套渲染进程内存，32 位堆里 6 个并存太重；
-    // 候选链顺序/规则判定不变，只是深挖面窄一点、放弃快一点。
-    private static final long TIMEOUT_MS = Ui.lite32() ? 10_000L : 20_000L;
+    // 单候选超时照壳子 1.6.4 恒 20 秒（其 TIMEOUT_MS=0x4e20 不分架构）：
+    // 32 位电视曾砍半到 10 秒，解析页还没出流就判失败，壳子能播咱不能。
+    // 子播放器页 32 位仍最多再开 2 个 WebView（主+2=3 个同时，64 位主+5=6），
+    // 每个 WebView 都是整套渲染进程内存，32 位堆里 6 个并存太重。
+    private static final long TIMEOUT_MS = 20_000L;
     private static final int MAX_CHILDREN = Ui.lite32() ? 2 : 5;
     private static final Set<Session> ACTIVE =
             Collections.newSetFromMap(new ConcurrentHashMap<>());

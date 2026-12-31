@@ -90,6 +90,7 @@ public class JsonParallel {
                 ACTIVE_FUTURES.add(future);
             }
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            JSONObject shellFallback = null;
             for (int i = 0; i < futures.size(); i++) {
                 long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                 if (waitMs <= 0) break;
@@ -101,13 +102,21 @@ public class JsonParallel {
                 } catch (Throwable th) {
                     SpiderDebug.log(th);
                 }
-                // 空壳本地代理赢家不认：继续等其余解析器出真地址，
-                // 不能第一个非空就取消全部（4K官解空壳 404 的根源）。
-                if (result != null && result.length() > 0
-                        && !DefaultConfig.isEmptyShellLocalProxy(
-                                result.optString("url", "")))
-                    return result;
+                // 空壳本地代理（do/vid 动作地址）先记兜底、继续等真地址，
+                // 不能第一个非空就取消全部；但也不能无条件丢弃——
+                // 壳子 1.6.4 直接收它喂本地 jar 代理，jar 就绪后能播，
+                // 咱无条件拒绝就是刷新多少次都播不了（run90）。
+                // 全竞速无真地址时回兜底，调用方归一端口喂 proxyLocal。
+                if (result != null && result.length() > 0) {
+                    if (DefaultConfig.isEmptyShellLocalProxy(
+                            result.optString("url", ""))) {
+                        if (shellFallback == null) shellFallback = result;
+                    } else {
+                        return result;
+                    }
+                }
             }
+            if (shellFallback != null) return shellFallback;
         } catch (Throwable th) {
             SpiderDebug.log(th);
         } finally {

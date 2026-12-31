@@ -753,6 +753,8 @@ final class PlayResolve {
                                     r.optString("playUrl", "") + normalizeUrl(u));
                             parsedHeaders = headers(r);
                             parseDiag = "JSON解析赢家=" + r.optString("jxFrom", "?")
+                                    + (DefaultConfig.isEmptyShellLocalProxy(u)
+                                            ? "(空壳代理兜底)" : "")
                                     + " flag=" + flag;
                         }
                     }
@@ -768,9 +770,14 @@ final class PlayResolve {
                     JSONObject payload = !TextUtils.isEmpty(r.optString("url", ""))
                             ? r : (data != null ? data : r);
                     String u = payload.optString("url", "");
-                    // 插件解析回空壳本地代理同样不认，继续试下一个解析器
-                    if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)
-                            && !DefaultConfig.isEmptyShellLocalProxy(u)) {
+                    // Mix 聚合回 parse=1 的 SuperParse iframe 页不是播放地址：
+                    // 不喂播放器，留给后续 type0 嗅探候选（同一批解析器）。
+                    if (payload.optInt("parse", 0) == 1
+                            || u.contains("go=SuperParse")) continue;
+                    // 空壳本地代理（do/vid 动作地址）照壳子口径作兜底收下：
+                    // 归一到本壳代理端口喂 proxyLocal，jar 就绪后能接住；
+                    // 前面 JSON 竞速已优先等过真地址，这里不再无条件拒绝。
+                    if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)) {
                         parsedUrl = normalizeUrl(payload.optString("playUrl",
                                 r.optString("playUrl", "")) + normalizeUrl(u));
                         parsedHeaders = headers(payload);
