@@ -566,7 +566,8 @@ final class PlayResolve {
         String rawUrl = url;
         url = normalizeUrl(url);
         String playUrl = result.optString("playUrl", "").trim();
-        if (!needsWebParse(result, rawUrl)) {
+        if (!needsWebParse(result, rawUrl)
+                && !DefaultConfig.isEmptyShellLocalProxy(url)) {
             // parse=0 + 普通 playUrl 前缀：真地址 = 前缀 + 地址（照原版）
             resolved.url = normalizeUrl(playUrl + url);
             resolved.diag = "直连(不解析) flag=" + result.optString("flag", "");
@@ -599,7 +600,8 @@ final class PlayResolve {
                 jsonParse(main, token, pageUrl, "", only, result.optString("flag", ""),
                         (parsedUrl, parsedHeaders, parseDiag) -> {
                             if (token.cancelled()) return;
-                            if (!TextUtils.isEmpty(parsedUrl)) {
+                            if (!TextUtils.isEmpty(parsedUrl)
+                                    && !DefaultConfig.isEmptyShellLocalProxy(parsedUrl)) {
                                 resolved.diag = parseDiag;
                                 resolved.url = normalizeUrl(parsedUrl);
                                 resolved.headers = parsedHeaders == null
@@ -613,82 +615,109 @@ final class PlayResolve {
                 return;
             }
         }
-        // 青黛能播路线（run20/24/27/30 同包名能播口径）：串行——
-        // 先 JSON/插件/聚合解析，出真地址直接播；失败或只回空壳
-        // 本地代理地址时，再网页嗅探全候选依次试；嗅探也无果才
-        // 交付空壳地址走 jar recent 兜底（12360 探活保留/死换 9978
-        // 在 DefaultConfig.checkReplaceProxy）。不再并发竞速扣空壳。
+        // 移动端解析口径（用户定：不需要 jar）：照手机
+        // MobilePlayResolver.superParse——JSON/插件/聚合与网页嗅探
+        // 两路并发竞速，先出真地址者赢、另一路取消；空壳本地代理
+        // 地址（do/vid 动作）直接丢弃不交付、不走 jar 兜底。
         if (stage != null) stage.onStage("json");
-        serialParse(activity, main, token, resolved, pageUrl, playUrl,
+        superParseRace(activity, main, token, resolved, pageUrl, playUrl,
                 mainHeaders, urlHeaders, click, sourceKey,
                 result.optString("flag", ""), interactive, stage, cb);
     }
 
-    private static void serialParse(Activity activity, Handler main,
-                                    Token token, Resolved resolved,
-                                    String pageUrl, String playUrl,
-                                    Map<String, String> mainHeaders,
-                                    Map<String, String> urlHeaders,
-                                    String click, String sourceKey,
-                                    String flag, boolean interactive,
-                                    StageListener stage, Callback cb) {
+    /**
+     * 移动端 superParse 竞速：JSON/插件/聚合一路、网页嗅探一路，
+     * 同时起跑，先出真地址者赢（另一路取消：嗅探链摘掉、JSON
+     * 回调靠 settled 丢弃）。空壳本地代理地址两路都不收——
+     * 不交付、不走 jar 兜底（用户定走移动端解析不需要 jar）。
+     * 两路全失败：网页地址报错换源，非网页试直连兜底。
+     * 嗅探候选链内部仍串行（32 位 WebView 内存封顶，见 WebSniffer），
+     * 并发在两路之间 + JsonParallel 内部解析器之间。
+     */
+    private static void superParseRace(Activity activity, Handler main,
+                                       Token token, Resolved resolved,
+                                       String pageUrl, String playUrl,
+                                       Map<String, String> mainHeaders,
+                                       Map<String, String> urlHeaders,
+                                       String click, String sourceKey,
+                                       String flag, boolean interactive,
+                                       StageListener stage, Callback cb) {
         if (token.cancelled()) return;
+        AtomicBoolean settled = new AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicInteger pending =
+                new java.util.concurrent.atomic.AtomicInteger(2);
+        String[] parseDiagBox = {""};
+        String[] sniffErrorBox = {null};
+        Runnable[] sniffCancelBox = {null};
+
+        java.util.function.BiConsumer<String, Map<String, String>> win =
+                (winUrl, winHeaders) -> {
+                    if (!settled.compareAndSet(false, true)) return;
+                    Runnable cancel = sniffCancelBox[0];
+                    if (cancel != null) cancel.run();
+                    resolved.url = winUrl;
+                    resolved.headers = mergeFallbackHeaders(
+                            winHeaders, mainHeaders);
+                    applyUrlAuth(resolved);
+                    cb.onDone(resolved, null, false);
+                };
+        Runnable legFailed = () -> {
+            if (settled.get() || token.cancelled()) return;
+            if (pending.decrementAndGet() > 0) return;
+            if (!settled.compareAndSet(false, true)) return;
+            if (isWebPage(pageUrl)
+                    || DefaultConfig.isEmptyShellLocalProxy(pageUrl)) {
+                cb.onDone(null, (TextUtils.isEmpty(sniffErrorBox[0])
+                        ? "网页嗅探没找到视频，换一条线路"
+                        : sniffErrorBox[0])
+                        + "（移动端并发解析无真地址 " + parseDiagBox[0] + "）",
+                        true);
+            } else {
+                if (stage != null) stage.onStage("direct");
+                resolved.diag = parseDiagBox[0]
+                        + "->移动端并发解析无果直连兜底 flag=" + flag;
+                resolved.url = pageUrl;
+                resolved.headers = urlHeaders == null
+                        ? new HashMap<>() : urlHeaders;
+                applyUrlAuth(resolved);
+                cb.onDone(resolved, null, false);
+            }
+        };
+
+        // 嗅探一路先起（起链同步拿到取消句柄，JSON 赢时能摘链）
+        if (stage != null) stage.onStage("sniff");
+        sniffCancelBox[0] = webSniff(activity, token, pageUrl, playUrl,
+                mainHeaders, click, sourceKey, flag, interactive,
+                (sniffedUrl, sniffedHeaders, error) -> {
+                    if (token.cancelled() || settled.get()) return;
+                    if (!TextUtils.isEmpty(sniffedUrl)
+                            && !DefaultConfig.isEmptyShellLocalProxy(sniffedUrl)) {
+                        resolved.diag = "网页嗅探赢家 flag=" + flag
+                                + "（移动端并发嗅探真地址）";
+                        sniffCancelBox[0] = null; // 自己赢不摘自己
+                        win.accept(sniffedUrl, sniffedHeaders);
+                    } else {
+                        sniffErrorBox[0] = error;
+                        legFailed.run();
+                    }
+                });
+        // JSON/插件/聚合一路同时起，不等嗅探（嗅探同步秒赢则不起）
+        if (settled.get() || token.cancelled()) return;
         jsonParse(main, token, pageUrl, playUrl, null, flag,
                 (parsedUrl, parsedHeaders, parseDiag) -> {
-                    if (token.cancelled()) return;
+                    if (token.cancelled() || settled.get()) return;
+                    parseDiagBox[0] = parseDiag;
                     boolean shell = !TextUtils.isEmpty(parsedUrl)
                             && DefaultConfig.isEmptyShellLocalProxy(parsedUrl);
                     if (!TextUtils.isEmpty(parsedUrl) && !shell) {
-                        resolved.diag = parseDiag + "（串行JSON）";
-                        resolved.url = parsedUrl;
-                        resolved.headers = mergeFallbackHeaders(
-                                parsedHeaders, mainHeaders);
-                        applyUrlAuth(resolved);
-                        cb.onDone(resolved, null, false);
-                        return;
+                        resolved.diag = parseDiag + "（移动端并发JSON真地址）";
+                        win.accept(parsedUrl, parsedHeaders);
+                    } else {
+                        // 空壳直接丢弃不交付、不走 jar 兜底
+                        if (shell) parseDiagBox[0] = parseDiag
+                                + "(空壳丢弃不交付)";
+                        legFailed.run();
                     }
-                    // JSON 失败/空壳：串行转网页嗅探全候选
-                    String shellUrl = shell ? parsedUrl : null;
-                    Map<String, String> shellHeaders = parsedHeaders;
-                    if (stage != null) stage.onStage("sniff");
-                    webSniff(activity, token, pageUrl, playUrl, mainHeaders,
-                            click, sourceKey, flag, interactive,
-                            (sniffedUrl, sniffedHeaders, error) -> {
-                                if (token.cancelled()) return;
-                                if (!TextUtils.isEmpty(sniffedUrl)) {
-                                    resolved.diag = "网页嗅探赢家 flag=" + flag
-                                            + "（串行JSON失败后嗅探全候选）";
-                                    resolved.url = sniffedUrl;
-                                    resolved.headers = mergeFallbackHeaders(
-                                            sniffedHeaders, mainHeaders);
-                                    applyUrlAuth(resolved);
-                                    cb.onDone(resolved, null, false);
-                                } else if (shellUrl != null) {
-                                    // 嗅探全候选无果：空壳地址交付，
-                                    // 本地代理走 jar recent 兜底
-                                    resolved.diag = parseDiag
-                                            + "（串行嗅探全候选无果,jar recent兜底）";
-                                    resolved.url = shellUrl;
-                                    resolved.headers = mergeFallbackHeaders(
-                                            shellHeaders, mainHeaders);
-                                    applyUrlAuth(resolved);
-                                    cb.onDone(resolved, null, false);
-                                } else if (isWebPage(pageUrl)) {
-                                    cb.onDone(null, (TextUtils.isEmpty(error)
-                                            ? "网页嗅探没找到视频，换一条线路"
-                                            : error) + "（" + parseDiag + "）",
-                                            true);
-                                } else {
-                                    if (stage != null) stage.onStage("direct");
-                                    resolved.diag = parseDiag
-                                            + "->串行解析无果直连兜底 flag=" + flag;
-                                    resolved.url = pageUrl;
-                                    resolved.headers = urlHeaders == null
-                                            ? new HashMap<>() : urlHeaders;
-                                    applyUrlAuth(resolved);
-                                    cb.onDone(resolved, null, false);
-                                }
-                            });
                 });
     }
 
@@ -829,7 +858,7 @@ final class PlayResolve {
                             parsedHeaders = resultHeaders(r);
                             parseDiag = "JSON解析赢家=" + r.optString("jxFrom", "?")
                                     + (DefaultConfig.isEmptyShellLocalProxy(u)
-                                            ? "(空壳代理兜底)" : "")
+                                            ? "(空壳丢弃)" : "")
                                     + " flag=" + flag;
                         }
                     }
@@ -849,9 +878,9 @@ final class PlayResolve {
                     // 不喂播放器，留给后续 type0 嗅探候选（同一批解析器）。
                     if (payload.optInt("parse", 0) == 1
                             || u.contains("go=SuperParse")) continue;
-                    // 空壳本地代理（do/vid 动作地址）照壳子口径作兜底收下：
-                    // 归一到本壳代理端口喂 proxyLocal，jar 就绪后能接住；
-                    // 前面 JSON 竞速已优先等过真地址，这里不再无条件拒绝。
+                    // 空壳本地代理（do/vid 动作地址）丢弃不交付：
+                    // 移动端解析口径不需要 jar，继续试下一个插件解析器。
+                    if (DefaultConfig.isEmptyShellLocalProxy(u)) continue;
                     if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)) {
                         parsedUrl = normalizeUrl(payload.optString("playUrl",
                                 r.optString("playUrl", "")) + normalizeUrl(u));
@@ -959,7 +988,7 @@ final class PlayResolve {
      * 解析器 ext 里的请求头优先于源请求头。
      * 嗅探会话挂到 token 上：取消这一轮只摘自己，不误伤别的请求。
      */
-    private static void webSniff(Activity activity, Token token, String pageUrl,
+    private static Runnable webSniff(Activity activity, Token token, String pageUrl,
                                  String playUrl, Map<String, String> headers,
                                  String click, String sourceKey, String flag,
                                  boolean interactive, WebSniffer.Callback cb) {
@@ -1004,6 +1033,7 @@ final class PlayResolve {
         Runnable cancel = WebSniffer.sniffCandidates(
                 activity, candidates, sourceKey, interactive, cb);
         token.setCancelAction(cancel);
+        return cancel;
     }
 
     /** 解析器 ext 里的请求头：ext JSON 走同一套请求头合并口径，ua/referer/cookie 兜底。 */

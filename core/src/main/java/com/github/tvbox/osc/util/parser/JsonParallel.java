@@ -102,19 +102,15 @@ public class JsonParallel {
                 } catch (Throwable th) {
                     SpiderDebug.log(th);
                 }
-                // 空壳本地代理（do/vid 动作地址）先记兜底、继续等真地址，
-                // 不能第一个非空就取消全部；但也不能无条件丢弃——
-                // 壳子 1.6.4 直接收它喂本地 jar 代理，jar 就绪后能播，
-                // 咱无条件拒绝就是刷新多少次都播不了（run90）。
-                // 全竞速无真地址时回兜底，调用方归一端口喂 proxyLocal。
+                // 空壳本地代理（do/vid 动作地址）丢弃不交付：
+                // 移动端解析口径不需要 jar。空壳到手只再给真地址
+                // 2.5 秒宽限（嗅探一路已并发在跑），超时回空结果，
+                // 调用方这一路判失败、等嗅探真地址。
                 if (result != null && result.length() > 0) {
                     if (DefaultConfig.isEmptyShellLocalProxy(
                             result.optString("url", ""))) {
                         if (shellFallback == null) {
                             shellFallback = result;
-                            // 空壳快速转嗅探（run95 能播但慢）：空壳到手
-                            // 只再给真地址 2.5 秒宽限，不等满竞速截止/
-                            // 其余慢解析器，超时回空壳让调用方立刻嗅探。
                             long grace = System.nanoTime()
                                     + TimeUnit.MILLISECONDS.toNanos(2500);
                             if (grace < deadline) deadline = grace;
@@ -124,7 +120,8 @@ public class JsonParallel {
                     }
                 }
             }
-            if (shellFallback != null) return shellFallback;
+            // shellFallback 只作宽限计时标记，空壳本身不回交付
+            if (shellFallback != null) return new JSONObject();
         } catch (Throwable th) {
             SpiderDebug.log(th);
         } finally {
