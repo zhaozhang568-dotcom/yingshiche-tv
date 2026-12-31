@@ -113,11 +113,27 @@ class ProtectedInitJar {
         }
     }
 
-    private void invokeStartGoProxy(Class<?> clz) {
+    void invokeStartGoProxy(Class<?> clz) {
         try {
             Method method = clz.getMethod("startGoProxy", Context.class);
             method.invoke(null, App.getInstance());
-            lastGoProxyDiag = "startGoProxy已调用无异常";
+            // Go 代理是 jar 起的独立进程，等它监听 12360 再报就绪，
+            // 最多等 5 秒；超时也照常返回，诊断行明说不通。
+            boolean ready = false;
+            long deadline = System.currentTimeMillis() + 5000;
+            while (System.currentTimeMillis() < deadline) {
+                try (java.net.Socket socket = new java.net.Socket()) {
+                    socket.connect(new java.net.InetSocketAddress("127.0.0.1", 12360), 300);
+                    ready = true;
+                    break;
+                } catch (Throwable ignored) {
+                    try { Thread.sleep(200); } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+            lastGoProxyDiag = "startGoProxy已调用无异常 12360tcp=" + (ready ? "通" : "不通(等5s)");
         } catch (Throwable e) {
             Throwable cause = e;
             if (e instanceof java.lang.reflect.InvocationTargetException
