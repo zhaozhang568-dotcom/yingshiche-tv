@@ -43,9 +43,193 @@ public class JarLoader {
     // 诊断版：jar lib ABI 清单与 Init 路径上屏
     private static volatile String lastLibDiag = "jar lib未查";
     private static volatile String lastInitDiag = "Init未跑";
+    // 诊断版：Init 后扫 cache/files 的 goProxy 释放文件/日志/进程/12360 就绪
+    private static volatile String lastGoProxyFileDiag = "goProxy文件未扫";
+    private static volatile long lastGoProxyScanAt = 0;
+    private static final java.util.concurrent.atomic.AtomicBoolean goProxyScanning =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     public static String proxyDiag() {
-        return lastInitDiag + " " + ProtectedInitJar.goProxyDiag() + " " + lastLibDiag;
+        refreshGoProxyDiagAsync();
+        return lastInitDiag + " " + ProtectedInitJar.goProxyDiag() + " " + lastLibDiag
+                + "\n" + lastGoProxyFileDiag;
+    }
+
+    /** 后台扫 goProxy 释放文件并等 12360 就绪，结果缓存供状态行读，
+     *  绝不在 UI 线程扫盘/探端口。3 秒内不重复扫。 */
+    static void refreshGoProxyDiagAsync() {
+        long now = System.currentTimeMillis();
+        if (now - lastGoProxyScanAt < 3000) return;
+        if (!goProxyScanning.compareAndSet(false, true)) return;
+        lastGoProxyScanAt = now;
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(600);
+                String files = scanGoProxyFiles();
+                lastGoProxyFileDiag = files + " 12360await=探中";
+                long start = System.currentTimeMillis();
+                boolean ready = false;
+                while (System.currentTimeMillis() - start < 5000) {
+                    try (java.net.Socket socket = new java.net.Socket()) {
+                        socket.connect(new java.net.InetSocketAddress(
+                                "127.0.0.1", 12360), 250);
+                        ready = true;
+                        break;
+                    } catch (Throwable e) {
+                        Thread.sleep(200);
+                    }
+                }
+                lastGoProxyFileDiag = files + " 12360await="
+                        + (ready ? "通(" + (System.currentTimeMillis() - start) + "ms)"
+                                 : "不通(等5s)");
+            } catch (Throwable e) {
+                lastGoProxyFileDiag = "goProxy扫描异常:"
+                        + e.getClass().getSimpleName();
+            } finally {
+                goProxyScanning.set(false);
+            }
+        }, "goproxy-diag");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static String scanGoProxyFiles() {
+        StringBuilder sb = new StringBuilder("goProxy文件:");
+        try {
+            Context ctx = App.getInstance();
+            java.util.List<File> roots = new java.util.ArrayList<>();
+            if (ctx.getCacheDir() != null) roots.add(ctx.getCacheDir());
+            if (ctx.getFilesDir() != null) roots.add(ctx.getFilesDir());
+            try {
+                if (ctx.getExternalCacheDir() != null)
+                    roots.add(ctx.getExternalCacheDir());
+            } catch (Throwable ignored) {}
+            java.util.List<File> hits = new java.util.ArrayList<>();
+            int[] visited = {0};
+            for (File root : roots) collectGoProxy(root, 0, hits, visited);
+            if (hits.isEmpty()) sb.append("无");
+            int shown = 0;
+            String logTail = "";
+            for (File f : hits) {
+                String name = f.getName();
+                if (name.toLowerCase().endsWith(".log")) {
+                    if (logTail.isEmpty()) logTail = readLogTail(f);
+                    continue;
+                }
+                if (shown >= 6) break;
+                shown++;
+                sb.append(shown == 1 ? "" : " | ")
+                        .append(f.getParentFile() == null ? ""
+                                : f.getParentFile().getName() + "/")
+                        .append(name)
+                        .append(" ").append(f.length()).append("B")
+                        .append(f.canExecute() ? " x" : " -x")
+                        .append(f.canRead() ? "r" : "-")
+                        .append(f.canWrite() ? "w" : "-")
+                        .append(" ").append(elfAbi(f));
+            }
+            if (shown == 0 && hits.size() > 0) sb.append("仅日志");
+            sb.append(" 进程:").append(goProxyProcesses());
+            if (!logTail.isEmpty()) sb.append("\ngoProxy.log尾:").append(logTail);
+        } catch (Throwable e) {
+            sb.append("扫描异常:").append(e.getClass().getSimpleName());
+        }
+        return sb.toString();
+    }
+
+    private static void collectGoProxy(File dir, int depth,
+                                       java.util.List<File> hits, int[] visited) {
+        if (dir == null || depth > 4 || visited[0] > 4000 || hits.size() >= 24)
+            return;
+        File[] kids;
+        try { kids = dir.listFiles(); } catch (Throwable e) { return; }
+        if (kids == null) return;
+        for (File k : kids) {
+            if (++visited[0] > 4000 || hits.size() >= 24) return;
+            String n = k.getName().toLowerCase();
+            if (k.isDirectory()) {
+                collectGoProxy(k, depth + 1, hits, visited);
+            } else if (n.contains("goproxy") || n.contains("tgsou")) {
+                hits.add(k);
+            }
+        }
+    }
+
+    /** ELF 头判 ABI：class 1=32/2=64，machine 40=ARM 183=AArch64。 */
+    private static String elfAbi(File f) {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            byte[] h = new byte[20];
+            int n = in.read(h);
+            if (n < 20 || h[0] != 0x7f || h[1] != 'E' || h[2] != 'L' || h[3] != 'F')
+                return "非ELF";
+            int cls = h[4] & 0xff;
+            boolean little = (h[5] & 0xff) != 2;
+            int machine = little ? (h[18] & 0xff) | ((h[19] & 0xff) << 8)
+                    : ((h[18] & 0xff) << 8) | (h[19] & 0xff);
+            String arch = machine == 40 ? "ARM" : machine == 183 ? "AArch64"
+                    : machine == 3 ? "x86" : machine == 62 ? "x86_64"
+                    : "machine" + machine;
+            return "ELF" + (cls == 1 ? "32" : cls == 2 ? "64" : "?") + "/" + arch;
+        } catch (Throwable e) {
+            return "ELF读不了";
+        }
+    }
+
+    /** 日志尾巴打码：URL 与长串 token 一律抹掉，只留末 3 行。 */
+    private static String readLogTail(File f) {
+        try {
+            long len = f.length();
+            int want = (int) Math.min(len, 1200);
+            byte[] buf = new byte[want];
+            try (java.io.RandomAccessFile raf =
+                         new java.io.RandomAccessFile(f, "r")) {
+                raf.seek(len - want);
+                raf.readFully(buf);
+            }
+            String text = new String(buf, "UTF-8")
+                    .replaceAll("https?://\\S+", "url打码")
+                    .replaceAll("[A-Za-z0-9_\\-]{24,}", "长串打码");
+            String[] lines = text.split("\n");
+            StringBuilder sb = new StringBuilder();
+            for (int i = Math.max(0, lines.length - 3); i < lines.length; i++) {
+                String line = lines[i].trim();
+                if (line.isEmpty()) continue;
+                if (sb.length() > 0) sb.append(" / ");
+                sb.append(line.length() > 90 ? line.substring(0, 90) : line);
+            }
+            return sb.toString();
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    private static String goProxyProcesses() {
+        StringBuilder sb = new StringBuilder();
+        try {
+            File[] procs = new File("/proc").listFiles();
+            if (procs == null) return "查不了";
+            for (File proc : procs) {
+                String pid = proc.getName();
+                if (!pid.matches("\\d+")) continue;
+                try {
+                    byte[] raw = java.nio.file.Files.readAllBytes(
+                            new File(proc, "cmdline").toPath());
+                    String cmd = new String(raw, "UTF-8").replace('\0', ' ');
+                    String low = cmd.toLowerCase();
+                    if (!low.contains("goproxy") && !low.contains("tgsou"))
+                        continue;
+                    if (sb.length() > 0) sb.append(",");
+                    String base = cmd.trim();
+                    int sp = base.indexOf(' ');
+                    if (sp > 0) base = base.substring(0, sp);
+                    int slash = base.lastIndexOf('/');
+                    if (slash >= 0) base = base.substring(slash + 1);
+                    sb.append(pid).append(":").append(base);
+                    if (sb.length() > 120) break;
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        return sb.length() == 0 ? "无" : sb.toString();
     }
     private final ConcurrentHashMap<String, Object> spiderLocks = new ConcurrentHashMap<>();
     private volatile int generation;
@@ -231,6 +415,7 @@ public class JarLoader {
                 Log.i(TAG, "echo-load initProtectedJar file=" + jar);
                 boolean ok = protectedInitJar.init(clz);
                 lastInitDiag = "protectedInit=" + ok;
+                refreshGoProxyDiagAsync();
                 return ok;
             } else {
                 Method method = clz.getMethod("init", Context.class);
@@ -240,6 +425,7 @@ public class JarLoader {
                 // startGoProxy未调用、12360 不监听），手动反射叫起来，
                 // 异常与 12360 就绪结果上屏。
                 protectedInitJar.invokeStartGoProxy(clz);
+                refreshGoProxyDiagAsync();
             }
         } catch (Throwable e) {
             lastInitDiag = "Init异常:" + e.getClass().getSimpleName();
