@@ -8845,9 +8845,13 @@ public class SettingsActivity extends TvActivity {
 
     private List<Row> changelogRows() {
         List<Row> rows = new ArrayList<>();
-        rows.add(new Row("v" + appVersionName() + " 电视版", "2026-12-30", null));
+        rows.add(new Row("v" + appVersionName() + " 电视版", "2026-12-31", null));
         // 更新日志清零：旧记录全部删除，从本版开始只写更新、修复、版本提升。
         String[] items = {
+                "版本提升：电视版 v1.8.0",
+                "修复：官源线路播放恢复，本地代理地址原样交付不再误换端口",
+                "修复：设置里强制刷新接口回首页真生效，当前接口显示恢复影视车",
+                "更新：弹幕按壳子、接口、LogVar 顺序调取，设置不填默认用接口弹幕，播放开关默认开",
                 "版本提升：电视版 v1.7.8",
                 "更新：解析成功提示解析来自哪个解析器，和手机端一致",
                 "更新：解析等待时间拉长，慢解析和网页嗅探给足时间，不再中途换源",
