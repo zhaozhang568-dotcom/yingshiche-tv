@@ -401,7 +401,7 @@ final class PlayResolve {
         String url = raw == null ? "" : raw.trim();
         if (url.startsWith("video://")) url = url.substring(8);
         if (url.startsWith("//")) url = "https:" + url;
-        // proxy:// 与写死别家端口的本机 /proxy 地址都换成本壳代理
+        // 只把 proxy:// 换成本壳代理；本机 /proxy（如 12360）原样保留
         url = DefaultConfig.checkReplaceProxy(url);
         return url;
     }
@@ -662,6 +662,10 @@ final class PlayResolve {
             String path = uri.getPath();
             if (!loopback || path == null || !path.endsWith("/proxy"))
                 return url;
+            // 只给本壳 9978 代理补 siteKey；别家本机代理（如 JAR 的
+            // 12360）原样交付，不加参数、不换端口。
+            if (uri.getPort() != com.github.tvbox.osc.server.RemoteServer.serverPort)
+                return url;
             String query = uri.getRawQuery();
             if (query != null && query.contains("siteKey=")) return url;
             return url + (url.contains("?") ? "&" : "?")
@@ -689,6 +693,18 @@ final class PlayResolve {
                     || "::1".equals(host);
         } catch (Throwable ignored) {}
         if (!loopback) { cb.onResult(true); return; }
+        // 别家本机 /proxy（如 JAR 12360）不探活误杀：照壳子原样交付，
+        // 服务没起时刷新重试即可；探活 404 打去嗅探只会更慢更挂。
+        // 本壳 9978 仍探活，404 落嗅探兜底（保留 1.7.8 原行为）。
+        try {
+            URI uri = new URI(url);
+            String path = uri.getPath();
+            if (path != null && path.endsWith("/proxy")
+                    && uri.getPort() != com.github.tvbox.osc.server.RemoteServer.serverPort) {
+                cb.onResult(true);
+                return;
+            }
+        } catch (Throwable ignored) {}
         try {
             PARSE_POOL.execute(() -> {
                 boolean ok = true;
