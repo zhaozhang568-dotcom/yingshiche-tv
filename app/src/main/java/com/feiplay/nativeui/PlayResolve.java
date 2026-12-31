@@ -130,7 +130,53 @@ final class PlayResolve {
                 System.currentTimeMillis());
     }
 
+    /** 本机 /proxy（如 JAR 12360 空壳）：是 jar 代理的播放地址，
+     *  不是解析网页，绝不能送网页嗅探（嗅探排除主框架入口、
+     *  又排除 .ts 分片，清单当网页必嗅不到）。 */
+    static boolean isLoopbackProxy(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        try {
+            URI uri = new URI(normalizeUrl(url));
+            String host = uri.getHost();
+            boolean loopback = "127.0.0.1".equals(host)
+                    || "localhost".equalsIgnoreCase(host)
+                    || "::1".equals(host) || "[::1]".equalsIgnoreCase(host);
+            String path = uri.getPath();
+            return loopback && path != null
+                    && (path.endsWith("/proxy") || path.contains("/proxy/"));
+        } catch (Throwable e) { return false; }
+    }
+
+    /** 别家本机代理（非本壳 9978，如 12360）：回的是 HLS 清单/重定向，
+     *  无 format 提示时给 EXO 补 HLS 类型判定，免得按 Progressive
+     *  吃清单出错 0；已有 format 原样尊重，不覆盖。 */
+    static void applyLoopbackProxyFormat(String url,
+                                         Map<String, String> headers) {
+        if (headers == null || !isLoopbackProxy(url)) return;
+        try {
+            if (new URI(normalizeUrl(url)).getPort()
+                    == com.github.tvbox.osc.server.RemoteServer.serverPort)
+                return;
+        } catch (Throwable e) { return; }
+        if (!hasHeader(headers, "TVBox-Format"))
+            headers.put("TVBox-Format", "hls");
+    }
+
+    /** 可直喂 EXO 的地址形态：本机 /proxy 空壳、媒体扩展名直链、
+     *  或原始 JSON 明示 format。带 parse/jx 标志也不进二段嗅探。 */
+    static boolean isDirectDeliverable(JSONObject raw, String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String u = normalizeUrl(url);
+        if (isLoopbackProxy(u) || hasMediaExtension(u)) return true;
+        if (raw != null && !raw.optString("format", "").trim().isEmpty())
+            return true;
+        return raw != null && hasHeader(headers(raw), "TVBox-Format");
+    }
+
     static boolean isSecondStage(JSONObject raw, String url) {
+        // 形态豁免优先：12360 空壳/媒体直链/format 明示直喂 EXO，
+        // 只对真解析网页做二段嗅探。
+        if (isDirectDeliverable(raw, url)) return false;
         if (raw != null && (raw.optInt("parse", 0) == 1
                 || raw.optInt("jx", 0) == 1)) return true;
         return url != null && url.startsWith("video://");
@@ -665,13 +711,28 @@ final class PlayResolve {
                                 token.setCancelAction(cancel);
                                 return;
                             }
-                            rememberCandidate(sourceKey, pageUrl, flag, fromName);
-                            resolved.from = fromName;
-                            resolved.url = attachSiteKey(
+                            String candidate = attachSiteKey(
                                     normalizeUrl(parsedUrl), sourceKey);
-                            resolved.headers = merged;
-                            applyUrlAuth(resolved);
-                            cb.onDone(resolved, null, false);
+                            applyLoopbackProxyFormat(candidate, merged);
+                            probeLoopback(main, token, candidate, merged,
+                                    ok -> {
+                                if (token.cancelled()) return;
+                                if (!ok) {
+                                    markFailedCandidate(sourceKey, pageUrl,
+                                            flag, fromName);
+                                    cb.onDone(null,
+                                            "指定解析器没返回播放地址，换一条线路",
+                                            true);
+                                    return;
+                                }
+                                rememberCandidate(sourceKey, pageUrl, flag,
+                                        fromName);
+                                resolved.from = fromName;
+                                resolved.url = candidate;
+                                resolved.headers = merged;
+                                applyUrlAuth(resolved);
+                                cb.onDone(resolved, null, false);
+                            });
                         });
                 return;
             }
@@ -774,6 +835,7 @@ final class PlayResolve {
             }
             String candidate = attachSiteKey(
                     normalizeUrl(parsedUrl), sourceKey);
+            applyLoopbackProxyFormat(candidate, candidateHeaders);
             probeLoopback(main, token, candidate, candidateHeaders, ok -> {
                 if (token.cancelled()) return;
                 if (ok) {
@@ -1078,9 +1140,11 @@ final class PlayResolve {
                         boolean second = isSecondStage(r, u);
                         if (!TextUtils.isEmpty(u)
                                 && (second || !u.equals(pageUrl))) {
-                            // 二段解析不拼 playUrl（上层嗅探时拼），
-                            // 直达地址才拼代理前缀（照旧）。
-                            parsedUrl = second ? normalizeUrl(u)
+                            // 二段解析不拼 playUrl（上层嗅探时拼）；
+                            // 直喂形态（12360 空壳/媒体/format）是绝对
+                            // 地址，同样不拼前缀，拼了就成坏地址。
+                            parsedUrl = second || isDirectDeliverable(r, u)
+                                    ? normalizeUrl(u)
                                     : normalizeUrl(r.optString("playUrl", "")
                                             + normalizeUrl(u));
                             parsedHeaders = headers(r);
@@ -1114,7 +1178,8 @@ final class PlayResolve {
                         u = pageUrl;
                     if (!TextUtils.isEmpty(u)
                             && (second || !u.equals(pageUrl))) {
-                        parsedUrl = second ? normalizeUrl(u)
+                        parsedUrl = second || isDirectDeliverable(raw, u)
+                                ? normalizeUrl(u)
                                 : normalizeUrl(payload.optString("playUrl",
                                         r.optString("playUrl", ""))
                                         + normalizeUrl(u));
