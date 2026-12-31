@@ -1,13 +1,13 @@
 apply plugin: 'com.android.application'
+// AGP 9 built-in Kotlin: org.jetbrains.kotlin.android plugin removed (build failure run2)
 
 // 签名钥匙与密码不入库：路径走 -PfeiplayKeystore，密码走环境变量。
 def keystorePath = providers.gradleProperty('feiplayKeystore').getOrElse(System.getenv('RELEASE_KEYSTORE_PATH') ?: '')
 def storePass = System.getenv('FEIPLAY_STORE_PASSWORD') ?: (System.getenv('RELEASE_STORE_PASSWORD') ?: '')
 def keyPass = System.getenv('FEIPLAY_KEY_PASSWORD') ?: (System.getenv('RELEASE_KEY_PASSWORD') ?: storePass)
 def keyAliasName = System.getenv('FEIPLAY_KEY_ALIAS') ?: (System.getenv('RELEASE_KEY_ALIAS') ?: 'androiddebugkey')
-// 影视车 TV：32+64 合一包，在线更新只发一包不用选架构
-def feiplayAbi = 'arm64-v8a'
-def otherAbi = 'armeabi-v7a'
+// 影视车 TV：32/64 分开出包（abi32/abi64 两套），单包体积更小，
+// 下载/在线更新按电视架构选包，不再发 32+64 合一包。
 
 android {
     compileSdk 37
@@ -20,8 +20,11 @@ android {
         versionName '1.7.9'
         multiDexEnabled true
         missingDimensionStrategy 'playbackEngine', 'media3'
-        // 主包只打 64 位；32 位单独出包，不混在一个包里
-        ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }
+        // core/pyramid 仍是 mode=universal 一套库，app 的 abi 维度只管
+        // 打包架构，库变体统一落 universal。
+        missingDimensionStrategy 'mode', 'universal'
+        // 架构由 abi flavor 决定（见下 productFlavors），defaultConfig 不再
+        // 写双架构 abiFilters，避免两套包又混进对方的原生库。
     }
     signingConfigs {
         if (keystorePath) {
@@ -36,10 +39,19 @@ android {
         }
     }
     buildFeatures { buildConfig true }
-    flavorDimensions "playbackEngine", "mode"
+    flavorDimensions "playbackEngine", "abi"
     productFlavors {
         media3 { dimension "playbackEngine" }
-        universal { dimension "mode" }
+        // 32 位包：只打 armeabi-v7a 原生库
+        abi32 {
+            dimension "abi"
+            ndk { abiFilters 'armeabi-v7a' }
+        }
+        // 64 位包：只打 arm64-v8a 原生库
+        abi64 {
+            dimension "abi"
+            ndk { abiFilters 'arm64-v8a' }
+        }
     }
     buildTypes {
         debug {
@@ -59,10 +71,8 @@ android {
         jniLibs {
             useLegacyPackaging true
             excludes += ['lib/*/libp2p.so', 'lib/*/libxl_thunder_sdk.so',
-                         'lib/*/libxl_stat.so', 'lib/*/libijkffmpeg.so', 'lib/*/libijksdl.so']
-            // libavcodec 预编译库依赖 libc++_shared.so，必须随包（app jniLibs
-            // 放 NDK r29 对应 ABI 一份），排掉 FFmpeg 软解整条加载失败。
-            excludes += ['lib/*/libplayer.so', 'lib/*/libnode.so',
+                         'lib/*/libxl_stat.so', 'lib/*/libijkffmpeg.so', 'lib/*/libijksdl.so',
+                         'lib/*/libplayer.so', 'lib/*/libnode.so',
                          'lib/*/libnode_bridge.so', 'lib/*/libnode_project_bridge.so',
                          'lib/*/libnode_runner.so']
         }
@@ -140,4 +150,6 @@ dependencies {
     implementation 'com.google.zxing:core:3.3.0' // 扫码推送二维码生成（离线缓存已有）
 }
 
-// 32+64 合一包：Chaquopy 双架构资产都保留。
+// 32/64 分包：各 flavor 只带本架构原生库（含 Chaquopy/Python 运行时），
+// 对方架构资产不进包，单包体积随之减小；功能与版本号两套一致。
+
