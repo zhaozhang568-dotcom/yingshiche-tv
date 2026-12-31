@@ -402,22 +402,7 @@ public class JarLoader {
 
     private Object[] proxyInvoke(Method method, Map<String, String> params) {
         try {
-            if (method == null) return null;
-            Object[] r = (Object[]) method.invoke(null, params);
-            if (r != null && !(r.length > 0 && r[0] instanceof Integer
-                    && (Integer) r[0] >= 400)) return r;
-            // 壳注入的 siteKey/请求头可能让聚合 Proxy 认不出动作：
-            // 只留聚合动作参数去掉 siteKey 再试一次，错误码不算成功。
-            if (params != null) {
-                java.util.HashMap<String, String> clean = new java.util.HashMap<>();
-                for (String k : new String[]{"do", "kind", "m", "vid", "defn", "url", "h", "u", "type", "flag"}) {
-                    if (params.containsKey(k)) clean.put(k, params.get(k));
-                }
-                Object[] r2 = (Object[]) method.invoke(null, clean);
-                if (r2 != null && !(r2.length > 0 && r2[0] instanceof Integer
-                        && (Integer) r2[0] >= 400)) return r2;
-            }
-            return null;
+            return method == null ? null : (Object[]) method.invoke(null, params);
         } catch (Throwable e) {
             e.printStackTrace();
             return null;

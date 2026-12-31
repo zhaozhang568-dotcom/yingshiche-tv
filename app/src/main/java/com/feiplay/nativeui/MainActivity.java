@@ -328,6 +328,7 @@ public class MainActivity extends TvActivity {
     private Button disclaimerAcceptBtn;
     private Button disclaimerDeclineBtn;
     private android.widget.ScrollView disclaimerScroll;
+    private boolean loginGateLaunched = false;
     private boolean startupRecommendDone = false;
 
     @Override
@@ -337,7 +338,6 @@ public class MainActivity extends TvActivity {
         homeBtn.requestFocus();
         firstFocusDone = true;
         YscLogin.migrateApiUrl();
-        YscLogin.ensureAuthApiIfMissing();
         shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
         showHomeCache();
         if (!disclaimerAccepted()) showDisclaimerGate();
@@ -345,14 +345,9 @@ public class MainActivity extends TvActivity {
         else { maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this); }
         // 首帧先画骨架+铺快照秒开，接口延后到首帧后后台真联网刷新，
         // 不吃上次配置缓存（接口作者更新站源冷启动也要生效），不挡画面。
-        // 登录门/免责门没过时不先加载旧接口：旧接口在登录框后面
-        // 加载会清掉鉴权接口行、占住配置，登录回来腾讯线没鉴权。
-        // 登录完成回首页 onResume 会强制刷新影视车接口。
-        if (disclaimerAccepted() && YscLogin.isLoggedIn()) {
-            coldConfigRefreshActive = true;
-            coldConfigApiUrl = shownApiUrl;
-            rootFrame.post(() -> reloadConfig(false, true));
-        }
+        coldConfigRefreshActive = true;
+        coldConfigApiUrl = shownApiUrl;
+        rootFrame.post(() -> reloadConfig(false, true));
         rootFrame.postDelayed(this::showLastCrashIfAny,
                 Ui.lite32() ? 4000 : 1500);
     }
@@ -410,15 +405,24 @@ public class MainActivity extends TvActivity {
         // 回到首页算正常离开详情/起播，清诊断面包屑；进程死在详情里
         // 面包屑还在，下次启动靠它记死在哪一步。
         com.github.tvbox.osc.util.DiagnosticLogger.clearBreadcrumb();
+        if (loginGateLaunched && YscLogin.isLoggedIn()) {
+            loginGateLaunched = false;
+            shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
+            reloadConfig(true);
+            maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
+        }
+        if (disclaimerAccepted() && !YscLogin.isLoggedIn() && !loginGateLaunched) {
+            showLoginGate();
+            return;
+        }
         // 接口管理/设置里改了接口地址回来：首页还展示旧接口就切过去刷新。
         // 旧版只在分类为空时重载，改完接口回来分类海报还是旧的（假刷新）。
         String currentApi = Hawk.get(HawkConfig.API_URL, "");
-        boolean authReady = disclaimerAccepted() && YscLogin.isLoggedIn();
-        if (authReady && !currentApi.equals(shownApiUrl) && !configLoading) {
+        if (!currentApi.equals(shownApiUrl) && !configLoading) {
             switchApiUi(shownApiUrl, currentApi);
-        } else if (authReady && homeRefreshPending && !configLoading) {
+        } else if (homeRefreshPending && !configLoading) {
             rootFrame.post(this::reloadConfig);
-        } else if (authReady && categories.isEmpty() && posterAdapter != null
+        } else if (categories.isEmpty() && posterAdapter != null
                 && posterAdapter.getItemCount() == 0 && !configLoading) {
             // 回首页时分类海报还是空的就补加载（首启被免责门/启动时序挡住时不空屏）。
             rootFrame.post(this::reloadConfig);
@@ -434,18 +438,6 @@ public class MainActivity extends TvActivity {
         startLogoAnimation(apiLogoImg == null ? null : apiLogoImg.getDrawable());
         // 从详情/接口页回来：按站源+编号找原海报（列表在后台被分类加载
         // 换掉时下标会指到别的片），找不到才回导航。
-        if (loginGateLaunched && YscLogin.isLoggedIn()) {
-            // 登录完成回来：切到影视车接口强制刷新首页
-            loginGateLaunched = false;
-            shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
-            reloadConfig(true);
-            maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
-        }
-        if (disclaimerAccepted() && !YscLogin.isLoggedIn()
-                && !loginGateLaunched) {
-            showLoginGate();
-            return;
-        }
         if (disclaimerPanel != null
                 && disclaimerPanel.getVisibility() == View.VISIBLE) {
             // 免责门焦点陷阱：回前台也只落同意钮，不落下层海报/导航
@@ -535,14 +527,6 @@ public class MainActivity extends TvActivity {
         main.removeCallbacks(clockTick);
         main.removeCallbacks(heroRotate);
         super.onPause();
-    }
-
-    private boolean loginGateLaunched = false;
-
-    /** 登录门：未登录先弹登录框（账号/密码/imei），不许绕过进首页。 */
-    private void showLoginGate() {
-        loginGateLaunched = true;
-        startActivity(new Intent(this, YscLoginActivity.class));
     }
 
     private boolean disclaimerAccepted() {
@@ -2134,11 +2118,8 @@ public class MainActivity extends TvActivity {
         disclaimerAcceptBtn.setOnClickListener(v -> {
             Hawk.put("disclaimerAcceptedVersion", 2);
             disclaimerPanel.setVisibility(View.GONE);
-            if (!YscLogin.isLoggedIn()) {
-                showLoginGate();
-                return;
-            }
             homeBtn.requestFocus();
+            if (!YscLogin.isLoggedIn()) { showLoginGate(); return; }
             if (categories.isEmpty()) reloadConfig();
             maybeStartupRecommend();
             scheduleUpdateCheck();
@@ -2156,6 +2137,12 @@ public class MainActivity extends TvActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         rootFrame.addView(disclaimerPanel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void showLoginGate() {
+        if (loginGateLaunched) return;
+        loginGateLaunched = true;
+        startActivity(new Intent(this, YscLoginActivity.class));
     }
 
     private void showDisclaimerGate() {

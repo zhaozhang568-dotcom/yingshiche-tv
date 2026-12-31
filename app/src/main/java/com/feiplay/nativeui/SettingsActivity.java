@@ -8343,12 +8343,12 @@ public class SettingsActivity extends TvActivity {
     // ------------------------------------------------------------ 更新日志 / 免责声明 / 关于
     private List<Row> changelogRows() {
         List<Row> rows = new ArrayList<>();
-        rows.add(new Row("v" + appVersionName() + " 电视版", "2026-12-31", null));
-        // 更新日志只写更新、修复、版本提升，不写来源与内部名称。
+        rows.add(new Row("v" + appVersionName() + " 原生版", "2026-12-30", null));
         String[] items = {
-                "更新：启动视频与启动页标志",
-                "更新：未登录时显示登录框，账号密码与 imei 填写后进入",
-                "修复：播放出错时停在当前线路并显示错误原因",
+                "提升速度100倍",
+                "提升流畅100倍",
+                "提升快乐100倍",
+                "紧急修复100倍",
         };
         for (String s : items) rows.add(new Row("· " + s, "", null));
         return rows;
@@ -8382,23 +8382,6 @@ public class SettingsActivity extends TvActivity {
         } catch (Throwable ignored) { /* 失败走默认值/跳过，不挡当前操作 */ }
         rows.add(new Row("FeiPlay", "面向电视的媒体播放器 · 基于 Koreplay 二次开发", null));
         rows.add(new Row("版本", version + "（" + code + "）", null));
-        rows.add(new Row("账号登录", YscLogin.isLoggedIn()
-                ? "已登录：" + YscLogin.savedUser() + "，点击退出登录 ›"
-                : "未登录，点击登录 ›", () -> {
-            if (YscLogin.isLoggedIn()) {
-                new android.app.AlertDialog.Builder(this)
-                        .setTitle("退出登录")
-                        .setMessage("退出后将移除影视车接口并回到登录框，确定退出？")
-                        .setPositiveButton("退出", (d, w) -> {
-                            YscLogin.logout();
-                            startActivity(new Intent(this, YscLoginActivity.class));
-                        })
-                        .setNegativeButton("取消", null)
-                        .show();
-            } else {
-                startActivity(new Intent(this, YscLoginActivity.class));
-            }
-        }));
         rows.add(new Row("检查更新", "查 GitHub 最新版，有新版再决定更不更新 ›",
                 () -> checkUpdateFromHere()));
         rows.add(new Row("包名", getPackageName(), null));

@@ -51,7 +51,7 @@ import java.util.zip.ZipFile;
  */
 final class AppUpdater {
     private static final String API_LATEST =
-            "https://api.github.com/repos/zhaozhang568-dotcom/yingshiche-tv/releases/latest";
+            "https://api.github.com/repos/wentuo121/FeiPlay-TV/releases/latest";
     // 国内直连 GitHub 慢/不通：镜像前缀兜底（下载与接口都试），直连排最后。
     // 镜像只当传输通道：下完核大小、包名、版本号，接口给了 sha256 还核摘要，
     // 签名不一致系统安装器也会拦，不会装进来路不明的包。
@@ -142,12 +142,6 @@ final class AppUpdater {
                 }
                 Release rel = new Release();
                 rel.version = normalizeVersion(json.optString("tag_name", ""));
-                if (rel.version.isEmpty()) {
-                    java.util.regex.Matcher vm = java.util.regex.Pattern
-                            .compile("版本\\s*([0-9]+\\.[0-9]+\\.[0-9]+)")
-                            .matcher(json.optString("body", ""));
-                    if (vm.find()) rel.version = vm.group(1);
-                }
                 if (rel.version.isEmpty()) throw new Exception("发布标签不是版本号");
                 rel.notes = json.optString("body", "").trim();
                 if (rel.notes.length() > 20000) {
@@ -170,7 +164,7 @@ final class AppUpdater {
                         if (!isUniversalAsset(name)
                                 && is32Asset(name) != want32) continue;
                         if (chosenAny == null) chosenAny = a;
-                        if (name.startsWith("yingshiche-tv")) { chosen = a; break; }
+                        if (name.startsWith("FeiPlay")) { chosen = a; break; }
                     }
                 }
                 if (chosen == null) chosen = chosenAny;
@@ -207,7 +201,7 @@ final class AppUpdater {
     /** 32 位附件命名：FeiPlay-TV<版本>-32.apk（GitHub 会去掉中文，本地名带「32位」也认）。 */
     private static boolean isUniversalAsset(String name) {
         String n = name.toLowerCase(Locale.ROOT);
-        return n.contains("双架构") || n.contains("universal") || n.contains("yingshiche-tv-release");
+        return n.contains("双架构") || n.contains("universal");
     }
 
     private static boolean is32Asset(String name) {
@@ -376,7 +370,7 @@ final class AppUpdater {
                 14, Ui.MUTED, false, 8);
         // 显示实际将要下载的那个附件：文件名 + 大小 + 位数，与设备 ABI 对应
         String apkLabel = (rel.apkName == null || rel.apkName.isEmpty())
-                ? "yingshiche-tv-" + rel.version + (rel.apk32 ? "-32" : "") + ".apk"
+                ? "FeiPlay-TV" + rel.version + (rel.apk32 ? "-32" : "") + ".apk"
                 : rel.apkName;
         addText(act, panel, "安装包：" + apkLabel + size
                         + "（" + (rel.apk32 ? "32 位" : "64 位") + "）",
@@ -556,7 +550,7 @@ final class AppUpdater {
             throws Exception {
         File dir = new File(act.getCacheDir(), "update");
         if (!dir.exists()) dir.mkdirs();
-        String localName = "yingshiche-tv-v" + rel.version + (rel.apk32 ? "-32" : "") + ".apk";
+        String localName = "FeiPlay-v" + rel.version + (rel.apk32 ? "-32" : "") + ".apk";
         File part = new File(dir, localName + ".part");
         File apk = new File(dir, localName);
 
@@ -711,7 +705,7 @@ final class AppUpdater {
             LinearLayout panel = panel(act);
             addText(act, panel, "还差一步授权", 22, Ui.TEXT, true, 0);
             addText(act, panel,
-                    "系统不让影视车直接装更新。点「去授权」打开「允许安装未知应用」，"
+                    "系统不让 FeiPlay 直接装更新。点「去授权」打开「允许安装未知应用」，"
                             + "回来再到设置-关于点检查更新，就能装 v" + rel.version + "。",
                     15, Ui.MUTED, false, 10);
             final Dialog[] holder = new Dialog[1];
@@ -725,7 +719,7 @@ final class AppUpdater {
                                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                             Uri.parse("package:" + act.getPackageName())));
                                 } catch (Throwable e) {
-                                    toast(act, "打不开授权页，去系统设置里给影视车开安装权限。");
+                                    toast(act, "打不开授权页，去系统设置里给 FeiPlay 开安装权限。");
                                 }
                             },
                             () -> holder[0].dismiss(),

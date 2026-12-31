@@ -1913,7 +1913,7 @@ final class Ui {
             private float drawnTextPx = -1f;
             private int drawnH = -1;
             @Override protected void onMeasure(int wSpec, int hSpec) {
-                setMeasuredDimension(dp(getContext(), 136 * scale),
+                setMeasuredDimension(dp(getContext(), 120 * scale),
                         dp(getContext(), 40 * scale));
             }
             @Override protected void onDraw(android.graphics.Canvas canvas) {
@@ -1931,7 +1931,7 @@ final class Ui {
                             android.graphics.Typeface.SERIF,
                             android.graphics.Typeface.BOLD_ITALIC));
                     paint.setTextSize(textPx);
-                    feiW = paint.measureText("影视");
+                    feiW = paint.measureText("Fei");
                     float w = dp(ctx, 104 * scale), h = dp(ctx, 12 * scale);
                     float top = getHeight() - h;
                     sub.reset();
@@ -1943,39 +1943,12 @@ final class Ui {
                     main.quadTo(w * 0.48f, top + h * 0.62f, w * 0.02f, top + h * 0.88f);
                     main.close();
                 }
-                float baseline = dp(ctx, 27 * scale);
-                // 影视车艺术字：逐字错落上扬 + 渐变填充 + 深描边 + 投影，
-                // “车”金色收尾，与下方金挑线呼应（照 FeiPlay 字标气质加工）
-                String[] glyphs = {"影", "视", "车"};
-                float[] lifts = {0f, -0.06f, -0.13f};
-                float[] rots = {-3f, -1.5f, 2f};
-                float gx = dp(ctx, 2 * scale);
-                paint.setLetterSpacing(0.04f);
-                for (int i = 0; i < glyphs.length; i++) {
-                    float gw = paint.measureText(glyphs[i]);
-                    float gy = baseline + lifts[i] * textPx;
-                    canvas.save();
-                    canvas.rotate(rots[i], gx + gw / 2f, gy);
-                    paint.setStyle(android.graphics.Paint.Style.STROKE);
-                    paint.setStrokeWidth(textPx * 0.10f);
-                    paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
-                    paint.setShader(null);
-                    paint.setColor(0xCC0B1E33);
-                    paint.setShadowLayer(textPx * 0.08f, 0, textPx * 0.05f, 0x99000000);
-                    canvas.drawText(glyphs[i], gx, gy, paint);
-                    paint.setStyle(android.graphics.Paint.Style.FILL);
-                    paint.setShadowLayer(0, 0, 0, 0);
-                    int top = i == 2 ? 0xFFFFE3A3 : 0xFFFFFFFF;
-                    int bottom = i == 2 ? 0xFFF5A623 : 0xFF8EC9E8;
-                    paint.setShader(new android.graphics.LinearGradient(
-                            gx, gy - textPx, gx, gy + textPx * 0.15f,
-                            top, bottom, android.graphics.Shader.TileMode.CLAMP));
-                    canvas.drawText(glyphs[i], gx, gy, paint);
-                    canvas.restore();
-                    gx += gw + textPx * 0.10f;
-                }
-                paint.setShader(null);
-                paint.setLetterSpacing(0f);
+                float baseline = dp(ctx, 26 * scale);
+                paint.setStyle(android.graphics.Paint.Style.FILL);
+                paint.setColor(Color.WHITE);
+                canvas.drawText("Fei", 0, baseline, paint);
+                paint.setColor(0xFF8EC9E8);
+                canvas.drawText("Play", feiW, baseline, paint);
                 float h = dp(ctx, 12 * scale);
                 paint.setColor(0xFF35C4DC);
                 paint.setStyle(android.graphics.Paint.Style.STROKE);
