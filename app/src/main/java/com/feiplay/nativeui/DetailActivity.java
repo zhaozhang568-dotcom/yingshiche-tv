@@ -6191,6 +6191,22 @@ public class DetailActivity extends TvActivity {
                 if (episodeIndex >= 0 && player != null) {
                     lastPlayerReject = "播放器拒绝 code=" + e.errorCode
                             + " " + e.getErrorCodeName();
+                    // 5575 身份诊断：拒绝后后台复探最终地址真实响应，
+                    // 结果回来拼到状态行（不露 token）。
+                    final String probeUrl = currentPlayUrl;
+                    final Map<String, String> probeHeaders = currentPlayHeaders;
+                    final int probeEp = episodeIndex;
+                    PlayResolve.probeProxyHttpDiag(probeUrl, probeHeaders,
+                            diag -> main.post(() -> {
+                                if (destroyed || episodeIndex != probeEp
+                                        || statusTv == null) return;
+                                String cur = statusTv.getText() == null ? ""
+                                        : statusTv.getText().toString();
+                                if (cur.contains("5575探针")) return;
+                                statusTv.setMaxLines(26);
+                                statusTv.setEllipsize(null);
+                                statusTv.setText(cur + "\n" + diag);
+                            }));
                     PlayResolve.Alternate alt =
                             PlayResolve.nextAlternate(triedCandidateUrls);
                     if (alt != null) {
@@ -6207,7 +6223,7 @@ public class DetailActivity extends TvActivity {
                         startPlayback(alt.url, alt.headers, ep);
                         showParseFrom(alt.from);
                         String diag = PlayResolve.diagSnapshot();
-                        statusTv.setMaxLines(18);
+                        statusTv.setMaxLines(26);
                         statusTv.setEllipsize(null);
                         statusTv.setText(lastPlayerReject + "，换候选:"
                                 + (TextUtils.isEmpty(alt.from) ? "?" : alt.from)
@@ -7051,13 +7067,13 @@ public class DetailActivity extends TvActivity {
                         if (generation != playGeneration) return;
                         if (stage != null && stage.startsWith("diag:")) {
                             lastParseDiag = stage.substring(5);
-                            statusTv.setMaxLines(18);
+                            statusTv.setMaxLines(26);
                             statusTv.setEllipsize(null);
                             statusTv.setText(lastParseDiag);
                         } else if ("json".equals(stage))
                             statusTv.setText("正在网页解析「" + ep.name + "」…");
                         else if ("sniff".equals(stage)) {
-                            statusTv.setMaxLines(18);
+                            statusTv.setMaxLines(26);
                             statusTv.setEllipsize(null);
                             statusTv.setText("正在网页嗅探「" + ep.name + "」…"
                                     + (lastParseDiag.isEmpty() ? ""
@@ -7079,7 +7095,7 @@ public class DetailActivity extends TvActivity {
                             rollback.run();
                             String msg = TextUtils.isEmpty(error)
                                     ? "没拿到播放地址，换线路试试" : error;
-                            statusTv.setMaxLines(18);
+                            statusTv.setMaxLines(26);
                             statusTv.setEllipsize(null);
                             statusTv.setText(msg + (lastParseDiag.isEmpty()
                                     ? "" : "\n" + lastParseDiag));
@@ -7108,7 +7124,7 @@ public class DetailActivity extends TvActivity {
                         String diag = PlayResolve.diagSnapshot();
                         if (diag.contains("最终端口=")) {
                             lastParseDiag = diag;
-                            statusTv.setMaxLines(18);
+                            statusTv.setMaxLines(26);
                             statusTv.setEllipsize(null);
                             statusTv.setText(diag);
                         }
@@ -7194,6 +7210,7 @@ public class DetailActivity extends TvActivity {
 
     private void startPlayback(String url, Map<String, String> headers,
                                Movie.Video.UrlBean.UrlInfo.InfoBean ep, String cacheKey) {
+        PlayResolve.recordDeliveryHeaders(headers);
         String kernel = Prefs.str("ysc_player_kernel", "exo");
         if ("ijk".equals(kernel) || "mpv".equals(kernel)) {
             if (launchNativeKernel(kernel, url, headers, ep,

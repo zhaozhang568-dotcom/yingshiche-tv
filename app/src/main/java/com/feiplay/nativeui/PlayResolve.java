@@ -949,12 +949,111 @@ final class PlayResolve {
     private static volatile String lastSourceKey = "";
     private static volatile String lastPageUrl = "";
 
+    private static volatile String lastDeliveryHeaderNames = "";
+    private static volatile String lastHttpDiag = "";
+
+    /** 交付请求头键名上屏（只键名不值）：startPlayback 时记。 */
+    static void recordDeliveryHeaders(Map<String, String> headers) {
+        java.util.TreeSet<String> names = new java.util.TreeSet<>(
+                String.CASE_INSENSITIVE_ORDER);
+        boolean ua = false;
+        if (headers != null) for (String k : headers.keySet()) {
+            if (k == null || k.trim().isEmpty()) continue;
+            if (k.equalsIgnoreCase("TVBox-Format")) continue;
+            names.add(k.trim());
+            if (k.equalsIgnoreCase("User-Agent")) ua = true;
+        }
+        if (!ua) names.add("User-Agent(默认)");
+        names.add("Host(自动)");
+        lastDeliveryHeaderNames = "请求头键名:" + String.join(",", names);
+    }
+
+    /** 播放器拒绝后后台复探最终本机 /proxy 地址：真实 HTTP 状态、
+     *  Content-Type、响应头键名、打码短 body 上屏，不露 token。
+     *  只探本机代理，绝不探外网地址。 */
+    static void probeProxyHttpDiag(String url, Map<String, String> headers,
+                                   java.util.function.Consumer<String> cb) {
+        try {
+            URI uri = new URI(url);
+            String host = uri.getHost();
+            boolean loopback = "127.0.0.1".equals(host)
+                    || "localhost".equalsIgnoreCase(host) || "::1".equals(host);
+            String path = uri.getPath();
+            if (!loopback || path == null
+                    || !(path.endsWith("/proxy") || path.contains("/proxy/")))
+                return;
+        } catch (Throwable e) { return; }
+        Thread t = new Thread(() -> {
+            String diag;
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(4000);
+                conn.setReadTimeout(6000);
+                conn.setInstanceFollowRedirects(false);
+                boolean ua = false;
+                if (headers != null) for (Map.Entry<String, String> e
+                        : headers.entrySet()) {
+                    String k = e.getKey() == null ? "" : e.getKey().trim();
+                    String v = e.getValue() == null ? "" : e.getValue().trim();
+                    if (k.isEmpty() || v.isEmpty()) continue;
+                    if (k.equalsIgnoreCase("TVBox-Format")
+                            || k.equalsIgnoreCase("Host")
+                            || k.equalsIgnoreCase("Range")
+                            || k.equalsIgnoreCase("Connection")
+                            || k.equalsIgnoreCase("Accept-Encoding")) continue;
+                    conn.setRequestProperty(k, v);
+                    if (k.equalsIgnoreCase("User-Agent")) ua = true;
+                }
+                if (!ua) conn.setRequestProperty("User-Agent",
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                                + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                                + "Chrome/124.0.0.0 Safari/537.36");
+                int code = conn.getResponseCode();
+                java.util.TreeSet<String> respNames = new java.util.TreeSet<>(
+                        String.CASE_INSENSITIVE_ORDER);
+                for (String k : conn.getHeaderFields().keySet())
+                    if (k != null && !k.trim().isEmpty()) respNames.add(k.trim());
+                String body = "";
+                try {
+                    InputStream in = code >= 400 ? conn.getErrorStream()
+                            : conn.getInputStream();
+                    if (in != null) {
+                        byte[] buf = new byte[512];
+                        int n = in.read(buf);
+                        if (n > 0) body = new String(buf, 0, n, "UTF-8");
+                        in.close();
+                    }
+                } catch (Throwable ignored) {}
+                String masked = JarLoader.maskDiag(body);
+                if (masked.length() > 160) masked = masked.substring(0, 160);
+                diag = "5575探针 http=" + code
+                        + " type=" + conn.getContentType()
+                        + " 响应头键名:" + String.join(",", respNames)
+                        + " body打码:" + (masked.isEmpty() ? "空" : masked);
+            } catch (Throwable e) {
+                diag = "5575探针异常:" + e.getClass().getSimpleName()
+                        + " " + JarLoader.maskDiag(String.valueOf(e.getMessage()));
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+            lastHttpDiag = diag;
+            if (cb != null) cb.accept(diag);
+        }, "proxy-http-diag");
+        t.setDaemon(true);
+        t.start();
+    }
+
     static String diagSnapshot() {
         StringBuilder sb = new StringBuilder(JsonParallel.LAST_DIAG);
         try { sb.append("\n代理:").append(JarLoader.proxyDiag()); }
         catch (Throwable ignored) {}
         if (!lastFallbackDiag.isEmpty())
             sb.append("\n").append(lastFallbackDiag);
+        if (!lastDeliveryHeaderNames.isEmpty())
+            sb.append("\n").append(lastDeliveryHeaderNames);
+        if (!lastHttpDiag.isEmpty())
+            sb.append("\n").append(lastHttpDiag);
         try {
             sb.append("\n").append(
                     com.github.tvbox.osc.server.RemoteServer.lastProxyDiag());

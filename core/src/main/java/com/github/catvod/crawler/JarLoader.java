@@ -192,12 +192,18 @@ public class JarLoader {
             if (hits.isEmpty()) sb.append("无");
             int shown = 0;
             String logTail = "";
+            StringBuilder logDiag = new StringBuilder();
             for (File f : hits) {
                 String name = f.getName();
                 if (name.toLowerCase().endsWith(".log")) {
                     int parsed = parseGoProxyPort(readLogRaw(f));
                     if (parsed > 0) actualGoProxyPort = parsed;
                     if (logTail.isEmpty()) logTail = readLogTail(f);
+                    if (logDiag.length() > 0) logDiag.append(" | ");
+                    logDiag.append(f.getParentFile() == null ? ""
+                                    : f.getParentFile().getName() + "/")
+                            .append(name).append("端口=")
+                            .append(parsed > 0 ? parsed : "未知");
                     continue;
                 }
                 if (shown >= 6) break;
@@ -214,6 +220,9 @@ public class JarLoader {
             }
             if (shown == 0 && hits.size() > 0) sb.append("仅日志");
             sb.append(" 进程:").append(goProxyProcesses());
+            sb.append("\n监听:").append(listenerDiag());
+            if (logDiag.length() > 0)
+                sb.append("\n日志:").append(logDiag);
             if (!logTail.isEmpty()) sb.append("\ngoProxy.log尾:").append(logTail);
         } catch (Throwable e) {
             sb.append("扫描异常:").append(e.getClass().getSimpleName());
@@ -287,6 +296,15 @@ public class JarLoader {
         }
     }
 
+    /** 诊断打码：URL、长串 token、query 值一律抹掉。 */
+    static String maskDiag(String text) {
+        if (text == null) return "";
+        return text.replaceAll("https?://\\S+", "url打码")
+                .replaceAll("([?&][A-Za-z0-9_\\-]+=)[^&\\s]+", "$1打码")
+                .replaceAll("[A-Za-z0-9_\\-]{24,}", "长串打码")
+                .replaceAll("\\s+", " ").trim();
+    }
+
     private static String goProxyProcesses() {
         StringBuilder sb = new StringBuilder();
         try {
@@ -298,22 +316,84 @@ public class JarLoader {
                 try {
                     byte[] raw = java.nio.file.Files.readAllBytes(
                             new File(proc, "cmdline").toPath());
-                    String cmd = new String(raw, "UTF-8").replace('\0', ' ');
+                    String cmd = new String(raw, "UTF-8").replace('\0', ' ').trim();
                     String low = cmd.toLowerCase();
                     if (!low.contains("goproxy") && !low.contains("tgsou"))
                         continue;
-                    if (sb.length() > 0) sb.append(",");
-                    String base = cmd.trim();
-                    int sp = base.indexOf(' ');
-                    if (sp > 0) base = base.substring(0, sp);
-                    int slash = base.lastIndexOf('/');
-                    if (slash >= 0) base = base.substring(slash + 1);
-                    sb.append(pid).append(":").append(base);
-                    if (sb.length() > 120) break;
+                    String exe = "";
+                    try {
+                        exe = java.nio.file.Files.readSymbolicLink(
+                                new File(proc, "exe").toPath()).toString();
+                    } catch (Throwable e) { exe = "exe读不了"; }
+                    if (sb.length() > 0) sb.append(" | ");
+                    String masked = maskDiag(cmd);
+                    if (masked.length() > 140) masked = masked.substring(0, 140);
+                    sb.append(pid).append(" exe=").append(exe)
+                            .append(" 参数=").append(masked);
+                    if (sb.length() > 320) break;
                 } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
         return sb.length() == 0 ? "无" : sb.toString();
+    }
+
+    /** 12360/5575/9978 监听归属：/proc/net/tcp{,6} 状态0A + fd inode 对 pid。 */
+    private static String listenerDiag() {
+        java.util.Map<Integer, String> inodeByPort = new java.util.HashMap<>();
+        for (String netFile : new String[]{"/proc/net/tcp", "/proc/net/tcp6"}) {
+            try {
+                java.util.List<String> lines = java.nio.file.Files.readAllLines(
+                        new File(netFile).toPath());
+                for (int i = 1; i < lines.size(); i++) {
+                    String[] parts = lines.get(i).trim().split("\\s+");
+                    if (parts.length < 10 || !"0A".equals(parts[3])) continue;
+                    int colon = parts[1].lastIndexOf(':');
+                    if (colon < 0) continue;
+                    int port = Integer.parseInt(parts[1].substring(colon + 1), 16);
+                    if (port == 12360 || port == 5575 || port == 9978)
+                        inodeByPort.put(port, parts[9]);
+                }
+            } catch (Throwable ignored) {}
+        }
+        java.util.Map<String, String> ownerByInode = new java.util.HashMap<>();
+        try {
+            File[] procs = new File("/proc").listFiles();
+            if (procs != null) for (File proc : procs) {
+                String pid = proc.getName();
+                if (!pid.matches("\\d+")) continue;
+                File[] fds;
+                try { fds = new File(proc, "fd").listFiles(); }
+                catch (Throwable e) { continue; }
+                if (fds == null) continue;
+                for (File fd : fds) {
+                    try {
+                        String target = java.nio.file.Files.readSymbolicLink(
+                                fd.toPath()).toString();
+                        if (target.startsWith("socket:["))
+                            ownerByInode.put(target.substring(8,
+                                    target.length() - 1), pid);
+                    } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
+        StringBuilder sb = new StringBuilder();
+        for (int port : new int[]{12360, 5575, 9978}) {
+            if (sb.length() > 0) sb.append(" ");
+            String inode = inodeByPort.get(port);
+            if (inode == null) { sb.append(port).append("=无监听"); continue; }
+            String pid = ownerByInode.get(inode);
+            sb.append(port).append("=监听");
+            if (pid == null) sb.append("(pid未知)");
+            else {
+                sb.append(" pid=").append(pid);
+                try {
+                    sb.append(" exe=").append(java.nio.file.Files
+                            .readSymbolicLink(new File("/proc/" + pid, "exe")
+                                    .toPath()).toString());
+                } catch (Throwable e) { sb.append(" exe读不了"); }
+            }
+        }
+        return sb.toString();
     }
     private final ConcurrentHashMap<String, Object> spiderLocks = new ConcurrentHashMap<>();
     private volatile int generation;
