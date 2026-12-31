@@ -236,6 +236,10 @@ public class JarLoader {
                 Method method = clz.getMethod("init", Context.class);
                 method.invoke(null, App.getInstance());
                 lastInitDiag = "非protected Init.init已调用";
+                // 非 protected jar 的 Init.init 不起 Go 代理（诊断实锤
+                // startGoProxy未调用、12360 不监听），手动反射叫起来，
+                // 异常与 12360 就绪结果上屏。
+                protectedInitJar.invokeStartGoProxy(clz);
             }
         } catch (Throwable e) {
             lastInitDiag = "Init异常:" + e.getClass().getSimpleName();
