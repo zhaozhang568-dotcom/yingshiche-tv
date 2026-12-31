@@ -50,10 +50,25 @@ public class JarLoader {
     // 12360 与实际端口不一致时，交付前改口到实际端口。
     private static volatile int actualGoProxyPort = 0;
 
+    /** 已缓存的实际 goProxy 端口（不扫盘，主线程可读）。 */
+    public static int cachedActualGoProxyPort() {
+        return actualGoProxyPort;
+    }
+
     /** 实际 goProxy 端口：缓存优先，没有就同步扫日志解析（有界小扫）。 */
     public static int actualGoProxyPort() {
         int p = actualGoProxyPort;
         if (p > 0) return p;
+        return scanActualGoProxyPort(false);
+    }
+
+    /** 后台交付前重扫日志刷新实际端口：jar 重启换端口时不拿旧缓存，
+     *  日志里解析不到就清掉旧值，免得改到死端口。只许后台线程调。 */
+    public static int refreshActualGoProxyPort() {
+        return scanActualGoProxyPort(true);
+    }
+
+    private static int scanActualGoProxyPort(boolean clearIfMissing) {
         try {
             Context ctx = App.getInstance();
             java.util.List<File> roots = new java.util.ArrayList<>();
@@ -71,8 +86,11 @@ public class JarLoader {
                 int parsed = parseGoProxyPort(readLogRaw(f));
                 if (parsed > 0) { actualGoProxyPort = parsed; return parsed; }
             }
-        } catch (Throwable ignored) {}
-        return 0;
+            if (clearIfMissing) actualGoProxyPort = 0;
+        } catch (Throwable ignored) {
+            if (!clearIfMissing) return actualGoProxyPort;
+        }
+        return clearIfMissing ? 0 : actualGoProxyPort;
     }
 
     /** 从日志解析监听端口：认「运行在 5575 端口」/ port 5575 / :5575。 */

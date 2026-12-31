@@ -690,56 +690,111 @@ final class PlayResolve {
      *  猜错就 404。已带 siteKey 或非本地代理地址原样返回。 */
     private static volatile String lastFallbackDiag = "";
 
-    /** 12360 等别家本机 /proxy 没监听时改走本壳 9978（随后补 siteKey）：
-     *  jar Go 代理起不来时 do= 动作交本壳 proxyLocal 接，诊断行打出
-     *  proxyLocal 返回 code/mime/流长定死接不接得住。监听中原样交付。 */
+    /** 别家本机 /proxy 交付改口：探活与扫日志全在后台线程做，
+     *  主线程只等结果（NetworkOnMainThreadException 会让主线程探活
+     *  恒判不通，run118 就是这么把 5575 误落 9978 错门的）。
+     *  goProxy 实际端口已知（如 5575）就改到实际端口，绝不落本壳
+     *  9978；实际端口未知且原端口不通才落 9978 补 siteKey 兜底。
+     *  最终喂给播放器的端口写进诊断行上屏。 */
     static String fallbackLoopbackProxy(String url) {
         if (TextUtils.isEmpty(url)) return url;
+        final URI uri;
+        final String host;
+        final int port;
         try {
-            URI uri = new URI(url);
-            String host = uri.getHost();
+            uri = new URI(url);
+            host = uri.getHost();
             boolean loopback = "127.0.0.1".equals(host)
                     || "localhost".equalsIgnoreCase(host)
                     || "::1".equals(host);
             String path = uri.getPath();
-            int port = uri.getPort();
+            port = uri.getPort();
             if (!loopback || path == null
                     || !(path.endsWith("/proxy") || path.contains("/proxy/"))
-                    || port <= 0
-                    || port == com.github.tvbox.osc.server.RemoteServer.serverPort)
+                    || port <= 0)
                 return url;
-            if (tcpQuick(host, port)) return url;
-            // 12360 不通但 goProxy 实际在别的端口（如 5575）监听：
-            // 改口到实际端口，query 原样保留，do= 仍交 jar 代理处理。
-            int actual = JarLoader.actualGoProxyPort();
-            int target = com.github.tvbox.osc.server.RemoteServer.serverPort;
-            if (actual > 0 && actual != port && tcpQuick(host, actual))
-                target = actual;
-            int authStart = url.indexOf("://");
-            if (authStart < 0) return url;
-            authStart += 3;
-            int authEnd = url.length();
-            for (int i = authStart; i < url.length(); i++) {
-                char c = url.charAt(i);
-                if (c == '/' || c == '?' || c == '#') { authEnd = i; break; }
+            if (port == com.github.tvbox.osc.server.RemoteServer.serverPort) {
+                lastFallbackDiag = "最终端口=" + port + "（本壳）";
+                return url;
             }
-            String authority = url.substring(authStart, authEnd);
-            int colon = authority.lastIndexOf(':');
-            if (colon < 0) return url;
-            String rewritten = url.substring(0, authStart)
-                    + authority.substring(0, colon + 1)
-                    + target
-                    + url.substring(authEnd);
-            lastFallbackDiag = port + "不通改实际" + target
-                    + (target == com.github.tvbox.osc.server.RemoteServer.serverPort
-                            ? "+siteKey" : "");
-            return rewritten;
         } catch (Throwable e) {
             return url;
         }
+        java.util.concurrent.Callable<String> decide =
+                () -> decideLoopbackProxy(url, host, port);
+        // 已在解析后台线程时直接跑，不往同池提交再 join 自堵。
+        if ("json-parse".equals(Thread.currentThread().getName())) {
+            try { return decide.call(); }
+            catch (Throwable e) { return cachedActualRewrite(url, port); }
+        }
+        try {
+            java.util.concurrent.Future<String> future =
+                    PARSE_POOL.submit(decide);
+            return future.get(3000, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Throwable e) {
+            // 探活超时/池满：有缓存实际端口就改实际端口，没有就原样
+            // 交付让播放器当门槛，绝不因探活失败误落 9978 错门。
+            return cachedActualRewrite(url, port);
+        }
     }
 
-    /** 单次快速 TCP 判定（交付在主线程，连不上立即拒绝不卡）。 */
+    /** 后台决策：重扫日志拿实际端口，探活只在这里（后台）做。 */
+    private static String decideLoopbackProxy(String url, String host,
+                                              int port) {
+        int actual = JarLoader.refreshActualGoProxyPort();
+        if (actual > 0) {
+            if (actual == port) {
+                lastFallbackDiag = "最终端口=" + port + "（实际监听）";
+                return url;
+            }
+            boolean ready = tcpQuick(host, actual);
+            lastFallbackDiag = "最终端口=" + actual + "（原" + port
+                    + "改实际" + (ready ? "，通" : "，探活不通仍改实际")
+                    + "）";
+            return rewriteLoopbackPort(url, actual);
+        }
+        if (tcpQuick(host, port)) {
+            lastFallbackDiag = "最终端口=" + port + "（原端口通）";
+            return url;
+        }
+        int shell = com.github.tvbox.osc.server.RemoteServer.serverPort;
+        lastFallbackDiag = "最终端口=" + shell + "（原" + port
+                + "不通且实际端口未知，改本壳+siteKey）";
+        return rewriteLoopbackPort(url, shell);
+    }
+
+    /** 探活没跑成时的兜底：缓存实际端口已知就改它，否则原样。 */
+    private static String cachedActualRewrite(String url, int port) {
+        int actual = JarLoader.cachedActualGoProxyPort();
+        if (actual > 0 && actual != port) {
+            lastFallbackDiag = "最终端口=" + actual + "（原" + port
+                    + "改缓存实际）";
+            return rewriteLoopbackPort(url, actual);
+        }
+        lastFallbackDiag = "最终端口=" + port + "（探活未成，原样交付）";
+        return url;
+    }
+
+    /** 只换 authority 里的端口，path/query 原样保留。 */
+    private static String rewriteLoopbackPort(String url, int target) {
+        int authStart = url.indexOf("://");
+        if (authStart < 0) return url;
+        authStart += 3;
+        int authEnd = url.length();
+        for (int i = authStart; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (c == '/' || c == '?' || c == '#') { authEnd = i; break; }
+        }
+        String authority = url.substring(authStart, authEnd);
+        int colon = authority.lastIndexOf(':');
+        if (colon < 0) return url;
+        return url.substring(0, authStart)
+                + authority.substring(0, colon + 1)
+                + target
+                + url.substring(authEnd);
+    }
+
+    /** 单次快速 TCP 判定。只许后台线程调，主线程调会被系统拦。 */
     private static boolean tcpQuick(String host, int port) {
         try (java.net.Socket socket = new java.net.Socket()) {
             socket.connect(new java.net.InetSocketAddress(host, port), 600);

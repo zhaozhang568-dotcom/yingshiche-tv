@@ -7103,6 +7103,15 @@ public class DetailActivity extends TvActivity {
                         triedCandidateUrls.add(resolved.url);
                         startPlayback(resolved.url, resolved.headers, ep);
                         showParseFrom(resolved.from);
+                        // 最终端口上屏：改口后的诊断是交付后才有的，
+                        // 盖掉起播前那份旧快照，拒绝时也看得见喂的哪口。
+                        String diag = PlayResolve.diagSnapshot();
+                        if (diag.contains("最终端口=")) {
+                            lastParseDiag = diag;
+                            statusTv.setMaxLines(18);
+                            statusTv.setEllipsize(null);
+                            statusTv.setText(diag);
+                        }
                     });
         };
         observerRef[0] = observer;
@@ -7810,6 +7819,12 @@ public class DetailActivity extends TvActivity {
     }
 
     /** 出错恢复阶梯：等一小会儿自恢复 -> 同源同线路重解析一次 -> 换源。 */
+    /** 拒绝后取最新诊断（含最终端口），不用起播前旧快照。 */
+    private String freshParseDiag() {
+        String diag = PlayResolve.diagSnapshot();
+        return diag.isEmpty() ? lastParseDiag : diag;
+    }
+
     private void handlePlayError() {
         final int epIdx = episodeIndex;
         long pos = player == null ? 0 : Math.max(0, player.getCurrentPosition());
@@ -7819,7 +7834,7 @@ public class DetailActivity extends TvActivity {
             errorStage = 1;
             String msg = (lastPlayerReject.isEmpty() ? "播放出错"
                     : lastPlayerReject) + "，无替补候选，正在恢复…"
-                    + (lastParseDiag.isEmpty() ? "" : "\n" + lastParseDiag);
+                    + "\n" + freshParseDiag();
             playErrorText = msg;
             if (statusTv != null) statusTv.setText(msg);
             if (errorRecoverRunnable != null)
@@ -7854,7 +7869,7 @@ public class DetailActivity extends TvActivity {
             errorStage = 2;
             String msg = (lastPlayerReject.isEmpty() ? "播放出错"
                     : lastPlayerReject) + "，正在重新解析…"
-                    + (lastParseDiag.isEmpty() ? "" : "\n" + lastParseDiag);
+                    + "\n" + freshParseDiag();
             playErrorText = msg;
             if (statusTv != null) statusTv.setText(msg);
             resumePos = resumeAt;
