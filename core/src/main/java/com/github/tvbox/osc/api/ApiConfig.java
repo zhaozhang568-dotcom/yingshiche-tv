@@ -2333,16 +2333,32 @@ public class ApiConfig {
         return api.contains(".py") || api.contains(".js");
     }
 
+    // 诊断版：9978 proxyLocal 最近一次实际分支（分支/type/siteKey有无/jar方法数）
+    private static volatile String lastProxyBranchDiag = "9978分支未请求";
+
+    public static String lastProxyBranchDiag() { return lastProxyBranchDiag; }
+
+    private void recordProxyBranch(String branch, SourceBean source, String siteKey) {
+        int methods = -1;
+        try { methods = jarLoader().proxyMethodCount(); } catch (Throwable ignored) {}
+        lastProxyBranchDiag = "9978分支=" + branch
+                + " type=" + (source == null ? -1 : source.getType())
+                + " siteKey=" + (TextUtils.isEmpty(siteKey) ? "无" : "有")
+                + " jar方法数=" + methods;
+    }
+
     public Object[] proxyLocal(Map<String, String> param) {
         SourceBean source = getCurrentProxySource(param);
-        String api = source.getApi();
+        // 照手机端对齐 getSpiderApi：非 type3 返回空，
+        // api 里含 .py/.js 也不误落 py/js 错门，落 jar Proxy 处理 do=。
+        String api = source.getSpiderApi();
 
         String siteKey = param.get("siteKey");
         String action = param.get("do");
 
         // 带 siteKey 的 py/js 请求按该站点自己的爬虫处理，直播的 do=py&siteKey=xx 不能落到点播爬虫上
         Object[] byKey = proxyBySiteKey(source, siteKey, param);
-        if (byKey != null) return byKey;
+        if (byKey != null) { recordProxyBranch("bySiteKey", source, siteKey); return byKey; }
 
         boolean isJs = "js".equals(action);
         boolean isPy = "py".equals(action);
@@ -2363,14 +2379,15 @@ public class ApiConfig {
                 Spider spider = getCSP(source);
 
                 Object[] result = spider.proxy(param);
-                if (result != null) return result;
+                if (result != null) { recordProxyBranch("type3-spider", source, siteKey); return result; }
 
                 result = jarLoader().proxyInvoke(param);
-                if (result != null) return result;
+                if (result != null) { recordProxyBranch("type3-jar", source, siteKey); return result; }
 
                 result = proxyDirect(param);
-                if (result != null) return result;
+                if (result != null) { recordProxyBranch("type3-direct", source, siteKey); return result; }
 
+                recordProxyBranch("type3-空", source, siteKey);
                 return null;
             } catch (Throwable th) {
                 LOG.e("echo-proxy siteKey error: " + th.getMessage());
@@ -2379,6 +2396,7 @@ public class ApiConfig {
         }
 
         if (isJs) {
+            recordProxyBranch("js", source, siteKey);
             return jsLoader().proxyInvoke(param);
         }
 
@@ -2386,22 +2404,28 @@ public class ApiConfig {
             String liveApi = currentLiveSpider != null ? currentLiveSpider : "";
 
             if (liveApi.contains(".py")) {
+                recordProxyBranch("live-py", source, siteKey);
                 return pyLoader().proxyInvoke(param, currentLivePyKey);
             }
             if (liveApi.contains(".js")) {
+                recordProxyBranch("live-js", source, siteKey);
                 return jsLoader().proxyInvoke(param);
             }
+            recordProxyBranch("live-jar", source, siteKey);
             return jarLoader().proxyInvoke(param);
         }
 
         if (isPy) {
+            recordProxyBranch("py", source, siteKey);
             return pyLoader().proxyInvoke(param, getCurrentPyKey());
         }
 
         if (isApiPy) {
+            recordProxyBranch("apiPy", source, siteKey);
             return pyLoader().proxyInvoke(param, getCurrentPyKey());
         }
 
+        recordProxyBranch("jar", source, siteKey);
         return jarLoader().proxyInvoke(param);
     }
 
