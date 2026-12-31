@@ -1077,6 +1077,7 @@ final class PlayResolve {
                                   JsonCallback cb) {
         if (excluded == null) excluded = java.util.Collections.emptySet();
         LinkedHashMap<String, String> jx = new LinkedHashMap<>();
+        Map<String, Integer> seenNames = new HashMap<>();
         List<ParseBean> extBeans = new ArrayList<>();
         if (only != null && excluded.contains(only.getName())) {
             cb.onResult(null, null, null, null);
@@ -1086,16 +1087,16 @@ final class PlayResolve {
             if (only.getType() == 1) {
                 String u = only.getUrl();
                 try { u = only.mixUrl(); } catch (Throwable ignored) {}
-                if (!TextUtils.isEmpty(u)) jx.put(only.getName(), u);
+                if (!TextUtils.isEmpty(u))
+                    putJx(jx, only.getName(), u, excluded, seenNames);
             } else if (only.getType() == 2 || only.getType() == 3) {
                 extBeans.add(only);
             } else if (only.getType() == 4) {
                 collectSuperParse(jx, extBeans, flag, excluded);
             }
         } else {
-            if (!TextUtils.isEmpty(playUrl) && playUrl.startsWith("http")
-                    && !excluded.contains("源解析"))
-                jx.put("源解析", playUrl);
+            if (!TextUtils.isEmpty(playUrl) && playUrl.startsWith("http"))
+                putJx(jx, "源解析", playUrl, excluded, seenNames);
             try {
                 // 回原版调度：全部 type1 并发、type2/3 随后逐个试；
                 // 默认解析器只排第一，不作唯一、不按 flag 筛。
@@ -1108,15 +1109,16 @@ final class PlayResolve {
                 if (beans != null) for (ParseBean bean : beans)
                     if (bean != null && bean != def) ordered.add(bean);
                 for (ParseBean bean : ordered) {
-                    if (excluded.contains(bean.getName())) continue;
                     if (bean.getType() == 1) {
                         String u = bean.getUrl();
                         if (TextUtils.isEmpty(u) || !u.startsWith("http")) continue;
                         try { u = bean.mixUrl(); } catch (Throwable ignored) {}
-                        jx.put(TextUtils.isEmpty(bean.getName())
-                                ? "解析" + jx.size() : bean.getName(), u);
+                        // 排除按唯一名（同名 #2/#3）在 putJx 里判，
+                        // 不按原名整段跳过，免得同名候选一起被误杀。
+                        putJx(jx, bean.getName(), u, excluded, seenNames);
                     } else if (bean.getType() == 2 || bean.getType() == 3) {
-                        extBeans.add(bean);
+                        if (!excluded.contains(bean.getName()))
+                            extBeans.add(bean);
                     }
                 }
             } catch (Throwable ignored) {}
@@ -1215,9 +1217,9 @@ final class PlayResolve {
             // type1 候选整段挤掉（或反过来）。
             List<ParseBean> matched = new ArrayList<>();
             List<ParseBean> all = new ArrayList<>();
+            Map<String, Integer> seenNames = new HashMap<>();
             for (ParseBean b : beans) {
                 if (b == null || b.getType() != 1) continue;
-                if (excluded != null && excluded.contains(b.getName())) continue;
                 all.add(b);
                 if (parserMatchesFlag(b, flag)) matched.add(b);
             }
@@ -1226,9 +1228,23 @@ final class PlayResolve {
                 String u = b.getUrl();
                 try { u = b.mixUrl(); } catch (Throwable ignored) {}
                 if (!TextUtils.isEmpty(u) && u.startsWith("http"))
-                    jx.put(TextUtils.isEmpty(b.getName()) ? "解析" + jx.size() : b.getName(), u);
+                    putJx(jx, b.getName(), u, excluded, seenNames);
             }
         } catch (Throwable ignored) {}
+    }
+
+    /** 同名解析器不互相覆盖：LinkedHashMap 同 key 后来者盖掉先来者，
+     *  名单里同名 type1 实际只跑一条。同名后续加 #2/#3 区分，
+     *  排除名单按这个唯一名记，失败换候选才排除得准。 */
+    private static void putJx(LinkedHashMap<String, String> jx, String name,
+                              String url, java.util.Set<String> excluded,
+                              Map<String, Integer> seenNames) {
+        String base = TextUtils.isEmpty(name) ? "解析" : name;
+        int occurrence = seenNames.getOrDefault(base, 0) + 1;
+        seenNames.put(base, occurrence);
+        String key = occurrence == 1 ? base : base + "#" + occurrence;
+        if (excluded != null && excluded.contains(key)) return;
+        jx.put(key, url);
     }
 
     private static boolean parserMatchesFlag(ParseBean bean, String flag) {
@@ -1249,11 +1265,12 @@ final class PlayResolve {
             List<ParseBean> beans = ApiConfig.get().getParseBeanList();
             if (bean.getType() == 2) {
                 LinkedHashMap<String, String> jsonParsers = new LinkedHashMap<>();
+                Map<String, Integer> seenNames = new HashMap<>();
                 if (beans != null) for (ParseBean b : beans) {
                     if (b != null && b.getType() == 1) {
                         String u = b.getUrl();
                         try { u = b.mixUrl(); } catch (Throwable ignored) {}
-                        jsonParsers.put(b.getName(), u);
+                        putJx(jsonParsers, b.getName(), u, null, seenNames);
                     }
                 }
                 return ApiConfig.get().jsonExt(bean.getUrl(), jsonParsers, pageUrl);
@@ -1292,13 +1309,22 @@ final class PlayResolve {
             List<ParseBean> beans = ApiConfig.get().getParseBeanList();
             ParseBean def = null;
             try { def = ApiConfig.get().getDefaultParse(); } catch (Throwable ignored) {}
-            // 回原版调度：全部 type0 都嗅探，默认 type0 只排第一，
-            // 不按 flag 筛、不因无默认只剩裸页面。onlyParser 已不用，
+            // 全部 type0 都嗅探、不截断；排序 flag 匹配优先，
+            // 其次默认 type0，再其余 type0，裸页面垫底（下方）。
+            // 旧版默认排第一、不看 flag，官源 flag 对口的解析器
+            // 排在后面又被截断，根本轮不到。onlyParser 已不用，
             // 保留参数免动调用签名。
             List<ParseBean> ordered = new ArrayList<>();
-            if (def != null && def.getType() == 0) ordered.add(def);
             if (beans != null) for (ParseBean bean : beans) {
-                if (bean != null && bean.getType() == 0 && bean != def)
+                if (bean != null && bean.getType() == 0
+                        && parserMatchesFlag(bean, flag))
+                    ordered.add(bean);
+            }
+            if (def != null && def.getType() == 0
+                    && !ordered.contains(def)) ordered.add(def);
+            if (beans != null) for (ParseBean bean : beans) {
+                if (bean != null && bean.getType() == 0
+                        && !ordered.contains(bean))
                     ordered.add(bean);
             }
             for (ParseBean bean : ordered) {

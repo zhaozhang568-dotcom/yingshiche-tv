@@ -40,9 +40,14 @@ public class JsonParallel {
 
     public static JSONObject parse(LinkedHashMap<String, String> jx, String url) {
         if (jx == null || jx.isEmpty() || url == null) return new JSONObject();
-        int threads = android.os.Process.is64Bit() ? 5 : 3;
+        // 公平调度：旧版 32 位只有 3 线程、总截止 35 秒，前几个
+        // 挂满时排队候选只剩约 5 秒，名单再长也只试了头几个。
+        // 网络线程便宜，32/64 位都开 8 条；队列按候选数开，
+        // 不再提交上限 32 把后面的候选直接丢掉。
+        int threads = 8;
         ThreadPoolExecutor executor = new ThreadPoolExecutor(threads, threads, 0,
-                TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(32), r -> {
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(Math.max(64, jx.size())), r -> {
                     Thread thread = new Thread(r, "json-parse");
                     thread.setDaemon(true);
                     return thread;
@@ -57,7 +62,7 @@ public class JsonParallel {
         try {
             int submitted = 0;
             for (final String jxName : jx.keySet()) {
-                if (submitted++ >= 32) break;
+                submitted++;
                 final String parseUrl = jx.get(jxName);
                 Future<JSONObject> future = completion.submit(() -> {
                     Call call = null;
@@ -88,7 +93,13 @@ public class JsonParallel {
                 futures.add(future);
                 ACTIVE_FUTURES.add(future);
             }
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
+            // 总截止按批放宽：每多一批排队候选多给 20 秒，
+            // 让排在后面的候选真跑到（单请求 callTimeout 30 秒
+            // 封顶，挂死的不会无限拖）。上限 150 秒防无界等。
+            int batches = Math.max(1, (submitted + threads - 1) / threads);
+            long deadlineSec = Math.min(150L, 35L + (batches - 1) * 20L);
+            long deadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(deadlineSec);
             for (int i = 0; i < futures.size(); i++) {
                 long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                 if (waitMs <= 0) break;
