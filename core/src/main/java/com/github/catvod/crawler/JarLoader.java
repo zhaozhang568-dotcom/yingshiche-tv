@@ -297,7 +297,7 @@ public class JarLoader {
     }
 
     /** 诊断打码：URL、长串 token、query 值一律抹掉。 */
-    static String maskDiag(String text) {
+    public static String maskDiag(String text) {
         if (text == null) return "";
         return text.replaceAll("https?://\\S+", "url打码")
                 .replaceAll("([?&][A-Za-z0-9_\\-]+=)[^&\\s]+", "$1打码")
