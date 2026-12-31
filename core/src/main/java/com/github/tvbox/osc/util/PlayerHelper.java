@@ -11,7 +11,6 @@ import com.github.tvbox.osc.player.render.SurfaceRenderViewFactory;
 import com.github.tvbox.osc.player.thirdparty.Kodi;
 import com.github.tvbox.osc.player.thirdparty.MXPlayer;
 import com.github.tvbox.osc.player.thirdparty.ReexPlayer;
-import com.github.tvbox.osc.player.thirdparty.RemoteTVBox;
 import com.github.tvbox.osc.player.thirdparty.VlcPlayer;
 import com.orhanobut.hawk.Hawk;
 
@@ -178,7 +177,6 @@ public class PlayerHelper {
             playersInfo.put(10, "MX播放器");
             playersInfo.put(11, "Reex播放器");
             playersInfo.put(12, "Kodi播放器");
-            playersInfo.put(13, "附近Koreplay");
             playersInfo.put(14, "VLC播放器");
             mPlayersInfo = playersInfo;
         }
@@ -194,7 +192,6 @@ public class PlayerHelper {
             playersExist.put(10, MXPlayer.getPackageInfo() != null);
             playersExist.put(11, ReexPlayer.getPackageInfo() != null);
             playersExist.put(12, Kodi.getPackageInfo() != null);
-            playersExist.put(13, RemoteTVBox.getAvalible() != null);
             playersExist.put(14, VlcPlayer.getPackageInfo() != null);
             mPlayersExistInfo = playersExist;
         }
@@ -238,10 +235,6 @@ public class PlayerHelper {
             }
             case 12: {
                 callResult = Kodi.run(activity, url, title, subtitle, headers);
-                break;
-            }
-            case 13: {
-                callResult = RemoteTVBox.run(activity, url, title, subtitle, headers);
                 break;
             }
             case 14: {
