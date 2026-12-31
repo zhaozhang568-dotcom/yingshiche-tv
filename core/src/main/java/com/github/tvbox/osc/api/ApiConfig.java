@@ -2200,6 +2200,10 @@ public class ApiConfig {
         return sourceBean == null ? ApiConfig.get().getHomeSourceBean() : sourceBean;
     }
 
+    public String proxyDiag() {
+        try { return jarLoader().proxyDiag(); } catch (Throwable th) { return "diagerr"; }
+    }
+
     public void setCurrentPlaySourceKey(String sourceKey) {
         currentPlaySourceKey = sourceKey == null ? "" : sourceKey;
     }

@@ -7718,7 +7718,8 @@ public class DetailActivity extends TvActivity {
         playGeneration++;
         awaitingStart = false;
         bufferingSince = 0;
-        String msg = "播放失败，正在向其他站源查询同名影片…";
+        String msg = "播放失败，正在向其他站源查询同名影片…（"
+                + com.github.tvbox.osc.api.ApiConfig.get().proxyDiag() + "）";
         playErrorText = msg;
         if (statusTv != null) statusTv.setText(msg);
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();

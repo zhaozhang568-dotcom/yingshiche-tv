@@ -384,6 +384,11 @@ public class JarLoader {
         }
     }
 
+    public String proxyDiag() {
+        return "proxyMethods=" + proxyMethods.size() + " loaders=" + loaders.size()
+                + " recent=" + recent;
+    }
+
     public Object[] proxyInvoke(Map<String, String> params) {
         String siteKey = params == null ? null : params.get("siteKey");
         if (!TextUtils.isEmpty(siteKey)) {
@@ -402,7 +407,16 @@ public class JarLoader {
 
     private Object[] proxyInvoke(Method method, Map<String, String> params) {
         try {
-            return method == null ? null : (Object[]) method.invoke(null, params);
+            if (method == null) return null;
+            Object[] r = (Object[]) method.invoke(null, params);
+            if (r != null) return r;
+            // 壳注入的 siteKey 可能让聚合 Proxy 认不出动作，去掉再试一次
+            if (params != null && params.containsKey("siteKey")) {
+                java.util.HashMap<String, String> clean = new java.util.HashMap<>(params);
+                clean.remove("siteKey");
+                return (Object[]) method.invoke(null, clean);
+            }
+            return null;
         } catch (Throwable e) {
             e.printStackTrace();
             return null;
