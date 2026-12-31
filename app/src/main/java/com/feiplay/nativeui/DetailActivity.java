@@ -671,7 +671,7 @@ public class DetailActivity extends TvActivity {
         descLp.topMargin = Ui.dp(this, 10);
         leftTexts.addView(descTv, descLp);
         statusTv = Ui.text(this, "", 13, Ui.MUTED);
-        statusTv.setMaxLines(2);
+        statusTv.setMaxLines(3);
         statusTv.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams st2Lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1145,7 +1145,7 @@ public class DetailActivity extends TvActivity {
                 return true;
             });
             // 剧场版长错误两行看全（旧版单行省略号，长原因看不全）
-            statusTv.setMaxLines(2);
+            statusTv.setMaxLines(3);
             statusTv.setEllipsize(TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams statusCinemaLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -7278,6 +7278,7 @@ public class DetailActivity extends TvActivity {
             if (generation != playGeneration || destroyed || isFinishing()
                     || player == null || token.cancelled()) return;
             if (result == null) {
+                lastResolveDiag = "解析无返回 flag=" + flag;
                 // 解析失败：自动换源开着就去别的站源找同一集接着播，
                 // 没开/找不到才回滚提示手动（startAutoSwitch 内处理）
                 if (autoSwitchEnabled() && !autoSwitching) {
@@ -7305,6 +7306,10 @@ public class DetailActivity extends TvActivity {
                         if (generation != playGeneration || destroyed
                                 || player == null || token.cancelled()) return;
                         if (resolved == null || TextUtils.isEmpty(resolved.url)) {
+                            lastResolveDiag = TextUtils.isEmpty(error)
+                                    ? (webPage ? "网页嗅探没找到" : "没拿到播放地址")
+                                            + " flag=" + flag
+                                    : error;
                             if (autoSwitchEnabled() && !autoSwitching) {
                                 startAutoSwitch(webPage ? "网页嗅探没找到" : "没拿到播放地址");
                                 return;
@@ -7341,6 +7346,7 @@ public class DetailActivity extends TvActivity {
         try {
             vm.getPlay(sourceKey, flag, vodId + "|" + flag + "|" + idx, ep.url, "");
         } catch (Throwable e) {
+            lastResolveDiag = "解析请求失败 flag=" + flag;
             // 请求发不出去不能挂着等看门狗 45 秒：直接按解析失败走
             if (cleanupRef[0] != null) {
                 observerCleanups.remove(cleanupRef[0]);
@@ -8012,7 +8018,7 @@ public class DetailActivity extends TvActivity {
             if (sb.length() > 0) sb.append(" | ");
             sb.append(PlayResolve.describeUrl(currentPlayUrl, currentPlayHeaders));
         }
-        return sb.length() == 0 ? "" : " [诊断 " + sb + "]";
+        return " [诊断 " + (sb.length() == 0 ? "未起播/无解析赢家" : sb) + "]";
     }
 
     private void showPlayError(String msg) {
@@ -8091,6 +8097,9 @@ public class DetailActivity extends TvActivity {
     private void startAutoSwitch(String reason) {
         if (autoSwitching || destroyed || episodeIndex < 0)
             return;
+        if (lastResolveDiag.isEmpty() && lastErrorDiag.isEmpty()
+                && currentPlayUrl.isEmpty())
+            lastResolveDiag = "自动换源原因=" + reason;
         if (!resumed) {
             // 退后台绝不自动换源起播（旧版搜索回调回来直接 playEpisode，
             // 人不在电视前它自己播起来）；挂起，回前台再换。

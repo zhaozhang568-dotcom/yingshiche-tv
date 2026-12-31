@@ -540,7 +540,7 @@ final class PlayResolve {
             url = resolved.qualities.get(resolved.qualityIndex).url;
         }
         if (TextUtils.isEmpty(url)) {
-            cb.onDone(null, "没拿到播放地址", false);
+            cb.onDone(null, "没拿到播放地址 flag=" + result.optString("flag", ""), false);
             return;
         }
         Map<String, String> urlHeaders = resolved.qualities.size() > 1
@@ -590,7 +590,7 @@ final class PlayResolve {
                                 applyUrlAuth(resolved);
                                 cb.onDone(resolved, null, false);
                             } else {
-                                cb.onDone(null, "指定解析器没返回播放地址，换一条线路", true);
+                                cb.onDone(null, "指定解析器没返回播放地址，换一条线路（" + parseDiag + "）", true);
                             }
                         });
                 return;
@@ -623,8 +623,9 @@ final class PlayResolve {
                             applyUrlAuth(resolved);
                             cb.onDone(resolved, null, false);
                         } else if (isWebPage(pageUrl)) {
-                            cb.onDone(null, TextUtils.isEmpty(error)
-                                    ? "网页嗅探没找到视频，换一条线路" : error, true);
+                            cb.onDone(null, (TextUtils.isEmpty(error)
+                                    ? "网页嗅探没找到视频，换一条线路" : error)
+                                    + "（" + parseDiag + "）", true);
                         } else {
                             if (stage != null) stage.onStage("direct");
                             resolved.diag = parseDiag + "->嗅探无果直连兜底 flag="
