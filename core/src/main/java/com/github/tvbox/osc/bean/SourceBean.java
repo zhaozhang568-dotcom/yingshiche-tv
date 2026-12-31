@@ -50,6 +50,12 @@ public class SourceBean {
         return safeString(api);
     }
 
+    /** 照手机端：只有 type3 爬虫源的 api 才是 spider api，
+     *  非 type3 返回空，免得 api 里含 .py/.js 时误落 py/js 错门。 */
+    public String getSpiderApi() {
+        return type == 3 ? safeString(api) : "";
+    }
+
     public void setApi(String api) {
         this.api = safeString(api);
     }
