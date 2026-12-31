@@ -46,6 +46,70 @@ public class JarLoader {
     // 诊断版：Init 后扫 cache/files 的 goProxy 释放文件/日志/进程/12360 就绪
     private static volatile String lastGoProxyFileDiag = "goProxy文件未扫";
     private static volatile long lastGoProxyScanAt = 0;
+    // goProxy 实际监听端口（从 goProxy.log 解析，如 5575）：4K 返回的
+    // 12360 与实际端口不一致时，交付前改口到实际端口。
+    private static volatile int actualGoProxyPort = 0;
+
+    /** 实际 goProxy 端口：缓存优先，没有就同步扫日志解析（有界小扫）。 */
+    public static int actualGoProxyPort() {
+        int p = actualGoProxyPort;
+        if (p > 0) return p;
+        try {
+            Context ctx = App.getInstance();
+            java.util.List<File> roots = new java.util.ArrayList<>();
+            if (ctx.getCacheDir() != null) roots.add(ctx.getCacheDir());
+            if (ctx.getFilesDir() != null) roots.add(ctx.getFilesDir());
+            try {
+                if (ctx.getExternalCacheDir() != null)
+                    roots.add(ctx.getExternalCacheDir());
+            } catch (Throwable ignored) {}
+            java.util.List<File> hits = new java.util.ArrayList<>();
+            int[] visited = {0};
+            for (File root : roots) collectGoProxy(root, 0, hits, visited);
+            for (File f : hits) {
+                if (!f.getName().toLowerCase().endsWith(".log")) continue;
+                int parsed = parseGoProxyPort(readLogRaw(f));
+                if (parsed > 0) { actualGoProxyPort = parsed; return parsed; }
+            }
+        } catch (Throwable ignored) {}
+        return 0;
+    }
+
+    /** 从日志解析监听端口：认「运行在 5575 端口」/ port 5575 / :5575。 */
+    static int parseGoProxyPort(String text) {
+        if (text == null) return 0;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "(?:运行在|监听|端口|port|listen(?:ing)?(?:\\s+on)?)\\D{0,6}(\\d{2,5})",
+                java.util.regex.Pattern.CASE_INSENSITIVE).matcher(text);
+        int found = 0;
+        while (m.find()) {
+            int p = Integer.parseInt(m.group(1));
+            if (p >= 1024 && p <= 65535 && p != 9978) found = p;
+        }
+        if (found > 0) return found;
+        m = java.util.regex.Pattern.compile(":(\\d{4,5})\\b").matcher(text);
+        while (m.find()) {
+            int p = Integer.parseInt(m.group(1));
+            if (p >= 1024 && p <= 65535 && p != 9978) found = p;
+        }
+        return found;
+    }
+
+    private static String readLogRaw(File f) {
+        try {
+            long len = f.length();
+            int want = (int) Math.min(len, 4096);
+            byte[] buf = new byte[want];
+            try (java.io.RandomAccessFile raf =
+                         new java.io.RandomAccessFile(f, "r")) {
+                raf.seek(len - want);
+                raf.readFully(buf);
+            }
+            return new String(buf, "UTF-8");
+        } catch (Throwable e) {
+            return "";
+        }
+    }
     private static final java.util.concurrent.atomic.AtomicBoolean goProxyScanning =
             new java.util.concurrent.atomic.AtomicBoolean(false);
 
@@ -113,6 +177,8 @@ public class JarLoader {
             for (File f : hits) {
                 String name = f.getName();
                 if (name.toLowerCase().endsWith(".log")) {
+                    int parsed = parseGoProxyPort(readLogRaw(f));
+                    if (parsed > 0) actualGoProxyPort = parsed;
                     if (logTail.isEmpty()) logTail = readLogTail(f);
                     continue;
                 }
