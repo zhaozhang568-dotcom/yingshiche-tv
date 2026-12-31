@@ -93,6 +93,8 @@ final class PlayResolve {
         int qualityIndex = 0;
         final List<String[]> subs = new ArrayList<>();
         String danmakuUrl = "";
+        /** 诊断：这条地址是哪条解析线路赢的（失败提示里显示，定位用）。 */
+        String diag = "";
     }
 
     interface Callback {
@@ -397,6 +399,51 @@ final class PlayResolve {
         return url;
     }
 
+    /**
+     * 诊断用地址分类（只出类型/host/参数名，不出参数值防泄露签名）：
+     * 本地代理带 do 动作与参数名、真地址参数（h/u/url）有无——
+     * 空壳代理地址（只有 do/vid 没真址）一眼能认出来。
+     */
+    static String describeUrl(String url, Map<String, String> headers) {
+        StringBuilder sb = new StringBuilder();
+        if (TextUtils.isEmpty(url)) {
+            sb.append("地址=空");
+        } else if (DefaultConfig.isLocalProxy(url)) {
+            sb.append("地址=本地代理");
+            try {
+                android.net.Uri uri = android.net.Uri.parse(url);
+                java.util.Set<String> names = uri.getQueryParameterNames();
+                sb.append("(do=").append(uri.getQueryParameter("do"));
+                sb.append(",参数=").append(names);
+                boolean hasReal = names.contains("h") || names.contains("u")
+                        || names.contains("url");
+                sb.append(",真址参数=").append(hasReal ? "有" : "无");
+                String vid = uri.getQueryParameter("vid");
+                if (vid != null) sb.append(",vid长=").append(vid.length());
+                sb.append(")");
+            } catch (Throwable ignored) {}
+        } else {
+            String host = "";
+            try { host = new java.net.URI(url).getHost(); } catch (Throwable ignored) {}
+            String type = isDirectVideo(url) ? (url.toLowerCase(Locale.ROOT).contains(".m3u8")
+                    ? "m3u8直链" : "媒体直链")
+                    : isWebPage(url) ? "网页地址" : "其他地址";
+            sb.append("地址=").append(type);
+            if (host != null && !host.isEmpty()) sb.append("(").append(host).append(")");
+        }
+        boolean ua = false, referer = false;
+        int n = 0;
+        if (headers != null) for (String k : headers.keySet()) {
+            if (k == null) continue;
+            n++;
+            if (k.equalsIgnoreCase("User-Agent")) ua = true;
+            if (k.equalsIgnoreCase("Referer")) referer = true;
+        }
+        sb.append(",头=").append(n).append("(UA").append(ua ? "有" : "无")
+                .append("/Referer").append(referer ? "有" : "无").append(")");
+        return sb.toString();
+    }
+
     private static final java.util.Set<String> MEDIA_EXT = new java.util.HashSet<>(
             java.util.Arrays.asList("m3u8", "mpd", "mp4", "m4v", "webm", "flv",
                     "avi", "mkv", "mov", "rm", "rmvb", "wmv", "mpg", "mpeg",
@@ -505,6 +552,7 @@ final class PlayResolve {
         if (!needsWebParse(result, rawUrl)) {
             // parse=0 + 普通 playUrl 前缀：真地址 = 前缀 + 地址（照原版）
             resolved.url = normalizeUrl(playUrl + url);
+            resolved.diag = "直连(不解析) flag=" + result.optString("flag", "");
             resolved.headers = urlHeaders == null ? new HashMap<>() : urlHeaders;
             applyUrlAuth(resolved);
             cb.onDone(resolved, null, false);
@@ -532,9 +580,10 @@ final class PlayResolve {
                 final ParseBean only = named;
                 if (stage != null) stage.onStage("json");
                 jsonParse(main, token, pageUrl, "", only, result.optString("flag", ""),
-                        (parsedUrl, parsedHeaders) -> {
+                        (parsedUrl, parsedHeaders, parseDiag) -> {
                             if (token.cancelled()) return;
                             if (!TextUtils.isEmpty(parsedUrl)) {
+                                resolved.diag = parseDiag;
                                 resolved.url = normalizeUrl(parsedUrl);
                                 resolved.headers = parsedHeaders == null
                                         ? new HashMap<>() : parsedHeaders;
@@ -550,9 +599,10 @@ final class PlayResolve {
         if (stage != null) stage.onStage("json");
         final String parserPlayUrl = playUrl;
         jsonParse(main, token, url, parserPlayUrl, null,
-                result.optString("flag", ""), (parsedUrl, parsedHeaders) -> {
+                result.optString("flag", ""), (parsedUrl, parsedHeaders, parseDiag) -> {
             if (token.cancelled()) return;
             if (!TextUtils.isEmpty(parsedUrl)) {
+                resolved.diag = parseDiag;
                 resolved.url = parsedUrl;
                 resolved.headers = parsedHeaders == null
                         ? new HashMap<>() : parsedHeaders;
@@ -565,6 +615,8 @@ final class PlayResolve {
                     sourceKey, interactive, (sniffedUrl, sniffedHeaders, error) -> {
                         if (token.cancelled()) return;
                         if (!TextUtils.isEmpty(sniffedUrl)) {
+                            resolved.diag = parseDiag + "->网页嗅探 flag="
+                                    + result.optString("flag", "");
                             resolved.url = sniffedUrl;
                             resolved.headers = sniffedHeaders == null
                                     ? new HashMap<>() : sniffedHeaders;
@@ -575,6 +627,8 @@ final class PlayResolve {
                                     ? "网页嗅探没找到视频，换一条线路" : error, true);
                         } else {
                             if (stage != null) stage.onStage("direct");
+                            resolved.diag = parseDiag + "->嗅探无果直连兜底 flag="
+                                    + result.optString("flag", "");
                             resolved.url = pageUrl;
                             resolved.headers = urlHeaders == null
                                     ? new HashMap<>() : urlHeaders;
@@ -622,7 +676,7 @@ final class PlayResolve {
     }
 
     private interface JsonCallback {
-        void onResult(String url, Map<String, String> headers);
+        void onResult(String url, Map<String, String> headers, String diag);
     }
 
     private static void jsonParse(Handler main, Token token, String pageUrl,
@@ -673,11 +727,16 @@ final class PlayResolve {
                 }
             } catch (Throwable ignored) {}
         }
-        if (jx.isEmpty() && extBeans.isEmpty()) { cb.onResult(null, null); return; }
+        if (jx.isEmpty() && extBeans.isEmpty()) {
+            cb.onResult(null, null, "无可用解析器 flag=" + flag);
+            return;
+        }
         try {
         PARSE_POOL.execute(() -> {
             String parsedUrl = null;
             Map<String, String> parsedHeaders = null;
+            String parseDiag = "解析无返回(JSON候选" + jx.size()
+                    + "/插件候选" + extBeans.size() + ") flag=" + flag;
             // 两段各自兜错：JSON 并发解析抛错不许连带插件解析器一起跳过
             // （旧版一个 try 包两段，第一段抛了第二段永远轮不到）。
             try {
@@ -689,6 +748,8 @@ final class PlayResolve {
                             parsedUrl = normalizeUrl(
                                     r.optString("playUrl", "") + normalizeUrl(u));
                             parsedHeaders = headers(r);
+                            parseDiag = "JSON解析赢家=" + r.optString("jxFrom", "?")
+                                    + " flag=" + flag;
                         }
                     }
                 }
@@ -708,16 +769,20 @@ final class PlayResolve {
                                 r.optString("playUrl", "")) + normalizeUrl(u));
                         parsedHeaders = headers(payload);
                         if (parsedHeaders.isEmpty()) parsedHeaders = headers(r);
+                        parseDiag = "插件解析赢家=" + bean.getName()
+                                + "(type" + bean.getType() + ") flag=" + flag;
                     }
                 }
             } catch (Throwable ignored) {}
             String fu = parsedUrl;
             Map<String, String> fh = parsedHeaders;
-            main.post(() -> { if (!token.cancelled()) cb.onResult(fu, fh); });
+            String fd = parseDiag;
+            main.post(() -> { if (!token.cancelled()) cb.onResult(fu, fh, fd); });
         });
         } catch (java.util.concurrent.RejectedExecutionException e) {
             // 解析池满：回失败让调用方走嗅探/直连，不无限排队等
-            main.post(() -> { if (!token.cancelled()) cb.onResult(null, null); });
+            main.post(() -> { if (!token.cancelled())
+                    cb.onResult(null, null, "解析池满 flag=" + flag); });
         }
     }
 

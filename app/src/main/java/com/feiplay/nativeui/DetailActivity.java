@@ -216,6 +216,10 @@ public class DetailActivity extends TvActivity {
     private final List<String[]> externalSubs = new ArrayList<>(); // {标签, url}
     private String currentPlayUrl = "";
     private Map<String, String> currentPlayHeaders = null;
+    // 播放失败诊断（失败提示里显示）：解析赢家线路 + EXO 错误码/HTTP 状态，
+    // 旧版错误码被恢复阶梯吞掉，真机只剩一句「播放失败」没法定位。
+    private String lastResolveDiag = "";
+    private String lastErrorDiag = "";
     // 智能片头片尾段落 {kind, startMs, endMs, auto}（照 A SegmentRepository/SegmentRules）
     private final List<Object[]> smartSegments = new ArrayList<>();
     private String segmentLoadedKey = "";
@@ -6395,6 +6399,7 @@ public class DetailActivity extends TvActivity {
             }
             @Override public void onPlayerError(@NonNull androidx.media3.common.PlaybackException e) {
                 if (destroyed) return;
+                lastErrorDiag = describePlayerError(e);
                 // 无缝队列出错恢复（照 A ExoMediaPlayer.onPlayerError）：
                 // 队列里下一集预读报错不能把正在播的本集一起判死。
                 if (preloadQueued && preloadIdx >= 0 && preloadIdx != episodeIndex
@@ -6436,7 +6441,7 @@ public class DetailActivity extends TvActivity {
                     handlePlayError();
                     return;
                 }
-                String msg = "播放出错，可按刷新或换线路";
+                String msg = "播放出错，可按刷新或换线路" + diagSuffix();
                 playErrorText = msg;
                 statusTv.setText(msg);
                 // 全屏时 statusTv 在底下看不见：弹提示并唤出控件栏，错误不许静默黑屏
@@ -7325,6 +7330,7 @@ public class DetailActivity extends TvActivity {
                         externalSubs.clear();
                         externalSubs.addAll(resolved.subs);
                         episodeDanmakuUrl = resolved.danmakuUrl;
+                        lastResolveDiag = resolved.diag;
                         startPlayback(resolved.url, resolved.headers, ep);
                     });
         };
@@ -7973,7 +7979,46 @@ public class DetailActivity extends TvActivity {
         }
     }
 
+    /** EXO 错误诊断：错误码+名+HTTP 状态（本地代理/jar 回 404/500 一眼可见）。 */
+    private String describePlayerError(
+            androidx.media3.common.PlaybackException e) {
+        StringBuilder sb = new StringBuilder("EXO错误=");
+        try { sb.append(e.errorCode).append("/").append(e.getErrorCodeName()); }
+        catch (Throwable ignored) { sb.append("?"); }
+        Throwable cause = e.getCause();
+        int depth = 0;
+        while (cause != null && depth++ < 5) {
+            if (cause instanceof androidx.media3.datasource
+                    .HttpDataSource.InvalidResponseCodeException) {
+                sb.append(",HTTP=").append(((androidx.media3.datasource
+                        .HttpDataSource.InvalidResponseCodeException) cause)
+                        .responseCode);
+                break;
+            }
+            cause = cause.getCause();
+        }
+        return sb.toString();
+    }
+
+    /** 失败提示诊断后缀：错误码 | 解析线路 | 地址类型（不含签名参数值）。 */
+    private String diagSuffix() {
+        StringBuilder sb = new StringBuilder();
+        if (!lastErrorDiag.isEmpty()) sb.append(lastErrorDiag);
+        if (!lastResolveDiag.isEmpty()) {
+            if (sb.length() > 0) sb.append(" | ");
+            sb.append(lastResolveDiag);
+        }
+        if (!currentPlayUrl.isEmpty()) {
+            if (sb.length() > 0) sb.append(" | ");
+            sb.append(PlayResolve.describeUrl(currentPlayUrl, currentPlayHeaders));
+        }
+        return sb.length() == 0 ? "" : " [诊断 " + sb + "]";
+    }
+
     private void showPlayError(String msg) {
+        if ((msg.contains("播放失败") || msg.contains("播放不顺")
+                || msg.contains("播放出错")) && !msg.contains("[诊断"))
+            msg = msg + diagSuffix();
         playErrorText = msg;
         if (statusTv != null) statusTv.setText(msg);
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
@@ -7994,7 +8039,7 @@ public class DetailActivity extends TvActivity {
         final long resumeAt = pos;
         if (errorStage == 0) {
             errorStage = 1;
-            String msg = "播放出错，正在恢复…";
+            String msg = "播放出错，正在恢复…" + diagSuffix();
             playErrorText = msg;
             if (statusTv != null) statusTv.setText(msg);
             if (errorRecoverRunnable != null)
@@ -8027,7 +8072,7 @@ public class DetailActivity extends TvActivity {
         }
         if (errorStage == 1) {
             errorStage = 2;
-            String msg = "播放出错，正在重新解析…";
+            String msg = "播放出错，正在重新解析…" + diagSuffix();
             playErrorText = msg;
             if (statusTv != null) statusTv.setText(msg);
             resumePos = resumeAt;
@@ -8100,7 +8145,7 @@ public class DetailActivity extends TvActivity {
             resumePos = pos;
             resumeForEpisode = match;
             keepErrorStage = true;
-            String msg = "播放失败，切换线路 " + line.flag;
+            String msg = "播放失败，切换线路 " + line.flag + diagSuffix();
             playErrorText = "";
             if (statusTv != null) statusTv.setText(msg);
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
@@ -8116,7 +8161,7 @@ public class DetailActivity extends TvActivity {
         playGeneration++;
         awaitingStart = false;
         bufferingSince = 0;
-        String msg = "播放失败，正在向其他站源查询同名影片…";
+        String msg = "播放失败，正在向其他站源查询同名影片…" + diagSuffix();
         playErrorText = msg;
         if (statusTv != null) statusTv.setText(msg);
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
