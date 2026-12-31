@@ -245,6 +245,11 @@ public final class ExoMediaSourceHelper {
             return C.TYPE_DASH;
         } else if (isHlsUri(fileName)) {
             return C.TYPE_HLS;
+        } else if (isForeignLoopbackProxy(fileName)) {
+            // 别家本机 /proxy（如 JAR 12360 空壳）无扩展名、无 format：
+            // 回 HLS 清单/重定向，按 HLS 判；按 Progressive 吃清单
+            // 只会播放出错。本壳 9978 代理不走这里（可能回直链）。
+            return C.TYPE_HLS;
         } else {
             return C.TYPE_OTHER;
         }
@@ -379,6 +384,17 @@ public final class ExoMediaSourceHelper {
             return C.TYPE_OTHER;
         }
         return TYPE_UNKNOWN;
+    }
+
+    private boolean isForeignLoopbackProxy(String uri) {
+        try {
+            Uri parsed = Uri.parse(uri);
+            String path = parsed.getPath();
+            return isLoopbackHost(parsed.getHost())
+                    && path != null
+                    && (path.endsWith("/proxy") || path.contains("/proxy/"))
+                    && parsed.getPort() != 9978;
+        } catch (Throwable e) { return false; }
     }
 
     private boolean isHlsUri(String uri) {
