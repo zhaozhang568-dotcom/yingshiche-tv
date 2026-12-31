@@ -690,12 +690,12 @@ final class PlayResolve {
      *  猜错就 404。已带 siteKey 或非本地代理地址原样返回。 */
     private static volatile String lastFallbackDiag = "";
 
-    /** 别家本机 /proxy 交付改口：探活与扫日志全在后台线程做，
-     *  主线程只等结果（NetworkOnMainThreadException 会让主线程探活
-     *  恒判不通，run118 就是这么把 5575 误落 9978 错门的）。
-     *  goProxy 实际端口已知（如 5575）就改到实际端口，绝不落本壳
-     *  9978；实际端口未知且原端口不通才落 9978 补 siteKey 兜底。
-     *  最终喂给播放器的端口写进诊断行上屏。 */
+    /** 本机 /proxy 交付改口（照手机端 checkReplaceProxy）：原端口
+     *  有监听原样保留，没监听改本壳 9978，query 原样、补 siteKey，
+     *  经 proxyLocal 转 jar Proxy 处理 do=。5575 是弹幕口，绝不
+     *  再改到日志解析的实际端口。探活在后台线程做（主线程探活会
+     *  被 NetworkOnMainThreadException 拦恒判不通）。最终喂给
+     *  播放器的端口写进诊断行上屏。 */
     static String fallbackLoopbackProxy(String url) {
         if (TextUtils.isEmpty(url)) return url;
         final URI uri;
@@ -738,41 +738,26 @@ final class PlayResolve {
         }
     }
 
-    /** 后台决策：重扫日志拿实际端口，探活只在这里（后台）做。 */
+    /** 后台决策（照手机端）：原端口通原样，不通改本壳 9978。 */
     private static String decideLoopbackProxy(String url, String host,
                                               int port) {
-        int actual = JarLoader.refreshActualGoProxyPort();
-        if (actual > 0) {
-            if (actual == port) {
-                lastFallbackDiag = "最终端口=" + port + "（实际监听）";
-                return url;
-            }
-            boolean ready = tcpQuick(host, actual);
-            lastFallbackDiag = "最终端口=" + actual + "（原" + port
-                    + "改实际" + (ready ? "，通" : "，探活不通仍改实际")
-                    + "）";
-            return rewriteLoopbackPort(url, actual);
-        }
         if (tcpQuick(host, port)) {
-            lastFallbackDiag = "最终端口=" + port + "（原端口通）";
+            lastFallbackDiag = "最终端口=" + port + "（原端口通，原样）";
             return url;
         }
         int shell = com.github.tvbox.osc.server.RemoteServer.serverPort;
         lastFallbackDiag = "最终端口=" + shell + "（原" + port
-                + "不通且实际端口未知，改本壳+siteKey）";
+                + "不通，改本壳+siteKey）";
         return rewriteLoopbackPort(url, shell);
     }
 
-    /** 探活没跑成时的兜底：缓存实际端口已知就改它，否则原样。 */
+    /** 探活没跑成时的兜底（照手机端）：改本壳 9978 转 jar 处理，
+     *  不原样喂没监听的原端口，也不改弹幕口。 */
     private static String cachedActualRewrite(String url, int port) {
-        int actual = JarLoader.cachedActualGoProxyPort();
-        if (actual > 0 && actual != port) {
-            lastFallbackDiag = "最终端口=" + actual + "（原" + port
-                    + "改缓存实际）";
-            return rewriteLoopbackPort(url, actual);
-        }
-        lastFallbackDiag = "最终端口=" + port + "（探活未成，原样交付）";
-        return url;
+        int shell = com.github.tvbox.osc.server.RemoteServer.serverPort;
+        lastFallbackDiag = "最终端口=" + shell + "（原" + port
+                + "探活未成，改本壳+siteKey）";
+        return rewriteLoopbackPort(url, shell);
     }
 
     /** 只换 authority 里的端口，path/query 原样保留。 */
@@ -1027,12 +1012,12 @@ final class PlayResolve {
                 } catch (Throwable ignored) {}
                 String masked = JarLoader.maskDiag(body);
                 if (masked.length() > 160) masked = masked.substring(0, 160);
-                diag = "5575探针 http=" + code
+                diag = "本机探针 http=" + code
                         + " type=" + conn.getContentType()
                         + " 响应头键名:" + String.join(",", respNames)
                         + " body打码:" + (masked.isEmpty() ? "空" : masked);
             } catch (Throwable e) {
-                diag = "5575探针异常:" + e.getClass().getSimpleName()
+                diag = "本机探针异常:" + e.getClass().getSimpleName()
                         + " " + JarLoader.maskDiag(String.valueOf(e.getMessage()));
             } finally {
                 if (conn != null) conn.disconnect();
@@ -1057,6 +1042,10 @@ final class PlayResolve {
         try {
             sb.append("\n").append(
                     com.github.tvbox.osc.server.RemoteServer.lastProxyDiag());
+        } catch (Throwable ignored) {}
+        try {
+            sb.append("\n").append(
+                    com.github.tvbox.osc.api.ApiConfig.lastProxyBranchDiag());
         } catch (Throwable ignored) {}
         return sb.toString();
     }
