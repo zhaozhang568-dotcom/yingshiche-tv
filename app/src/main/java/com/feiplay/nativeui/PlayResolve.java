@@ -788,15 +788,17 @@ final class PlayResolve {
                 }
             });
         };
+        final String attemptUrl = url;
+        final String attemptPlayUrl = parserPlayUrl;
         attemptRef[0] = () -> {
             attempts[0]++;
             if (skipJson) {
                 jsonCb.onResult(null, null, null, null);
             } else if (userJxList) {
-                jsonParse(main, token, url, "", onlyParser, flag,
+                jsonParse(main, token, attemptUrl, "", onlyParser, flag,
                         excluded, jsonCb);
             } else {
-                jsonParse(main, token, url, parserPlayUrl, null, "",
+                jsonParse(main, token, attemptUrl, attemptPlayUrl, null, "",
                         excluded, jsonCb);
             }
         };
