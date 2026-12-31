@@ -68,8 +68,10 @@ import java.util.regex.Pattern;
 final class WebSniffer {
 
     interface Callback {
-        /** url 非空为成功；为空为失败，error 是给用户看的原因。主线程回调。 */
-        void onResult(String url, Map<String, String> headers, String error);
+        /** url 非空为成功，from 是嗅探成功的解析器名（裸页面为空）；
+         *  url 为空为失败，error 是给用户看的原因。主线程回调。 */
+        void onResult(String url, Map<String, String> headers, String from,
+                      String error);
     }
 
     /** 一个嗅探候选：type0 解析器前缀+页面地址，或裸页面地址。 */
@@ -77,19 +79,26 @@ final class WebSniffer {
         final String url;
         final Map<String, String> headers;
         final String click;
+        final String from;
 
         Candidate(String url, Map<String, String> headers, String click) {
+            this(url, headers, click, "");
+        }
+
+        Candidate(String url, Map<String, String> headers, String click,
+                  String from) {
             this.url = url;
             this.headers = headers == null ? Collections.emptyMap() : headers;
             this.click = click == null ? "" : click;
+            this.from = from == null ? "" : from.trim();
         }
     }
 
-    // 32 位轻量档嗅探降档：单候选超时 10 秒（64 位 20 秒不变），
+    // 32 位轻量档嗅探降档：单候选超时 15 秒（64 位 30 秒），
     // 子播放器页最多再开 2 个 WebView（主+2=3 个同时，64 位主+5=6）。
     // 每个 WebView 都是整套渲染进程内存，32 位堆里 6 个并存太重；
     // 候选链顺序/规则判定不变，只是深挖面窄一点、放弃快一点。
-    private static final long TIMEOUT_MS = Ui.lite32() ? 10_000L : 20_000L;
+    private static final long TIMEOUT_MS = Ui.lite32() ? 15_000L : 30_000L;
     private static final int MAX_CHILDREN = Ui.lite32() ? 2 : 5;
     private static final Set<Session> ACTIVE =
             Collections.newSetFromMap(new ConcurrentHashMap<>());
@@ -135,7 +144,7 @@ final class WebSniffer {
             if (s != null) s.cancel();
         };
         if (list.isEmpty()) {
-            cb.onResult(null, null, "没有可嗅探的网页地址");
+            cb.onResult(null, null, null, "没有可嗅探的网页地址");
             return cancel;
         }
         sniffAt(chain, activity, list, 0, sourceKey, interactive, cb, "网页嗅探没找到视频");
@@ -147,11 +156,11 @@ final class WebSniffer {
                                 Callback cb, String lastError) {
         if (chain.cancelled.get()) return;
         if (idx >= list.size()) {
-            cb.onResult(null, null, lastError);
+            cb.onResult(null, null, null, lastError);
             return;
         }
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
-            cb.onResult(null, null, "页面已关闭，嗅探取消");
+            cb.onResult(null, null, null, "页面已关闭，嗅探取消");
             return;
         }
         // 32 位全局封顶：活跃链满了先排队等（最多等一条链的超时），
@@ -165,15 +174,15 @@ final class WebSniffer {
                                 interactive, cb, lastError), 500);
                 return;
             }
-            cb.onResult(null, null, "网页嗅探忙，请稍后重试");
+            cb.onResult(null, null, null, "网页嗅探忙，请稍后重试");
             return;
         }
         chain.waitDeadline = 0;
         Candidate c = list.get(idx);
         Session session = new Session(activity, sourceKey, c.click, interactive,
-                (url, headers, error) -> {
+                (url, headers, from, error) -> {
                     if (chain.cancelled.get()) return;
-                    if (url != null) cb.onResult(url, headers, null);
+                    if (url != null) cb.onResult(url, headers, c.from, null);
                     else sniffAt(chain, activity, list, idx + 1, sourceKey,
                             interactive, cb, error == null ? lastError : error);
                 });
@@ -291,7 +300,7 @@ final class WebSniffer {
             detectors.shutdownNow();
             for (Browser b : new ArrayList<>(browsers)) destroyBrowser(b);
             browsers.clear();
-            cb.onResult(url, headers, error);
+            cb.onResult(url, headers, null, error);
         }
 
         private void fail(String error) { finish(null, null, error); }
