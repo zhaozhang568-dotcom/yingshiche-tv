@@ -6201,7 +6201,9 @@ public class DetailActivity extends TvActivity {
                             resumeForEpisode = episodeIndex;
                         }
                         Movie.Video.UrlBean.UrlInfo.InfoBean ep =
-                                eps.get(episodeIndex);
+                                episodeIndex < episodes().size()
+                                        ? episodes().get(episodeIndex) : null;
+                        if (ep == null) return;
                         startPlayback(alt.url, alt.headers, ep);
                         showParseFrom(alt.from);
                         String diag = PlayResolve.diagSnapshot();
