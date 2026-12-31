@@ -102,6 +102,27 @@ final class YscLogin {
                 HistoryHelper.getApiLineUrl(line));
     }
 
+    /** 已登录但鉴权接口行被清/当前接口为空时恢复「影视车」接口：
+     *  登录状态还在却没鉴权接口，腾讯等线路就会没鉴权播放出错。
+     *  用户自己切了别的接口且影视车行还在时不强切。 */
+    static void ensureAuthApiIfMissing() {
+        if (!isLoggedIn()) return;
+        String current = Hawk.get(HawkConfig.API_URL, "");
+        if (current == null) current = "";
+        current = ApiLinkCrypto.decryptFromStorage(current.trim());
+        ArrayList<String> saved = Hawk.get(HawkConfig.API_LINE_LIST,
+                new ArrayList<String>());
+        boolean hasAuthLine = false;
+        if (saved != null) for (String line : saved) {
+            if (line != null && API_NAME.equals(HistoryHelper.getApiLineName(line))) {
+                hasAuthLine = true;
+                break;
+            }
+        }
+        if (!current.isEmpty() && hasAuthLine) return;
+        ensureApiLine(buildLoginUrl(savedUser(), savedPass(), savedImei()));
+    }
+
     static boolean isLoggedIn() {
         return Hawk.get(KEY_OK, false)
                 && !savedUser().isEmpty()

@@ -2753,7 +2753,7 @@ public class ShortDramaActivity extends TvActivity {
             }
             // 共用解析入口（与点播详情同一套）：请求头合并、画质按记忆名
             // 选档、网页 JSON 解析->嗅探->直连兜底，独立令牌可取消。
-            PlayResolve.resolve(this, main, token, src, result,
+            PlayResolve.resolve(this, main, token, src, result, flag,
                     preferredFeedQuality, true,
                     stage -> {
                         if (gen != feedGen || !feedOpen) return;

@@ -7285,7 +7285,7 @@ public class DetailActivity extends TvActivity {
             }
             // 共用解析入口（与短剧/预载同一套）：请求头合并、画质按记忆名
             // 选档、网页 JSON 解析->嗅探->直连兜底，独立令牌可取消。
-            PlayResolve.resolve(this, main, token, sourceKey, result,
+            PlayResolve.resolve(this, main, token, sourceKey, result, flag,
                     preferredQualityName, true,
                     stage -> {
                         if (generation != playGeneration) return;
@@ -7820,7 +7820,7 @@ public class DetailActivity extends TvActivity {
             }
             // 共用解析入口（与点播/短剧同一套）：画质按记忆名选档入队，
             // 网页地址 JSON 解析->后台嗅探（不弹验证窗）->直连兜底。
-            PlayResolve.resolve(this, main, token, sourceKey, result,
+            PlayResolve.resolve(this, main, token, sourceKey, result, flag,
                     preferredQualityName, false, null,
                     (resolved, error, webPage) -> {
                         if (generation != preloadGeneration || destroyed

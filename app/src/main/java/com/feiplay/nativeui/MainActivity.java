@@ -337,6 +337,7 @@ public class MainActivity extends TvActivity {
         homeBtn.requestFocus();
         firstFocusDone = true;
         YscLogin.migrateApiUrl();
+        YscLogin.ensureAuthApiIfMissing();
         shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
         showHomeCache();
         if (!disclaimerAccepted()) showDisclaimerGate();
@@ -344,9 +345,14 @@ public class MainActivity extends TvActivity {
         else { maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this); }
         // 首帧先画骨架+铺快照秒开，接口延后到首帧后后台真联网刷新，
         // 不吃上次配置缓存（接口作者更新站源冷启动也要生效），不挡画面。
-        coldConfigRefreshActive = true;
-        coldConfigApiUrl = shownApiUrl;
-        rootFrame.post(() -> reloadConfig(false, true));
+        // 登录门/免责门没过时不先加载旧接口：旧接口在登录框后面
+        // 加载会清掉鉴权接口行、占住配置，登录回来腾讯线没鉴权。
+        // 登录完成回首页 onResume 会强制刷新影视车接口。
+        if (disclaimerAccepted() && YscLogin.isLoggedIn()) {
+            coldConfigRefreshActive = true;
+            coldConfigApiUrl = shownApiUrl;
+            rootFrame.post(() -> reloadConfig(false, true));
+        }
         rootFrame.postDelayed(this::showLastCrashIfAny,
                 Ui.lite32() ? 4000 : 1500);
     }
@@ -407,11 +413,12 @@ public class MainActivity extends TvActivity {
         // 接口管理/设置里改了接口地址回来：首页还展示旧接口就切过去刷新。
         // 旧版只在分类为空时重载，改完接口回来分类海报还是旧的（假刷新）。
         String currentApi = Hawk.get(HawkConfig.API_URL, "");
-        if (!currentApi.equals(shownApiUrl) && !configLoading) {
+        boolean authReady = disclaimerAccepted() && YscLogin.isLoggedIn();
+        if (authReady && !currentApi.equals(shownApiUrl) && !configLoading) {
             switchApiUi(shownApiUrl, currentApi);
-        } else if (homeRefreshPending && !configLoading) {
+        } else if (authReady && homeRefreshPending && !configLoading) {
             rootFrame.post(this::reloadConfig);
-        } else if (categories.isEmpty() && posterAdapter != null
+        } else if (authReady && categories.isEmpty() && posterAdapter != null
                 && posterAdapter.getItemCount() == 0 && !configLoading) {
             // 回首页时分类海报还是空的就补加载（首启被免责门/启动时序挡住时不空屏）。
             rootFrame.post(this::reloadConfig);
