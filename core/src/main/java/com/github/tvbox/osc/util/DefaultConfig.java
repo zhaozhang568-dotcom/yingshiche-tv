@@ -206,6 +206,33 @@ public class DefaultConfig {
         return url != null && (url.startsWith("proxy://") || LOCAL_PROXY.matcher(url).matches());
     }
 
+    /**
+     * 空壳本机代理：本地代理地址里没有真地址参数（h/u/url），
+     * 只有 do/vid/kind 一类动作参数。聚合解析（4K官解等）常先回这种地址，
+     * 本壳 jar 不认 do= 动作直接回 404，喂播放器必失败——不能当解析赢家，
+     * 竞速要继续等带真地址的结果。带 h/u/url 的本地代理是真地址，不在此列。
+     */
+    public static boolean isEmptyShellLocalProxy(String url) {
+        if (!isLocalProxy(url)) return false;
+        try {
+            String query = url.startsWith("proxy://")
+                    ? url.substring("proxy://".length())
+                    : Uri.parse(url).getEncodedQuery();
+            if (TextUtils.isEmpty(query)) return true;
+            for (String pair : query.split("&")) {
+                int eq = pair.indexOf('=');
+                String name = eq > 0 ? pair.substring(0, eq) : pair;
+                String value = eq > 0 ? pair.substring(eq + 1) : "";
+                if (("h".equals(name) || "u".equals(name) || "url".equals(name))
+                        && !value.isEmpty())
+                    return false;
+            }
+            return true;
+        } catch (Throwable th) {
+            return false;
+        }
+    }
+
     private static final List<String> NO_AD_KEYWORDS = Arrays.asList(
             "tx", "youku", "qq","qiyi", "letv", "leshi","sohu", "mgtv", "bilibili", "imgo","优酷", "芒果", "腾讯", "奇艺"
     );

@@ -5,6 +5,8 @@ import android.os.Build;
 import android.webkit.ValueCallback;
 import android.webkit.WebView;
 
+import com.github.tvbox.osc.util.DefaultConfig;
+
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.Arrays;
@@ -94,6 +96,11 @@ public class Utils {
             }
         }
         if (Utils.isBlackVodUrl(input, url)) {
+            return null;
+        }
+        // 空壳本地代理（只有 do/vid、没真地址参数）不算解析成功：
+        // 本壳 jar 不认该动作回 404。返回 null 让竞速继续等真地址。
+        if (DefaultConfig.isEmptyShellLocalProxy(url)) {
             return null;
         }
         JSONObject headers = new JSONObject();

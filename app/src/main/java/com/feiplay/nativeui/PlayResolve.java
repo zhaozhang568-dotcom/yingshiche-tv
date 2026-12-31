@@ -764,7 +764,9 @@ final class PlayResolve {
                     JSONObject payload = !TextUtils.isEmpty(r.optString("url", ""))
                             ? r : (data != null ? data : r);
                     String u = payload.optString("url", "");
-                    if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)) {
+                    // 插件解析回空壳本地代理同样不认，继续试下一个解析器
+                    if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)
+                            && !DefaultConfig.isEmptyShellLocalProxy(u)) {
                         parsedUrl = normalizeUrl(payload.optString("playUrl",
                                 r.optString("playUrl", "")) + normalizeUrl(u));
                         parsedHeaders = headers(payload);

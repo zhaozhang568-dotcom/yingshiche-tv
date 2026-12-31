@@ -2081,16 +2081,22 @@ public class ApiConfig {
             try {
                 Spider spider = getCSP(source);
 
+                // 错误码结果（jar 不认 do= 动作回 404 等）不算接住：
+                // 穿透到下一路，最后 proxyDirect 直连兜底，
+                // 不能非 null 就直接采用把 404 喂给播放器。
+                Object[] error = null;
                 Object[] result = spider.proxy(param);
-                if (result != null) return result;
+                if (result != null && !isProxyError(result)) return result;
+                if (result != null) error = result;
 
                 result = jarLoader().proxyInvoke(param);
-                if (result != null) return result;
+                if (result != null && !isProxyError(result)) return result;
+                if (result != null) error = result;
 
                 result = proxyDirect(param);
                 if (result != null) return result;
 
-                return null;
+                return error;
             } catch (Throwable th) {
                 LOG.e("echo-proxy siteKey error: " + th.getMessage());
                 return null;
@@ -2121,7 +2127,18 @@ public class ApiConfig {
             return pyLoader().proxyInvoke(param, getCurrentPyKey());
         }
 
-        return jarLoader().proxyInvoke(param);
+        // 默认 jar 路同样穿透：回错误码（404 不认动作）先试直连兜底
+        Object[] jarResult = jarLoader().proxyInvoke(param);
+        if (jarResult != null && !isProxyError(jarResult)) return jarResult;
+        Object[] direct = proxyDirect(param);
+        return direct != null ? direct : jarResult;
+    }
+
+    /** 代理结果首元素是状态码；>=400 是错误结果，不能当接住直接喂播放器。 */
+    private static boolean isProxyError(Object[] result) {
+        return result != null && result.length > 0
+                && result[0] instanceof Number
+                && ((Number) result[0]).intValue() >= 400;
     }
 
     private Object[] proxyBySiteKey(SourceBean source, String siteKey, Map<String, String> param) {
@@ -2157,7 +2174,10 @@ public class ApiConfig {
 
     private Object[] proxyDirect(Map<String, String> param) {
         try {
+            // 真地址参数三种写法都认：url / h / u（聚合代理常把真址放 h）
             String url = param.get("url");
+            if (TextUtils.isEmpty(url)) url = param.get("h");
+            if (TextUtils.isEmpty(url)) url = param.get("u");
             if (TextUtils.isEmpty(url)) return null;
             url = URLDecoder.decode(url, "UTF-8");
             if (!url.startsWith("http://") && !url.startsWith("https://")) return null;

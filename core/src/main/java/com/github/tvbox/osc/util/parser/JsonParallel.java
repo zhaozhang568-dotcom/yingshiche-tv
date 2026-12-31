@@ -4,6 +4,7 @@ import android.util.Base64;
 
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.tvbox.osc.util.BoundedBody;
+import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.OkGoHelper;
 
 import org.json.JSONObject;
@@ -100,7 +101,12 @@ public class JsonParallel {
                 } catch (Throwable th) {
                     SpiderDebug.log(th);
                 }
-                if (result != null && result.length() > 0) return result;
+                // 空壳本地代理赢家不认：继续等其余解析器出真地址，
+                // 不能第一个非空就取消全部（4K官解空壳 404 的根源）。
+                if (result != null && result.length() > 0
+                        && !DefaultConfig.isEmptyShellLocalProxy(
+                                result.optString("url", "")))
+                    return result;
             }
         } catch (Throwable th) {
             SpiderDebug.log(th);
