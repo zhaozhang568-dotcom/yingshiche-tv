@@ -7782,6 +7782,9 @@ public class DetailActivity extends TvActivity {
             resumePos = resumeAt;
             resumeForEpisode = epIdx;
             keepErrorStage = true;
+            // 交付成功的解析候选喂播放器出错：重解析排除它换下一候选，
+            // 不再同一赢家循环（解析成功、播放出错 0 的那类）。
+            PlayResolve.markLastCandidateFailed(sourceKey);
             playEpisode(epIdx, true);
             return;
         }
