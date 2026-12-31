@@ -291,7 +291,7 @@ public class JsonParallel {
         return sb.toString();
     }
 
-    static String hostPath(String u) {
+    public static String hostPath(String u) {
         if (u == null || u.trim().isEmpty()) return "(空)";
         try {
             java.net.URI uri = new java.net.URI(u.trim());
