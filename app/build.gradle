@@ -6,7 +6,7 @@ def keystorePath = providers.gradleProperty('feiplayKeystore').getOrElse(System.
 def storePass = System.getenv('FEIPLAY_STORE_PASSWORD') ?: (System.getenv('RELEASE_STORE_PASSWORD') ?: '')
 def keyPass = System.getenv('FEIPLAY_KEY_PASSWORD') ?: (System.getenv('RELEASE_KEY_PASSWORD') ?: storePass)
 def keyAliasName = System.getenv('FEIPLAY_KEY_ALIAS') ?: (System.getenv('RELEASE_KEY_ALIAS') ?: 'androiddebugkey')
-// 影视车 TV：32/64 分开出包（abi32/abi64），单包更小
+// 影视车 TV：32+64 合一包，在线更新只发一包不用选架构
 def feiplayAbi = 'arm64-v8a'
 def otherAbi = 'armeabi-v7a'
 
@@ -21,8 +21,8 @@ android {
         versionName '1.7.9'
         multiDexEnabled true
         missingDimensionStrategy 'playbackEngine', 'media3'
-        // core 等库仍是 mode=universal 一套，app 的 abi 维度只管打包架构
-        missingDimensionStrategy 'mode', 'universal'
+        // 主包只打 64 位；32 位单独出包，不混在一个包里
+        ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }
     }
     signingConfigs {
         if (keystorePath) {
@@ -37,17 +37,10 @@ android {
         }
     }
     buildFeatures { buildConfig true }
-    flavorDimensions "playbackEngine", "abi"
+    flavorDimensions "playbackEngine", "mode"
     productFlavors {
         media3 { dimension "playbackEngine" }
-        abi32 {
-            dimension "abi"
-            ndk { abiFilters 'armeabi-v7a' }
-        }
-        abi64 {
-            dimension "abi"
-            ndk { abiFilters 'arm64-v8a' }
-        }
+        universal { dimension "mode" }
     }
     buildTypes {
         debug {
