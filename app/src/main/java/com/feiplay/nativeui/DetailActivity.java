@@ -2632,9 +2632,6 @@ public class DetailActivity extends TvActivity {
                 }
                 resumePos = player.getCurrentPosition();
                 resumeForEpisode = episodeIndex;
-                // 手动刷新清解析失败排除：再调用一遍默认/4K，
-                // 不被上一轮排除名单挡住刷几次都不行。
-                PlayResolve.clearFailedCandidates();
                 playEpisode(episodeIndex, true);
                 break;
             case 2: playEpisode(episodeIndex - 1); break;
@@ -2935,7 +2932,6 @@ public class DetailActivity extends TvActivity {
         // —— 信息 ——
         int i0 = labels.size();
         add.accept("重载视频", () -> {
-            PlayResolve.clearFailedCandidates();
             if (episodeIndex >= 0) playEpisode(episodeIndex, true);
             else Toast.makeText(this, "还没开始播放", Toast.LENGTH_SHORT).show();
         });
@@ -7225,8 +7221,7 @@ public class DetailActivity extends TvActivity {
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                         + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
         // TVBox-Format 是类型提示不是 HTTP 头：剥掉不发给服务器，
-        // 转成 MediaItem mime 让工厂选对 HLS/DASH（12360 空壳无
-        // 扩展名时靠它/loopback 判定，不按 Progressive 吃清单）。
+        // 转 MediaItem mime 选对 HLS/DASH（12360 空壳无扩展名靠它）。
         String formatHint = "";
         Map<String, String> reqHeaders = new HashMap<>();
         if (headers != null) for (Map.Entry<String, String> e : headers.entrySet()) {
@@ -7806,9 +7801,6 @@ public class DetailActivity extends TvActivity {
             resumePos = resumeAt;
             resumeForEpisode = epIdx;
             keepErrorStage = true;
-            // 交付成功的解析候选喂播放器出错：重解析排除它换下一候选，
-            // 不再同一赢家循环（解析成功、播放出错 0 的那类）。
-            PlayResolve.markLastCandidateFailed(sourceKey);
             playEpisode(epIdx, true);
             return;
         }

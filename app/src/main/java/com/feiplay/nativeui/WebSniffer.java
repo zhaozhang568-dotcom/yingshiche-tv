@@ -94,11 +94,11 @@ final class WebSniffer {
         }
     }
 
-    // 单候选超时放宽：32 位 30 秒、64 位 45 秒（照手机候选口径），
-    // 旧版 32 位 15 秒页面还没出媒体就判超时，官源嗅探必死。
-    // 子播放器页 32 位最多再开 2 个 WebView（主+2=3 个同时，64 位主+5=6），
-    // 每个 WebView 都是整套渲染进程内存，32 位堆里 6 个并存太重。
-    private static final long TIMEOUT_MS = Ui.lite32() ? 30_000L : 45_000L;
+    // 32 位轻量档嗅探降档：单候选超时 15 秒（64 位 30 秒），
+    // 子播放器页最多再开 2 个 WebView（主+2=3 个同时，64 位主+5=6）。
+    // 每个 WebView 都是整套渲染进程内存，32 位堆里 6 个并存太重；
+    // 候选链顺序/规则判定不变，只是深挖面窄一点、放弃快一点。
+    private static final long TIMEOUT_MS = Ui.lite32() ? 15_000L : 30_000L;
     private static final int MAX_CHILDREN = Ui.lite32() ? 2 : 5;
     private static final Set<Session> ACTIVE =
             Collections.newSetFromMap(new ConcurrentHashMap<>());
@@ -134,9 +134,8 @@ final class WebSniffer {
         Set<String> seen = new HashSet<>();
         for (Candidate c : candidates) {
             if (c == null || httpUrl(c.url) == null) continue;
-            // 候选不截断：旧版硬截前 4 个，type0 多时后面的解析器
-            // 与裸页面根本轮不到，官源落嗅探等于只试了头几个。
             if (seen.add(c.url)) list.add(c);
+            if (list.size() >= 4) break;
         }
         Chain chain = new Chain();
         Runnable cancel = () -> {

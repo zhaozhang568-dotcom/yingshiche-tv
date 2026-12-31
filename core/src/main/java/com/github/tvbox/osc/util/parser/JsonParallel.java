@@ -40,14 +40,9 @@ public class JsonParallel {
 
     public static JSONObject parse(LinkedHashMap<String, String> jx, String url) {
         if (jx == null || jx.isEmpty() || url == null) return new JSONObject();
-        // 公平调度：旧版 32 位只有 3 线程、总截止 35 秒，前几个
-        // 挂满时排队候选只剩约 5 秒，名单再长也只试了头几个。
-        // 网络线程便宜，32/64 位都开 8 条；队列按候选数开，
-        // 不再提交上限 32 把后面的候选直接丢掉。
-        int threads = 8;
+        int threads = android.os.Process.is64Bit() ? 5 : 3;
         ThreadPoolExecutor executor = new ThreadPoolExecutor(threads, threads, 0,
-                TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<>(Math.max(64, jx.size())), r -> {
+                TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(32), r -> {
                     Thread thread = new Thread(r, "json-parse");
                     thread.setDaemon(true);
                     return thread;
@@ -58,11 +53,12 @@ public class JsonParallel {
                 .build();
         CompletionService<JSONObject> completion = new ExecutorCompletionService<>(executor);
         List<Future<JSONObject>> futures = new ArrayList<>();
+        JSONObject emptyResult = null;
         List<Call> calls = new ArrayList<>();
         try {
             int submitted = 0;
             for (final String jxName : jx.keySet()) {
-                submitted++;
+                if (submitted++ >= 32) break;
                 final String parseUrl = jx.get(jxName);
                 Future<JSONObject> future = completion.submit(() -> {
                     Call call = null;
@@ -93,17 +89,7 @@ public class JsonParallel {
                 futures.add(future);
                 ACTIVE_FUTURES.add(future);
             }
-            // 总截止按批放宽：每多一批排队候选多给 20 秒，
-            // 让排在后面的候选真跑到（单请求 callTimeout 30 秒
-            // 封顶，挂死的不会无限拖）。上限 150 秒防无界等。
-            int batches = Math.max(1, (submitted + threads - 1) / threads);
-            long deadlineSec = Math.min(150L, 35L + (batches - 1) * 20L);
-            long deadline = System.nanoTime()
-                    + TimeUnit.SECONDS.toNanos(deadlineSec);
-            // 空响应（url 为空但带候选名/msg）不是赢家：先记下第一条，
-            // 继续等别的候选；全空才把空响应回上层同候选重试，
-            // 不让一条空响应堵死整轮、也不把候选名丢掉。
-            JSONObject emptyResult = null;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
             for (int i = 0; i < futures.size(); i++) {
                 long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                 if (waitMs <= 0) break;
@@ -115,13 +101,14 @@ public class JsonParallel {
                 } catch (Throwable th) {
                     SpiderDebug.log(th);
                 }
+                // 空地址响应不是赢家：继续等别的候选，全空才回空，
+                // 不让一条空响应堵死整轮（r102 调用路不变）。
                 if (result != null && result.length() > 0) {
                     if (!result.optString("url", "").trim().isEmpty())
                         return result;
                     if (emptyResult == null) emptyResult = result;
                 }
             }
-            if (emptyResult != null) return emptyResult;
         } catch (Throwable th) {
             SpiderDebug.log(th);
         } finally {
@@ -137,6 +124,7 @@ public class JsonParallel {
             }
             executor.shutdownNow();
         }
+        if (emptyResult != null) return emptyResult;
         return new JSONObject();
     }
 
