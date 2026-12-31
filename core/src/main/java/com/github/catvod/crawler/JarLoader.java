@@ -411,7 +411,11 @@ public class JarLoader {
         try {
             if (method == null) return null;
             Object[] r = (Object[]) method.invoke(null, params);
-            if (r != null) return r;
+            if (r != null) {
+                lastProxyError = "code=" + (r.length > 0 ? String.valueOf(r[0]) : "?")
+                        + " len=" + r.length;
+                if (!(r.length > 0 && r[0] instanceof Integer && (Integer) r[0] >= 400)) return r;
+            }
             // 壳注入的 siteKey 可能让聚合 Proxy 认不出动作，去掉再试一次
             if (params != null) {
                 // 只留聚合动作参数重试：请求头/siteKey 混入可能让 Proxy 认不出

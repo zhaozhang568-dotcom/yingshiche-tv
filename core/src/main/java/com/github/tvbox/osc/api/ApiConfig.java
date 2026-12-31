@@ -2091,7 +2091,8 @@ public class ApiConfig {
                 Spider spider = getCSP(source);
 
                 Object[] result = spider.proxy(param);
-                if (result != null) return result;
+                if (result != null && result.length > 0
+                        && result[0] instanceof Integer && (Integer) result[0] < 400) return result;
 
                 result = jarLoader().proxyInvoke(param);
                 if (result != null) return result;
