@@ -709,6 +709,12 @@ final class PlayResolve {
                     || port == com.github.tvbox.osc.server.RemoteServer.serverPort)
                 return url;
             if (tcpQuick(host, port)) return url;
+            // 12360 不通但 goProxy 实际在别的端口（如 5575）监听：
+            // 改口到实际端口，query 原样保留，do= 仍交 jar 代理处理。
+            int actual = JarLoader.actualGoProxyPort();
+            int target = com.github.tvbox.osc.server.RemoteServer.serverPort;
+            if (actual > 0 && actual != port && tcpQuick(host, actual))
+                target = actual;
             int authStart = url.indexOf("://");
             if (authStart < 0) return url;
             authStart += 3;
@@ -722,11 +728,11 @@ final class PlayResolve {
             if (colon < 0) return url;
             String rewritten = url.substring(0, authStart)
                     + authority.substring(0, colon + 1)
-                    + com.github.tvbox.osc.server.RemoteServer.serverPort
+                    + target
                     + url.substring(authEnd);
-            lastFallbackDiag = port + "不通改"
-                    + com.github.tvbox.osc.server.RemoteServer.serverPort
-                    + "+siteKey";
+            lastFallbackDiag = port + "不通改实际" + target
+                    + (target == com.github.tvbox.osc.server.RemoteServer.serverPort
+                            ? "+siteKey" : "");
             return rewritten;
         } catch (Throwable e) {
             return url;
