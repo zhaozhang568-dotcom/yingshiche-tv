@@ -111,18 +111,12 @@ public class Utils {
         }
         String url = taskResult.optString("url", "").trim();
         if (url.startsWith("//")) url = "https:" + url;
-        boolean secondStage = taskResult.optInt("parse", 0) == 1
-                || taskResult.optInt("jx", 0) == 1
-                || url.startsWith("video://");
         if (url.isEmpty()) {
-            // 没地址但明确要二段解析且带 playUrl 前缀：留给上层嗅探
-            if (secondStage && !taskResult.optString("playUrl", "").trim().isEmpty()) {
-                taskResult.put("url", input);
-                return taskResult;
-            }
-            // 空响应保留 raw/msg 回上层：上层能认出是哪条候选空了、
-            // 同候选重试，而不是候选名和 msg 一起丢掉直接落通用嗅探。
-            // JsonParallel 只把 url 非空当赢家，空响应不堵别的候选。
+            // 空地址就是没拿到（照默影视收紧赢家）：绝不把页面地址
+            // 填回去冒充结果——那种毒化响应会抢赢整轮并发、取消
+            // 后面真正的 4K，再因 url 等于页面被拒落嗅探。
+            // parse/jx 标志只保留在原始 JSON 里，type1 赢家直喂
+            // 播放器、不再二段嗅探抢路（二选一，照默影视）。
             taskResult.put("url", "");
             return taskResult;
         }
@@ -130,11 +124,10 @@ public class Utils {
             taskResult.put("url", "");
             return taskResult;
         }
-        if (url.equals(input) && !secondStage) {
-            if (isVip(url) || !isVideoFormat(url)) {
-                taskResult.put("url", "");
-                return taskResult;
-            }
+        // 等于页面地址不算解析成功，带不带 parse/jx 都不赢。
+        if (url.equals(input)) {
+            taskResult.put("url", "");
+            return taskResult;
         }
         if (Utils.isBlackVodUrl(input, url)) {
             taskResult.put("url", "");

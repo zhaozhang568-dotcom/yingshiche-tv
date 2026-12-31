@@ -590,6 +590,7 @@ final class PlayResolve {
                 final ParseBean only = named;
                 if (stage != null) stage.onStage("json");
                 jsonParse(main, token, pageUrl, "", only, result.optString("flag", ""),
+                        mainHeaders,
                         (parsedUrl, parsedHeaders, parsedFrom) -> {
                             if (token.cancelled()) return;
                             if (!TextUtils.isEmpty(parsedUrl)) {
@@ -616,7 +617,8 @@ final class PlayResolve {
         // 两段成功都记指定解析器名，不记「源解析」。
         final String sniffFirstName = TextUtils.isEmpty(specifiedName)
                 ? "源解析" : specifiedName;
-        jsonParse(main, token, url, parserPlayUrl,
+        jsonParse(main, token, url, parserPlayUrl, null,
+                result.optString("flag", ""), mainHeaders,
                 (parsedUrl, parsedHeaders, parsedFrom) -> {
             if (token.cancelled()) return;
             if (!TextUtils.isEmpty(parsedUrl)) {
@@ -740,15 +742,20 @@ final class PlayResolve {
                     || "::1".equals(host);
         } catch (Throwable ignored) {}
         if (!loopback) { cb.onResult(true); return; }
-        // 别家本机 /proxy（如 JAR 12360）不探活误杀：照壳子原样交付，
-        // 服务没起时刷新重试即可；探活 404 打去嗅探只会更慢更挂。
-        // 本壳 9978 仍探活，404 落嗅探兜底（保留 1.7.8 原行为）。
+        // 别家本机 /proxy（如 JAR 12360）只做 TCP 就绪判定：
+        // 只连不发 HTTP、不烧地址；没监听就不是赢家，落兜底换路，
+        // 不再原样喂 EXO 吃连接拒绝。本壳 9978 仍 HTTP 探活。
         try {
             URI uri = new URI(url);
             String path = uri.getPath();
-            if (path != null && path.endsWith("/proxy")
+            if (path != null && (path.endsWith("/proxy") || path.contains("/proxy/"))
                     && uri.getPort() != com.github.tvbox.osc.server.RemoteServer.serverPort) {
-                cb.onResult(true);
+                try {
+                    PARSE_POOL.execute(() -> {
+                        boolean ok = tcpReady(url);
+                        main.post(() -> { if (!token.cancelled()) cb.onResult(ok); });
+                    });
+                } catch (Throwable e) { cb.onResult(true); }
                 return;
             }
         } catch (Throwable ignored) {}
@@ -799,6 +806,36 @@ final class PlayResolve {
         }
     }
 
+    /** TCP 就绪判定（12360 空壳）：只连不发 HTTP、不烧一次性地址，
+     *  连 3 次给 jar 代理起服务的窗口。 */
+    static boolean tcpReady(String u) {
+        try {
+            URI uri = new URI(u);
+            String host = uri.getHost();
+            int port = uri.getPort();
+            if (host == null || port <= 0) return false;
+            for (int i = 0; i < 3; i++) {
+                try (java.net.Socket socket = new java.net.Socket()) {
+                    socket.connect(new java.net.InetSocketAddress(host, port), 1200);
+                    return true;
+                } catch (Throwable e) {
+                    if (i < 2) Thread.sleep(400);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    /** 赢家地址判定（照默影视）：长度 >40、不等于页面；
+     *  本机 /proxy 空壳可短，但 TCP 必须就绪。 */
+    static boolean isWinnerUrl(String candidate, String pageUrl) {
+        if (TextUtils.isEmpty(candidate)) return false;
+        String u = candidate.trim();
+        if (u.equals(pageUrl)) return false;
+        if (isLoopbackProxy(u)) return tcpReady(u);
+        return u.length() > 40;
+    }
+
     /**
      * 播放带账号：播放地址自带 user:pass@ 的，剥出来转 Authorization 头
      * （播放器不会自己带，裸播 401）；地址与当前接口同域名、接口带账号的
@@ -839,11 +876,6 @@ final class PlayResolve {
         void onResult(String url, Map<String, String> headers, String from);
     }
 
-    private static void jsonParse(Handler main, Token token, String pageUrl,
-                                  String playUrl, JsonCallback cb) {
-        jsonParse(main, token, pageUrl, playUrl, null, "", cb);
-    }
-
     /**
      * JSON/插件/聚合解析（照原版 resolveParser）：type1 走 JsonParallel 并发；
      * type2 插件 jsonExt、type3 插件 jsonExtMix、type4 聚合按 flag 匹配
@@ -852,37 +884,59 @@ final class PlayResolve {
      */
     private static void jsonParse(Handler main, Token token, String pageUrl,
                                   String playUrl, ParseBean only, String flag,
+                                  Map<String, String> mainHeaders,
                                   JsonCallback cb) {
         LinkedHashMap<String, String> jx = new LinkedHashMap<>();
+        Map<String, Map<String, String>> jxHeaders = new HashMap<>();
         List<ParseBean> extBeans = new ArrayList<>();
         if (only != null) {
             if (only.getType() == 1) {
-                String u = only.getUrl();
-                try { u = only.mixUrl(); } catch (Throwable ignored) {}
-                if (!TextUtils.isEmpty(u)) jx.put(only.getName(), u);
+                addJxCandidate(jx, jxHeaders, only, mainHeaders);
             } else if (only.getType() == 2 || only.getType() == 3) {
                 extBeans.add(only);
             } else if (only.getType() == 4) {
-                collectSuperParse(jx, extBeans, flag);
+                collectSuperParse(jx, jxHeaders, extBeans, flag, mainHeaders);
             }
         } else {
-            if (!TextUtils.isEmpty(playUrl) && playUrl.startsWith("http"))
-                jx.put("源解析", playUrl);
+            // r102 路子不变：全部 type1 并发先把 4K 调用起来；
+            // 只改提交顺序——默认解析器第一、flag 匹配随后、源解析
+            // 与其余候选在后，32 位线程少时优先的先真跑到。
             try {
                 List<ParseBean> beans = ApiConfig.get().getParseBeanList();
-                if (beans != null) for (ParseBean bean : beans) {
-                    if (bean == null) continue;
-                    if (bean.getType() == 1) {
-                        String u = bean.getUrl();
-                        if (TextUtils.isEmpty(u) || !u.startsWith("http")) continue;
-                        try { u = bean.mixUrl(); } catch (Throwable ignored) {}
-                        jx.put(TextUtils.isEmpty(bean.getName())
-                                ? "解析" + jx.size() : bean.getName(), u);
-                    } else if (bean.getType() == 2 || bean.getType() == 3) {
-                        extBeans.add(bean);
+                ParseBean def = null;
+                try { def = ApiConfig.get().getDefaultParse(); }
+                catch (Throwable ignored) {}
+                List<ParseBean> ordered = new ArrayList<>();
+                if (beans != null) {
+                    for (ParseBean b : beans)
+                        if (b != null && b.getType() == 1 && def != null
+                                && b.getName() != null
+                                && b.getName().equals(def.getName()))
+                            ordered.add(b);
+                    for (ParseBean b : beans)
+                        if (b != null && b.getType() == 1
+                                && !ordered.contains(b)
+                                && parserMatchesFlag(b, flag))
+                            ordered.add(b);
+                    for (ParseBean b : beans)
+                        if (b != null && b.getType() == 1
+                                && !ordered.contains(b))
+                            ordered.add(b);
+                    for (ParseBean bean : beans) {
+                        if (bean != null && (bean.getType() == 2
+                                || bean.getType() == 3))
+                            extBeans.add(bean);
                     }
                 }
+                for (ParseBean bean : ordered)
+                    addJxCandidate(jx, jxHeaders, bean, mainHeaders);
             } catch (Throwable ignored) {}
+            if (!TextUtils.isEmpty(playUrl) && playUrl.startsWith("http")) {
+                String key = uniqueJxKey(jx, "源解析");
+                jx.put(key, playUrl);
+                if (mainHeaders != null && !mainHeaders.isEmpty())
+                    jxHeaders.put(key, new HashMap<>(mainHeaders));
+            }
         }
         if (jx.isEmpty() && extBeans.isEmpty()) { cb.onResult(null, null, null); return; }
         try {
@@ -894,10 +948,12 @@ final class PlayResolve {
             // （旧版一个 try 包两段，第一段抛了第二段永远轮不到）。
             try {
                 if (!jx.isEmpty() && !token.cancelled()) {
-                    JSONObject r = JsonParallel.parse(jx, pageUrl);
+                    JSONObject r = JsonParallel.parse(jx, pageUrl, jxHeaders);
                     if (r != null) {
                         String u = r.optString("url", "");
-                        if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)) {
+                        if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)
+                                && (u.trim().length() > 40
+                                    || isLoopbackProxy(u))) {
                             parsedUrl = normalizeUrl(
                                     r.optString("playUrl", "") + normalizeUrl(u));
                             parsedHeaders = headers(r);
@@ -916,7 +972,7 @@ final class PlayResolve {
                     JSONObject payload = !TextUtils.isEmpty(r.optString("url", ""))
                             ? r : (data != null ? data : r);
                     String u = payload.optString("url", "");
-                    if (!TextUtils.isEmpty(u) && !u.equals(pageUrl)) {
+                    if (!TextUtils.isEmpty(u) && isWinnerUrl(u, pageUrl)) {
                         parsedUrl = normalizeUrl(payload.optString("playUrl",
                                 r.optString("playUrl", "")) + normalizeUrl(u));
                         parsedHeaders = headers(payload);
@@ -936,9 +992,34 @@ final class PlayResolve {
         }
     }
 
+    /** 同名解析器不互相覆盖：键带序号，显示名在 JsonParallel 剥回。 */
+    private static String uniqueJxKey(LinkedHashMap<String, String> jx,
+                                      String name) {
+        String base = TextUtils.isEmpty(name) ? "解析" : name;
+        return jx.containsKey(base) ? base + "\u0001" + jx.size() : base;
+    }
+
+    /** 一条 type1 候选入并发名单：ext 头直取、为空源头兜底（默影视）。 */
+    private static void addJxCandidate(LinkedHashMap<String, String> jx,
+                                       Map<String, Map<String, String>> jxHeaders,
+                                       ParseBean bean,
+                                       Map<String, String> mainHeaders) {
+        String u = bean.getUrl();
+        if (TextUtils.isEmpty(u) || !u.startsWith("http")) return;
+        try { u = bean.mixUrl(); } catch (Throwable ignored) {}
+        if (TextUtils.isEmpty(u)) return;
+        String key = uniqueJxKey(jx, bean.getName());
+        jx.put(key, u);
+        Map<String, String> h = parseBeanHeaders(bean);
+        if (h.isEmpty() && mainHeaders != null) h = new HashMap<>(mainHeaders);
+        if (!h.isEmpty()) jxHeaders.put(key, h);
+    }
+
     /** type4 聚合：type0/1 候选里 flag 匹配的优先（照原版 superParse 口径）。 */
     private static void collectSuperParse(LinkedHashMap<String, String> jx,
-                                          List<ParseBean> extBeans, String flag) {
+                                          Map<String, Map<String, String>> jxHeaders,
+                                          List<ParseBean> extBeans, String flag,
+                                          Map<String, String> mainHeaders) {
         try {
             List<ParseBean> beans = ApiConfig.get().getParseBeanList();
             if (beans == null) return;
@@ -949,13 +1030,20 @@ final class PlayResolve {
                 all.add(b);
                 if (parserMatchesFlag(b, flag)) matched.add(b);
             }
-            for (ParseBean b : (matched.isEmpty() ? all : matched)) {
-                if (b.getType() != 1) continue; // type0 走后续嗅探候选
-                String u = b.getUrl();
-                try { u = b.mixUrl(); } catch (Throwable ignored) {}
-                if (!TextUtils.isEmpty(u) && u.startsWith("http"))
-                    jx.put(TextUtils.isEmpty(b.getName()) ? "解析" + jx.size() : b.getName(), u);
-            }
+            List<ParseBean> pool = matched.isEmpty() ? all : matched;
+            ParseBean def = null;
+            try { def = ApiConfig.get().getDefaultParse(); }
+            catch (Throwable ignored) {}
+            List<ParseBean> ordered = new ArrayList<>();
+            for (ParseBean b : pool)
+                if (b.getType() == 1 && def != null && b.getName() != null
+                        && b.getName().equals(def.getName()))
+                    ordered.add(b);
+            for (ParseBean b : pool)
+                if (b.getType() == 1 && !ordered.contains(b))
+                    ordered.add(b);
+            for (ParseBean b : ordered)
+                addJxCandidate(jx, jxHeaders, b, mainHeaders);
         } catch (Throwable ignored) {}
     }
 
@@ -1056,7 +1144,8 @@ final class PlayResolve {
             if (ext == null || !ext.trim().startsWith("{")) return out;
             JSONObject extObj = new JSONObject(ext);
             JSONObject holder = new JSONObject();
-            holder.put("header", extObj);
+            if (extObj.has("header")) holder.put("header", extObj.opt("header"));
+            if (extObj.has("headers")) holder.put("headers", extObj.opt("headers"));
             out.putAll(headers(holder));
             if (!extObj.optString("ua").isEmpty())
                 out.put("User-Agent", extObj.optString("ua"));

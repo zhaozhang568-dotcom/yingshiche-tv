@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletionService;
@@ -39,10 +40,19 @@ public class JsonParallel {
     private static final Set<Future<?>> ACTIVE_FUTURES = ConcurrentHashMap.newKeySet();
 
     public static JSONObject parse(LinkedHashMap<String, String> jx, String url) {
+        return parse(jx, url, null);
+    }
+
+    /** reqHeadersByName：解析器 ext 头直取（照默影视 ext.header 优先、
+     *  为空上层已用源头兜底），不再只靠 cat_ext 塞进 URL 提取——
+     *  解析地址没 "?" 时 mixUrl 会把 ext 整个丢掉，4K 带残缺头请求。 */
+    public static JSONObject parse(LinkedHashMap<String, String> jx, String url,
+                                   Map<String, Map<String, String>> reqHeadersByName) {
         if (jx == null || jx.isEmpty() || url == null) return new JSONObject();
-        int threads = android.os.Process.is64Bit() ? 5 : 3;
+        int threads = android.os.Process.is64Bit() ? 5 : 4;
         ThreadPoolExecutor executor = new ThreadPoolExecutor(threads, threads, 0,
-                TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(32), r -> {
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(Math.max(32, jx.size())), r -> {
                     Thread thread = new Thread(r, "json-parse");
                     thread.setDaemon(true);
                     return thread;
@@ -56,15 +66,19 @@ public class JsonParallel {
         JSONObject emptyResult = null;
         List<Call> calls = new ArrayList<>();
         try {
-            int submitted = 0;
             for (final String jxName : jx.keySet()) {
-                if (submitted++ >= 32) break;
                 final String parseUrl = jx.get(jxName);
                 Future<JSONObject> future = completion.submit(() -> {
                     Call call = null;
                     try {
                         HashMap<String, String> reqHeaders = getReqHeader(parseUrl);
                         String realUrl = reqHeaders.remove("url");
+                        Map<String, String> direct = reqHeadersByName == null
+                                ? null : reqHeadersByName.get(jxName);
+                        if (direct != null && !direct.isEmpty()) {
+                            reqHeaders.clear();
+                            reqHeaders.putAll(direct);
+                        }
                         Request request = new Request.Builder()
                                 .url(realUrl + url)
                                 .headers(Headers.of(reqHeaders))
@@ -77,7 +91,8 @@ public class JsonParallel {
                             String json = response.body() == null ? ""
                                     : BoundedBody.string(response.body());
                             JSONObject result = Utils.jsonParse(url, json);
-                            if (result != null) result.put("jxFrom", jxName);
+                            if (result != null) result.put("jxFrom",
+                                    jxName.split("\u0001")[0]);
                             return result;
                         }
                     } catch (Throwable th) {
@@ -89,7 +104,7 @@ public class JsonParallel {
                 futures.add(future);
                 ACTIVE_FUTURES.add(future);
             }
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(50);
             for (int i = 0; i < futures.size(); i++) {
                 long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                 if (waitMs <= 0) break;
@@ -101,10 +116,11 @@ public class JsonParallel {
                 } catch (Throwable th) {
                     SpiderDebug.log(th);
                 }
-                // 空地址响应不是赢家：继续等别的候选，全空才回空，
-                // 不让一条空响应堵死整轮（r102 调用路不变）。
+                // 赢家收紧（照默影视）：空、等于页面、短垃圾地址都不赢，
+                // 继续等别的候选，不让垃圾抢赢取消真正的 4K。
+                // 本机 /proxy 空壳（如 12360）例外认长度，但要 TCP 就绪。
                 if (result != null && result.length() > 0) {
-                    if (!result.optString("url", "").trim().isEmpty())
+                    if (isWinner(result.optString("url", ""), url))
                         return result;
                     if (emptyResult == null) emptyResult = result;
                 }
@@ -126,6 +142,48 @@ public class JsonParallel {
         }
         if (emptyResult != null) return emptyResult;
         return new JSONObject();
+    }
+
+    /** 赢家判定：url 长度 >40（默影视口径）且不等于页面地址；
+     *  本机 /proxy 空壳地址可短于 40，但端口必须 TCP 就绪，
+     *  没监听的 12360 不赢、换别的候选，不烧地址（只连不发 HTTP）。 */
+    static boolean isWinner(String candidate, String pageUrl) {
+        if (candidate == null) return false;
+        String u = candidate.trim();
+        if (u.isEmpty() || u.equals(pageUrl)) return false;
+        if (isLoopbackProxy(u)) return tcpReady(u);
+        return u.length() > 40;
+    }
+
+    static boolean isLoopbackProxy(String u) {
+        try {
+            java.net.URI uri = new java.net.URI(u);
+            String host = uri.getHost();
+            boolean loopback = "127.0.0.1".equals(host)
+                    || "localhost".equalsIgnoreCase(host)
+                    || "::1".equals(host) || "[::1]".equalsIgnoreCase(host);
+            String path = uri.getPath();
+            return loopback && path != null
+                    && (path.endsWith("/proxy") || path.contains("/proxy/"));
+        } catch (Throwable e) { return false; }
+    }
+
+    static boolean tcpReady(String u) {
+        try {
+            java.net.URI uri = new java.net.URI(u);
+            String host = uri.getHost();
+            int port = uri.getPort();
+            if (host == null || port <= 0) return false;
+            for (int i = 0; i < 3; i++) {
+                try (java.net.Socket socket = new java.net.Socket()) {
+                    socket.connect(new java.net.InetSocketAddress(host, port), 1200);
+                    return true;
+                } catch (Throwable e) {
+                    if (i < 2) Thread.sleep(400);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     public static void cancelTasks() {
