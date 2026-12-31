@@ -321,6 +321,7 @@ public class DetailActivity extends TvActivity {
     private int preloadForIdx = -1;       // 预载是为哪一集准备的（换集即失效）
     private String preloadUrl = null;
     private String preloadFrom = ""; // 预载集解析来自，接力起播时才提示
+    private String lastParseDiag = ""; // 诊断版：候选type/返回形态/赢家，状态行常驻
     private String preloadDanmakuUrl = "";
     private Map<String, String> preloadHeaders = null;
     private boolean preloadResolving = false;
@@ -6950,6 +6951,7 @@ public class DetailActivity extends TvActivity {
         syncPlayingLabels();
         Movie.Video.UrlBean.UrlInfo.InfoBean ep = eps.get(idx);
         String flag = lines().get(lineIndex).flag;
+        lastParseDiag = "";
         statusTv.setText("正在解析「" + ep.name + "」…");
         syncDock();
         Runnable rollback = () -> {
@@ -7009,12 +7011,23 @@ public class DetailActivity extends TvActivity {
                     preferredQualityName, true,
                     stage -> {
                         if (generation != playGeneration) return;
-                        if ("json".equals(stage))
+                        if (stage != null && stage.startsWith("diag:")) {
+                            lastParseDiag = stage.substring(5);
+                            statusTv.setMaxLines(14);
+                            statusTv.setEllipsize(null);
+                            statusTv.setText(lastParseDiag);
+                        } else if ("json".equals(stage))
                             statusTv.setText("正在网页解析「" + ep.name + "」…");
-                        else if ("sniff".equals(stage))
-                            statusTv.setText("正在网页嗅探「" + ep.name + "」…");
-                        else if ("direct".equals(stage))
-                            statusTv.setText("解析没返回，试着直连播放…");
+                        else if ("sniff".equals(stage)) {
+                            statusTv.setMaxLines(14);
+                            statusTv.setEllipsize(null);
+                            statusTv.setText("正在网页嗅探「" + ep.name + "」…"
+                                    + (lastParseDiag.isEmpty() ? ""
+                                            : "\n" + lastParseDiag));
+                        } else if ("direct".equals(stage))
+                            statusTv.setText("解析没返回，试着直连播放…"
+                                    + (lastParseDiag.isEmpty() ? ""
+                                            : "\n" + lastParseDiag));
                     },
                     (resolved, error, webPage) -> {
                         if (generation != playGeneration || destroyed
@@ -7028,7 +7041,10 @@ public class DetailActivity extends TvActivity {
                             rollback.run();
                             String msg = TextUtils.isEmpty(error)
                                     ? "没拿到播放地址，换线路试试" : error;
-                            statusTv.setText(msg);
+                            statusTv.setMaxLines(14);
+                            statusTv.setEllipsize(null);
+                            statusTv.setText(msg + (lastParseDiag.isEmpty()
+                                    ? "" : "\n" + lastParseDiag));
                             if (webPage)
                                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
                             return;

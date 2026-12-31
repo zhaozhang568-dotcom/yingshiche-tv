@@ -590,7 +590,7 @@ final class PlayResolve {
                 final ParseBean only = named;
                 if (stage != null) stage.onStage("json");
                 jsonParse(main, token, pageUrl, "", only, result.optString("flag", ""),
-                        mainHeaders,
+                        mainHeaders, stage,
                         (parsedUrl, parsedHeaders, parsedFrom) -> {
                             if (token.cancelled()) return;
                             if (!TextUtils.isEmpty(parsedUrl)) {
@@ -618,7 +618,7 @@ final class PlayResolve {
         final String sniffFirstName = TextUtils.isEmpty(specifiedName)
                 ? "源解析" : specifiedName;
         jsonParse(main, token, url, parserPlayUrl, null,
-                result.optString("flag", ""), mainHeaders,
+                result.optString("flag", ""), mainHeaders, stage,
                 (parsedUrl, parsedHeaders, parsedFrom) -> {
             if (token.cancelled()) return;
             if (!TextUtils.isEmpty(parsedUrl)) {
@@ -885,7 +885,7 @@ final class PlayResolve {
     private static void jsonParse(Handler main, Token token, String pageUrl,
                                   String playUrl, ParseBean only, String flag,
                                   Map<String, String> mainHeaders,
-                                  JsonCallback cb) {
+                                  StageListener stage, JsonCallback cb) {
         LinkedHashMap<String, String> jx = new LinkedHashMap<>();
         Map<String, Map<String, String>> jxHeaders = new HashMap<>();
         List<ParseBean> extBeans = new ArrayList<>();
@@ -938,12 +938,18 @@ final class PlayResolve {
                     jxHeaders.put(key, new HashMap<>(mainHeaders));
             }
         }
-        if (jx.isEmpty() && extBeans.isEmpty()) { cb.onResult(null, null, null); return; }
+        final String diagHeader = diagHeader(jx, extBeans, only, flag);
+        if (jx.isEmpty() && extBeans.isEmpty()) {
+            if (stage != null) stage.onStage("diag:" + diagHeader
+                    + "\n赢家:无(无候选)");
+            cb.onResult(null, null, null); return;
+        }
         try {
         PARSE_POOL.execute(() -> {
             String parsedUrl = null;
             Map<String, String> parsedHeaders = null;
             String parsedFrom = null;
+            StringBuilder extDiag = new StringBuilder();
             // 两段各自兜错：JSON 并发解析抛错不许连带插件解析器一起跳过
             // （旧版一个 try 包两段，第一段抛了第二段永远轮不到）。
             try {
@@ -967,11 +973,23 @@ final class PlayResolve {
                 for (ParseBean bean : extBeans) {
                     if (parsedUrl != null || token.cancelled()) break;
                     JSONObject r = extensionParse(bean, flag, pageUrl);
-                    if (r == null) continue;
+                    if (r == null) {
+                        extDiag.append("\n").append(bean.getName())
+                                .append("(t").append(bean.getType())
+                                .append(") 空");
+                        continue;
+                    }
                     JSONObject data = r.optJSONObject("data");
                     JSONObject payload = !TextUtils.isEmpty(r.optString("url", ""))
                             ? r : (data != null ? data : r);
                     String u = payload.optString("url", "");
+                    extDiag.append("\n").append(bean.getName())
+                            .append("(t").append(bean.getType()).append(") ")
+                            .append(JsonParallel.hostPath(u))
+                            .append(" len=").append(u.trim().length())
+                            .append(isLoopbackProxy(u)
+                                    ? " 12360tcp=" + (tcpReady(u) ? "通" : "不通")
+                                    : (u.trim().length() > 40 ? " 可赢" : " 短/空"));
                     if (!TextUtils.isEmpty(u) && isWinnerUrl(u, pageUrl)) {
                         parsedUrl = normalizeUrl(payload.optString("playUrl",
                                 r.optString("playUrl", "")) + normalizeUrl(u));
@@ -984,12 +1002,63 @@ final class PlayResolve {
             String fu = parsedUrl;
             Map<String, String> fh = parsedHeaders;
             String ff = parsedFrom;
-            main.post(() -> { if (!token.cancelled()) cb.onResult(fu, fh, ff); });
+            String diag = diagHeader
+                    + (jx.isEmpty() ? "" : "\n" + JsonParallel.LAST_DIAG)
+                    + extDiag
+                    + "\n赢家:" + (TextUtils.isEmpty(ff) ? "无" : ff);
+            main.post(() -> {
+                if (token.cancelled()) return;
+                if (stage != null) stage.onStage("diag:" + diag);
+                cb.onResult(fu, fh, ff);
+            });
         });
         } catch (java.util.concurrent.RejectedExecutionException e) {
             // 解析池满：回失败让调用方走嗅探/直连，不无限排队等
             main.post(() -> { if (!token.cancelled()) cb.onResult(null, null, null); });
         }
+    }
+
+
+    /** 诊断版状态行头：候选 type 构成、默认解析器、提交顺序。
+     *  只露名字与 type，绝不露接口/解析地址与 token。 */
+    private static String diagHeader(LinkedHashMap<String, String> jx,
+                                     List<ParseBean> extBeans,
+                                     ParseBean only, String flag) {
+        int[] counts = new int[5];
+        String defText = "无";
+        try {
+            List<ParseBean> beans = ApiConfig.get().getParseBeanList();
+            if (beans != null) for (ParseBean b : beans) {
+                if (b != null && b.getType() >= 0 && b.getType() < counts.length)
+                    counts[b.getType()]++;
+            }
+            ParseBean def = ApiConfig.get().getDefaultParse();
+            if (def != null) defText = def.getName() + "(t" + def.getType() + ")";
+        } catch (Throwable ignored) {}
+        StringBuilder sb = new StringBuilder("诊断 flag=")
+                .append(TextUtils.isEmpty(flag) ? "-" : flag)
+                .append(" 默认=").append(defText)
+                .append(" parses t0=").append(counts[0])
+                .append(" t1=").append(counts[1])
+                .append(" t2=").append(counts[2])
+                .append(" t3=").append(counts[3])
+                .append(" t4=").append(counts[4]);
+        if (only != null) sb.append(" 指定=").append(only.getName())
+                .append("(t").append(only.getType()).append(")");
+        sb.append("\n候选顺序:");
+        boolean first = true;
+        for (String key : jx.keySet()) {
+            if (!first) sb.append(">");
+            sb.append(key.split("\u0001")[0]);
+            first = false;
+        }
+        for (ParseBean b : extBeans) {
+            if (!first) sb.append(">");
+            sb.append(b.getName()).append("(t").append(b.getType()).append(")");
+            first = false;
+        }
+        if (first) sb.append("无");
+        return sb.toString();
     }
 
     /** 同名解析器不互相覆盖：键带序号，显示名在 JsonParallel 剥回。 */

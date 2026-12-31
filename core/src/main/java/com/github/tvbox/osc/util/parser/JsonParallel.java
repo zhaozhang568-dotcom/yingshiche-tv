@@ -36,6 +36,9 @@ import okhttp3.Response;
  */
 public class JsonParallel {
 
+    /** 诊断版：上一轮每候选返回形态（host+path打码、无query/token）。 */
+    public static volatile String LAST_DIAG = "";
+
     private static final Set<Call> ACTIVE_CALLS = ConcurrentHashMap.newKeySet();
     private static final Set<Future<?>> ACTIVE_FUTURES = ConcurrentHashMap.newKeySet();
 
@@ -65,6 +68,8 @@ public class JsonParallel {
         List<Future<JSONObject>> futures = new ArrayList<>();
         JSONObject emptyResult = null;
         List<Call> calls = new ArrayList<>();
+        List<String> diagLines = java.util.Collections.synchronizedList(new ArrayList<>());
+        Set<String> diagDone = ConcurrentHashMap.newKeySet();
         try {
             for (final String jxName : jx.keySet()) {
                 final String parseUrl = jx.get(jxName);
@@ -90,12 +95,23 @@ public class JsonParallel {
                         try (Response response = call.execute()) {
                             String json = response.body() == null ? ""
                                     : BoundedBody.string(response.body());
-                            JSONObject result = Utils.jsonParse(url, json);
+                            JSONObject result = null;
+                            String diagErr = "";
+                            try { result = Utils.jsonParse(url, json); }
+                            catch (Throwable e) {
+                                diagErr = " 非JSON:" + e.getClass().getSimpleName();
+                            }
+                            diagLines.add(diagLine(jxName.split("\u0001")[0],
+                                    response.code(), json, result, url) + diagErr);
+                            diagDone.add(jxName);
                             if (result != null) result.put("jxFrom",
                                     jxName.split("\u0001")[0]);
                             return result;
                         }
                     } catch (Throwable th) {
+                        diagLines.add(jxName.split("\u0001")[0]
+                                + " 异常:" + th.getClass().getSimpleName());
+                        diagDone.add(jxName);
                         return null;
                     } finally {
                         if (call != null) ACTIVE_CALLS.remove(call);
@@ -120,8 +136,11 @@ public class JsonParallel {
                 // 继续等别的候选，不让垃圾抢赢取消真正的 4K。
                 // 本机 /proxy 空壳（如 12360）例外认长度，但要 TCP 就绪。
                 if (result != null && result.length() > 0) {
-                    if (isWinner(result.optString("url", ""), url))
+                    if (isWinner(result.optString("url", ""), url)) {
+                        LAST_DIAG = buildDiag(jx, diagLines, diagDone,
+                                result.optString("jxFrom", ""));
                         return result;
+                    }
                     if (emptyResult == null) emptyResult = result;
                 }
             }
@@ -140,8 +159,97 @@ public class JsonParallel {
             }
             executor.shutdownNow();
         }
+        LAST_DIAG = buildDiag(jx, diagLines, diagDone, "");
         if (emptyResult != null) return emptyResult;
         return new JSONObject();
+    }
+
+
+    private static String buildDiag(LinkedHashMap<String, String> jx,
+                                    List<String> lines, Set<String> done,
+                                    String winner) {
+        StringBuilder sb = new StringBuilder();
+        synchronized (lines) {
+            for (String line : lines) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append(line);
+            }
+        }
+        for (String name : jx.keySet()) {
+            if (!done.contains(name)) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append(name.split("\u0001")[0]).append(" 未返回/被取消");
+            }
+        }
+        if (sb.length() > 0) sb.append("\n");
+        sb.append("赢家:").append(winner == null || winner.isEmpty()
+                ? "无" : winner);
+        return sb.toString();
+    }
+
+    /** 一候选诊断行：只露返回url的host+path形态（长段打码、去query），
+     *  绝不露接口地址、query与token。 */
+    private static String diagLine(String name, int http, String json,
+                                   JSONObject result, String pageUrl) {
+        String rawUrl = "";
+        try {
+            JSONObject raw = new JSONObject(json == null ? "" : json);
+            rawUrl = raw.optString("url", "").trim();
+            if (rawUrl.isEmpty()) {
+                JSONObject data = raw.optJSONObject("data");
+                if (data != null) rawUrl = data.optString("url", "").trim();
+            }
+        } catch (Throwable ignored) {}
+        String u = result == null ? "" : result.optString("url", "").trim();
+        String verdict;
+        if (u.isEmpty()) verdict = rawUrl.isEmpty() ? "空" : "被判空";
+        else if (u.equals(pageUrl)) verdict = "等于页面";
+        else if (isLoopbackProxy(u))
+            verdict = "12360tcp=" + (tcpReady(u) ? "通" : "不通");
+        else verdict = u.length() > 40 ? "可赢" : "短<=40";
+        StringBuilder sb = new StringBuilder();
+        sb.append(name).append(" http").append(http).append(" ")
+                .append(hostPath(rawUrl.isEmpty() ? u : rawUrl))
+                .append(" len=").append((rawUrl.isEmpty() ? u : rawUrl).length());
+        if (result != null) {
+            sb.append(" parse=").append(result.has("parse")
+                            ? String.valueOf(result.optInt("parse", -1)) : "-")
+                    .append(" jx=").append(result.has("jx")
+                            ? String.valueOf(result.optInt("jx", -1)) : "-");
+            String format = result.optString("format", "").trim();
+            if (!format.isEmpty() && format.length() <= 12)
+                sb.append(" format=").append(format);
+            String code = result.optString("code", "").trim();
+            if (!code.isEmpty() && code.length() <= 12)
+                sb.append(" code=").append(code);
+        }
+        sb.append(" ").append(verdict);
+        return sb.toString();
+    }
+
+    static String hostPath(String u) {
+        if (u == null || u.trim().isEmpty()) return "(空)";
+        try {
+            java.net.URI uri = new java.net.URI(u.trim());
+            String host = uri.getHost();
+            if (host == null) return "(无host)";
+            StringBuilder sb = new StringBuilder(host);
+            if (uri.getPort() > 0) sb.append(":").append(uri.getPort());
+            String path = uri.getPath();
+            if (path != null && !path.isEmpty() && !"/".equals(path)) {
+                for (String seg : path.split("/")) {
+                    if (seg.isEmpty()) continue;
+                    sb.append("/");
+                    if (seg.length() > 16) {
+                        int dot = seg.lastIndexOf('.');
+                        sb.append("***");
+                        if (dot > 0 && seg.length() - dot <= 6)
+                            sb.append(seg.substring(dot));
+                    } else sb.append(seg);
+                }
+            }
+            return sb.toString();
+        } catch (Throwable e) { return "(形态异常)"; }
     }
 
     /** 赢家判定：url 长度 >40（默影视口径）且不等于页面地址；
