@@ -186,9 +186,24 @@ public class DefaultConfig {
     }
 
     public static String checkReplaceProxy(String urlOri) {
+        if (urlOri == null) return null;
         if (urlOri.startsWith("proxy://"))
             return urlOri.replace("proxy://", ControlManager.get().getAddress(true) + "proxy?");
+        // 聚合解析/JAR 常把别家壳本地代理端口写死（如 127.0.0.1:12360/proxy?do=...），
+        // 本壳代理在 RemoteServer.serverPort（默认 9978），不换端口播放器连不上直接失败。
+        java.util.regex.Matcher m = LOCAL_PROXY.matcher(urlOri);
+        if (m.matches())
+            return ControlManager.get().getAddress(true) + "proxy?" + m.group(1);
         return urlOri;
+    }
+
+    private static final Pattern LOCAL_PROXY = Pattern.compile(
+            "https?://(?:127\\.0\\.0\\.1|localhost)(?::\\d+)?/proxy\\?(.*)",
+            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
+    /** 是否本机代理地址（proxy:// 或写死端口的 127.0.0.1/localhost /proxy?）。 */
+    public static boolean isLocalProxy(String url) {
+        return url != null && (url.startsWith("proxy://") || LOCAL_PROXY.matcher(url).matches());
     }
 
     private static final List<String> NO_AD_KEYWORDS = Arrays.asList(
