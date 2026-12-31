@@ -1947,15 +1947,24 @@ public class MainActivity extends TvActivity {
         lastPosterKey = (TextUtils.isEmpty(v.sourceKey) ? sourceKey : v.sourceKey)
                 + "|" + v.id;
         String sk = TextUtils.isEmpty(v.sourceKey) ? sourceKey : v.sourceKey;
-        if (Ui.isFolder(v)) {
-            openFolder(v, pos);
-            return;
-        }
         if (Ui.isActionItem(v, sk)) {
             Ui.handleAction(this, v, sk, this::loadCurrentCategory, focusView);
             return;
         }
-        // 点剧直进详情（长按快搜保留）；海报/横幅/右侧小卡共用此入口。
+        String catName = categoryIndex >= 0 && categoryIndex < categories.size()
+                ? categories.get(categoryIndex).name : "";
+        if (folderTitle != null && !folderTitle.isEmpty()
+                && Ui.isDoubanRecommend(sk, folderTitle)) catName = folderTitle;
+        // 豆瓣荐片保持搜索：条目带 folder 标签，必须先于下钻判定；
+        // 其他站源点剧直进详情（长按快搜保留）。
+        if (Ui.isDoubanRecommendItem(v, sk, catName)) {
+            startActivity(Ui.doubanSearchIntent(this, v.name));
+            return;
+        }
+        if (Ui.isFolder(v)) {
+            openFolder(v, pos);
+            return;
+        }
         startActivity(Ui.detailIntent(this, sk, v.id, v.name, v.pic));
     }
 

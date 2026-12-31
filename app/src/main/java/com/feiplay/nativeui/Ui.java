@@ -178,6 +178,60 @@ final class Ui {
         }
     }
 
+    /** 豆瓣荐片判定：分类名或站源名/键带豆瓣荐片字样。这类条目本身
+     *  不是可播站源，点片走全站搜索找源，不进详情。 */
+    static boolean isDoubanRecommend(String sourceKey, String categoryName) {
+        String cat = categoryName == null ? "" : categoryName;
+        if (cat.contains("豆瓣") || cat.contains("荐片")) return true;
+        String key = sourceKey == null ? "" : sourceKey;
+        if (key.toLowerCase(java.util.Locale.ROOT).contains("douban")
+                || key.contains("豆瓣") || key.contains("荐片")) return true;
+        try {
+            com.github.tvbox.osc.bean.SourceBean bean =
+                    com.github.tvbox.osc.api.ApiConfig.get().getSource(sourceKey);
+            String beanName = bean == null || bean.getName() == null
+                    ? "" : bean.getName();
+            return beanName.contains("豆瓣") || beanName.contains("荐片");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 豆瓣荐片条目级判定兜底：聚合接口里站源名不带豆瓣字样时，靠
+     *  豆瓣图床封面/tag，或 folder 标签+评分备注识别伪条目；子分类/
+     *  开关卡不是影片，照常下钻/执行。 */
+    static boolean isDoubanRecommendItem(
+            com.github.tvbox.osc.bean.Movie.Video v,
+            String sourceKey, String categoryName) {
+        if (v == null) return false;
+        String nm = v.name == null ? "" : v.name.trim();
+        if (nm.contains("开关") || nm.contains("筛选")
+                || nm.equals("热门电影") || nm.equals("热播剧集")
+                || nm.equals("热门动漫") || nm.equals("热播综艺")
+                || nm.equals("豆瓣荐片") || nm.contains("荐片|")
+                || nm.contains("|荐片")) return false;
+        String nt = v.note == null ? "" : stripTags(v.note).trim();
+        if (nt.matches("^(共)?\\d+个(子)?分类.*")) return false;
+        if (isDoubanRecommend(sourceKey, categoryName)) return true;
+        String pic = v.pic == null ? "" : v.pic.toLowerCase(java.util.Locale.ROOT);
+        if (pic.contains("doubanio.com") || pic.contains("douban.com")) return true;
+        String tag = v.tag == null ? "" : v.tag.toLowerCase(java.util.Locale.ROOT);
+        if (tag.contains("douban")) return true;
+        if (isFolder(v)) {
+            String note = v.note == null ? "" : stripTags(v.note);
+            if (note.contains("评分") || note.contains("豆瓣")) return true;
+        }
+        return false;
+    }
+
+    /** 豆瓣荐片点片直接搜索片名找源。 */
+    static Intent doubanSearchIntent(Activity act, String name) {
+        Intent it = new Intent(act, SearchActivity.class);
+        it.putExtra("keyword", name == null ? "" : name.trim());
+        it.putExtra("allSources", true);
+        return it;
+    }
+
     static Intent detailIntent(Activity act, String sourceKey, String vodId,
                                String name, String pic) {
         boolean integration = Prefs.bool("tmdbIntegrationEnabled", true);
