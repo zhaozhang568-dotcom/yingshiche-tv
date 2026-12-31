@@ -767,6 +767,10 @@ public class JarLoader {
         }
     }
 
+    public int proxyMethodCount() {
+        return proxyMethods.size();
+    }
+
     public Object[] proxyInvoke(Map<String, String> params) {
         String siteKey = params == null ? null : params.get("siteKey");
         if (!TextUtils.isEmpty(siteKey)) {
