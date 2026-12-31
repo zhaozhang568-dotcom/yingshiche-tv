@@ -739,19 +739,13 @@ final class PlayResolve {
         }
         if (stage != null) stage.onStage("json");
         final String parserPlayUrl = playUrl;
-        // 官源对齐手机：jx / VIP flag 只跑接口默认解析器，默认是聚合
-        // (type4) 时按 flag 筛候选；不再全部 type1 无筛选抢答，免得
-        // 不匹配 flag 的死空壳先回赢下、喂播放器出错还重解析同一赢家。
+        // 回原版调度：jx / VIP flag 官源也跑源 playUrl + 全部 type1
+        // 并发抢答、type2/3 插件随后、全失败全部 type0 嗅探；接口
+        // 默认解析器只作排序（排第一），不作唯一。默认 type0 或无
+        // 默认时 JSON 段照跑，不再跳过直落嗅探。二段嗅探、12360
+        // 豁免、完整头、失败排除换候选保留。
         final boolean userJxList = result.optInt("jx", 0) == 1
                 || (origPlayUrl.isEmpty() && isVipFlag(flag));
-        ParseBean defParse = null;
-        if (userJxList) {
-            try { defParse = ApiConfig.get().getDefaultParse(); }
-            catch (Throwable ignored) {}
-        }
-        final ParseBean onlyParser = userJxList ? defParse : null;
-        final boolean skipJson = userJxList
-                && (defParse == null || defParse.getType() == 0);
         // 指定 type0 解析器的前缀在 JSON 段叫「源解析」、嗅探段是首候选，
         // 两段成功都记指定解析器名，不记「源解析」。
         final String sniffFirstName = TextUtils.isEmpty(specifiedName)
@@ -767,7 +761,7 @@ final class PlayResolve {
                 startSniff(activity, main, token, resolved,
                         pageUrl, parserPlayUrl, mainHeaders, click,
                         sourceKey, interactive, stage, urlHeaders,
-                        sniffFirstName, userJxList, flag, onlyParser, cb);
+                        sniffFirstName, userJxList, flag, null, cb);
                 return;
             }
             // 完整请求头：源头打底、解析返回的头覆盖（含 Cookie）
@@ -792,7 +786,7 @@ final class PlayResolve {
                 else startSniff(activity, main, token, resolved,
                         pageUrl, parserPlayUrl, mainHeaders, click,
                         sourceKey, interactive, stage, urlHeaders,
-                        sniffFirstName, userJxList, flag, onlyParser, cb);
+                        sniffFirstName, userJxList, flag, null, cb);
             };
             if (isSecondStage(parsedRaw, parsedUrl)) {
                 // 原始 JSON 带 parse/jx：照手机二段嗅探，解析页 =
@@ -851,18 +845,14 @@ final class PlayResolve {
             });
         };
         final String attemptUrl = url;
-        final String attemptPlayUrl = parserPlayUrl;
+        // 指定 type0 解析器时其网页前缀不作 JSON 候选（嗅探段首候选）；
+        // 其余源 playUrl 前缀照原版作一条 type1 候选，官源同理。
+        final String attemptPlayUrl = userJxList
+                && !TextUtils.isEmpty(specifiedName) ? "" : parserPlayUrl;
         attemptRef[0] = () -> {
             attempts[0]++;
-            if (skipJson) {
-                jsonCb.onResult(null, null, null, null);
-            } else if (userJxList) {
-                jsonParse(main, token, attemptUrl, "", onlyParser, flag,
-                        excluded, jsonCb);
-            } else {
-                jsonParse(main, token, attemptUrl, attemptPlayUrl, null, "",
-                        excluded, jsonCb);
-            }
+            jsonParse(main, token, attemptUrl, attemptPlayUrl, null, flag,
+                    excluded, jsonCb);
         };
         attemptRef[0].run();
     }
@@ -1107,9 +1097,17 @@ final class PlayResolve {
                     && !excluded.contains("源解析"))
                 jx.put("源解析", playUrl);
             try {
+                // 回原版调度：全部 type1 并发、type2/3 随后逐个试；
+                // 默认解析器只排第一，不作唯一、不按 flag 筛。
                 List<ParseBean> beans = ApiConfig.get().getParseBeanList();
-                if (beans != null) for (ParseBean bean : beans) {
-                    if (bean == null) continue;
+                ParseBean def = null;
+                try { def = ApiConfig.get().getDefaultParse(); }
+                catch (Throwable ignored) {}
+                List<ParseBean> ordered = new ArrayList<>();
+                if (def != null) ordered.add(def);
+                if (beans != null) for (ParseBean bean : beans)
+                    if (bean != null && bean != def) ordered.add(bean);
+                for (ParseBean bean : ordered) {
                     if (excluded.contains(bean.getName())) continue;
                     if (bean.getType() == 1) {
                         String u = bean.getUrl();
@@ -1294,28 +1292,14 @@ final class PlayResolve {
             List<ParseBean> beans = ApiConfig.get().getParseBeanList();
             ParseBean def = null;
             try { def = ApiConfig.get().getDefaultParse(); } catch (Throwable ignored) {}
+            // 回原版调度：全部 type0 都嗅探，默认 type0 只排第一，
+            // 不按 flag 筛、不因无默认只剩裸页面。onlyParser 已不用，
+            // 保留参数免动调用签名。
             List<ParseBean> ordered = new ArrayList<>();
-            if (userJxList && onlyParser != null && onlyParser.getType() == 0) {
-                ordered.add(onlyParser);
-            } else if (userJxList && onlyParser == null) {
-                // 无默认解析器：照手机 Parser() 只嗅探裸页面
-            } else if (userJxList) {
-                // 默认 type1/2/3/4 的 JSON 段没成：嗅探只留 flag 匹配的
-                // type0（无匹配用全部 type0，照手机 superParse 口径）
-                List<ParseBean> matched = new ArrayList<>();
-                List<ParseBean> all = new ArrayList<>();
-                if (beans != null) for (ParseBean bean : beans) {
-                    if (bean == null || bean.getType() != 0) continue;
-                    all.add(bean);
-                    if (parserMatchesFlag(bean, flag)) matched.add(bean);
-                }
-                ordered.addAll(matched.isEmpty() ? all : matched);
-            } else {
-                if (def != null && def.getType() == 0) ordered.add(def);
-                if (beans != null) for (ParseBean bean : beans) {
-                    if (bean != null && bean.getType() == 0 && bean != def)
-                        ordered.add(bean);
-                }
+            if (def != null && def.getType() == 0) ordered.add(def);
+            if (beans != null) for (ParseBean bean : beans) {
+                if (bean != null && bean.getType() == 0 && bean != def)
+                    ordered.add(bean);
             }
             for (ParseBean bean : ordered) {
                 String prefix = bean.getUrl();
