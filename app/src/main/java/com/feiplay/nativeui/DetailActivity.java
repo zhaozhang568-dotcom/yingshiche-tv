@@ -6207,7 +6207,7 @@ public class DetailActivity extends TvActivity {
                         startPlayback(alt.url, alt.headers, ep);
                         showParseFrom(alt.from);
                         String diag = PlayResolve.diagSnapshot();
-                        statusTv.setMaxLines(14);
+                        statusTv.setMaxLines(18);
                         statusTv.setEllipsize(null);
                         statusTv.setText(lastPlayerReject + "，换候选:"
                                 + (TextUtils.isEmpty(alt.from) ? "?" : alt.from)
@@ -7051,13 +7051,13 @@ public class DetailActivity extends TvActivity {
                         if (generation != playGeneration) return;
                         if (stage != null && stage.startsWith("diag:")) {
                             lastParseDiag = stage.substring(5);
-                            statusTv.setMaxLines(14);
+                            statusTv.setMaxLines(18);
                             statusTv.setEllipsize(null);
                             statusTv.setText(lastParseDiag);
                         } else if ("json".equals(stage))
                             statusTv.setText("正在网页解析「" + ep.name + "」…");
                         else if ("sniff".equals(stage)) {
-                            statusTv.setMaxLines(14);
+                            statusTv.setMaxLines(18);
                             statusTv.setEllipsize(null);
                             statusTv.setText("正在网页嗅探「" + ep.name + "」…"
                                     + (lastParseDiag.isEmpty() ? ""
@@ -7079,7 +7079,7 @@ public class DetailActivity extends TvActivity {
                             rollback.run();
                             String msg = TextUtils.isEmpty(error)
                                     ? "没拿到播放地址，换线路试试" : error;
-                            statusTv.setMaxLines(14);
+                            statusTv.setMaxLines(18);
                             statusTv.setEllipsize(null);
                             statusTv.setText(msg + (lastParseDiag.isEmpty()
                                     ? "" : "\n" + lastParseDiag));
