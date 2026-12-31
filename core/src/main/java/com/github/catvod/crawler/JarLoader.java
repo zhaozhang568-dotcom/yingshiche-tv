@@ -45,6 +45,9 @@ public class JarLoader {
     // 当前主 jar 的内容键（contentNamed 的 md5 文件名）：切接口时主 jar 换了，
     // 爬虫缓存键必须跟着换，否则同站源 key 会复用旧 jar 的爬虫类。
     private volatile String mainContentKey = MAIN_KEY;
+    // 诊断：最近一次 proxyInvoke 试了哪些 jar、各自回什么码，
+    // 失败提示里显示，分清主 jar 没加载还是不认 do= 动作。
+    private volatile String lastProxyDiag = "";
 
     public boolean load(String cache) {
         File file = FileUtils.contentNamed(new File(cache), jarDir());
@@ -388,28 +391,54 @@ public class JarLoader {
         // 错误码结果（某 jar 不认 do= 动作回 404）不能截断：继续试其余 jar，
         // 全失败才回第一个错误。站源 jar 先试、recent 次之、其余兜底。
         Object[] error = null;
+        StringBuilder diag = new StringBuilder();
         java.util.LinkedHashSet<String> tried = new java.util.LinkedHashSet<>();
         String siteKey = params == null ? null : params.get("siteKey");
         if (!TextUtils.isEmpty(siteKey)) {
             String key = siteJarKeys.get(siteKey);
             if (key != null && tried.add(key)) {
                 Object[] result = proxyInvoke(proxyMethods.get(key), params);
-                if (result != null && !isProxyError(result)) return result;
+                diag.append(shortKey(key)).append('=').append(resultCode(result)).append(';');
+                if (result != null && !isProxyError(result)) { lastProxyDiag = diag.toString(); return result; }
                 if (result != null && error == null) error = result;
             }
         }
         if (tried.add(recent)) {
             Object[] result = proxyInvoke(proxyMethods.get(recent), params);
-            if (result != null && !isProxyError(result)) return result;
+            diag.append(shortKey(recent)).append('=').append(resultCode(result)).append(';');
+            if (result != null && !isProxyError(result)) { lastProxyDiag = diag.toString(); return result; }
             if (result != null && error == null) error = result;
         }
         for (Map.Entry<String, Method> entry : proxyMethods.entrySet()) {
             if (!tried.add(entry.getKey())) continue;
             Object[] result = proxyInvoke(entry.getValue(), params);
-            if (result != null && !isProxyError(result)) return result;
+            diag.append(shortKey(entry.getKey())).append('=').append(resultCode(result)).append(';');
+            if (result != null && !isProxyError(result)) { lastProxyDiag = diag.toString(); return result; }
             if (result != null && error == null) error = result;
         }
+        lastProxyDiag = diag.toString();
         return error;
+    }
+
+    private static String shortKey(String key) {
+        if (key == null) return "null";
+        return key.length() > 8 ? key.substring(0, 8) : key;
+    }
+
+    private static String resultCode(Object[] result) {
+        if (result == null) return "null";
+        if (result.length > 0 && result[0] instanceof Number)
+            return String.valueOf(((Number) result[0]).intValue());
+        return "ok";
+    }
+
+    /** 诊断行：代理方法/加载器数、recent、主 jar 内容键、最近试 jar 结果。 */
+    public String proxyDiag() {
+        return "jar代理 methods=" + proxyMethods.size()
+                + " loaders=" + loaders.size()
+                + " recent=" + shortKey(recent)
+                + " main=" + shortKey(mainContentKey)
+                + " 试=" + lastProxyDiag;
     }
 
     private static boolean isProxyError(Object[] result) {

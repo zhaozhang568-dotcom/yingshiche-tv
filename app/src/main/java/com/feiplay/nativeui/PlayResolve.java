@@ -512,10 +512,9 @@ final class PlayResolve {
             cb.onDone(null, "解析失败", false);
             return;
         }
-        // 登记当前站源：本地代理 proxyLocal 靠它拿 siteKey 找对应爬虫，
-        // 不登记聚合解析的 do= 动作落不到正确 jar/py 上（代理回 404）。
-        if (!TextUtils.isEmpty(sourceKey))
-            ApiConfig.get().setCurrentPlaySourceKey(sourceKey);
+        // 不登记当前站源：壳子 1.6.4 全仓无人调 setCurrentPlaySourceKey，
+        // 聚合解析 do= 动作走默认 jar 路（recent/主 jar）才接得住；
+        // 登记后 proxyLocal 改走 type3 站源爬虫先行，run92 仍 404。
         Resolved resolved = new Resolved();
         Map<String, String> mainHeaders = headers(result);
         resolved.qualities.addAll(qualities(result, mainHeaders));

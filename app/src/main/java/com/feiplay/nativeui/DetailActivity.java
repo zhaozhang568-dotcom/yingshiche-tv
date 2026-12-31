@@ -8018,6 +8018,11 @@ public class DetailActivity extends TvActivity {
             if (sb.length() > 0) sb.append(" | ");
             sb.append(PlayResolve.describeUrl(currentPlayUrl, currentPlayHeaders));
         }
+        String proxyDiag = ApiConfig.get().proxyDiag();
+        if (!proxyDiag.isEmpty()) {
+            if (sb.length() > 0) sb.append(" | ");
+            sb.append(proxyDiag);
+        }
         return " [诊断 " + (sb.length() == 0 ? "未起播/无解析赢家" : sb) + "]";
     }
 

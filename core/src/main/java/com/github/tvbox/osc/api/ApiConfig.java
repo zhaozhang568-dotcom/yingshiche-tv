@@ -2056,10 +2056,9 @@ public class ApiConfig {
         SourceBean source = getCurrentProxySource(param);
         String api = source.getApi();
 
+        // siteKey 只认参数自带（照壳子 1.6.4）：不拿登记的当前站源
+        // 兜底路由，聚合 do= 动作走默认 jar 路，不先过 type3 爬虫。
         String siteKey = param.get("siteKey");
-        // 登记的当前站源只作本地路由判断，不塞进 param 喂 jar：
-        // 壳子原版不带 siteKey，jar 收到陌生 siteKey 可能回 404。
-        if (TextUtils.isEmpty(siteKey)) siteKey = currentPlaySourceKey;
         String action = param.get("do");
 
         // 带 siteKey 的 py/js 请求按该站点自己的爬虫处理，直播的 do=py&siteKey=xx 不能落到点播爬虫上
@@ -2203,6 +2202,11 @@ public class ApiConfig {
         if (TextUtils.isEmpty(siteKey)) siteKey = currentPlaySourceKey;
         SourceBean sourceBean = TextUtils.isEmpty(siteKey) ? null : getSource(siteKey);
         return sourceBean == null ? ApiConfig.get().getHomeSourceBean() : sourceBean;
+    }
+
+    /** 诊断：jar 代理加载状态（失败提示用）。 */
+    public String proxyDiag() {
+        try { return jarLoader().proxyDiag(); } catch (Throwable th) { return ""; }
     }
 
     public void setCurrentPlaySourceKey(String sourceKey) {
