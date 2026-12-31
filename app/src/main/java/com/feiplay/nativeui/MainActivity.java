@@ -1955,14 +1955,7 @@ public class MainActivity extends TvActivity {
             Ui.handleAction(this, v, sk, this::loadCurrentCategory, focusView);
             return;
         }
-        // Koh 定：首页选剧点剧全部直接进全站搜索（拿片名搜各站源，
-        // 同长按快搜），不进详情；海报/横幅/右侧小卡共用此入口。
-        if (!TextUtils.isEmpty(v.name)) {
-            Intent it = new Intent(this, SearchActivity.class);
-            it.putExtra("keyword", v.name);
-            startActivity(it);
-            return;
-        }
+        // 点剧直进详情（长按快搜保留）；海报/横幅/右侧小卡共用此入口。
         startActivity(Ui.detailIntent(this, sk, v.id, v.name, v.pic));
     }
 
