@@ -9038,6 +9038,7 @@ public class SettingsActivity extends TvActivity {
         rows.add(new Row("v" + appVersionName() + " 电视版", "2027-01-01", null));
         // 更新日志清零：旧记录全部删除，从本版开始只写更新、修复、版本提升。
         String[] items = {
+                "更新：设置主题与外观新增桌面图标样式，九款可选（经典彩环、深海影院、曜石金、樱粉、青瓷绿、落日橙、紫夜星空、奶白极简、中国红），默认保持原图标，切换不丢登录",
                 "修复：接口验证失败不再锁定设置。进设置时验证一次，账号失效会提示验证失败并回到登录页重新登录；离线或超时不会被踢，设置照常能用",
                 "版本提升：电视版 v1.8.1，32 位与 64 位分包",
                 "版本提升：电视版 v1.8.0",
@@ -10078,6 +10079,24 @@ public class SettingsActivity extends TvActivity {
                             }
                             backToRightList();
                         })));
+        int iconStyle = YscLauncherIcon.current(this);
+        rows.add(new Row("桌面图标", YscLauncherIcon.NAMES[iconStyle] + " ›", () ->
+                showChoice("桌面图标", YscLauncherIcon.NAMES, iconStyle, pick -> {
+                    boolean ok = YscLauncherIcon.apply(this, pick);
+                    backToRightList();
+                    if (ok) setStatus("桌面图标：" + YscLauncherIcon.NAMES[pick]
+                            + "，回桌面稍等刷新；应用可能重启一次，登录不丢。");
+                    else themeSaveFailed();
+                })).choices(YscLauncherIcon.NAMES, iconStyle, pick -> {
+                    if (!YscLauncherIcon.apply(this, pick)) {
+                        themeSaveFailed();
+                        rebuildKeepFocus("主题与外观");
+                        return;
+                    }
+                    setStatus("桌面图标：" + YscLauncherIcon.NAMES[pick]
+                            + "，回桌面稍等刷新；应用可能重启一次，登录不丢。");
+                }));
+        rows.get(rows.size() - 1).choiceIdx = iconStyle;
         boolean focusPink = "PINK".equals(currentThemeConfig().optString("focusStyle", "WHITE"));
         rows.add(new Row("焦点样式", (focusPink ? "粉框" : "白框") + " ›", () ->
                 showChoice("焦点样式", new String[]{"白框", "粉框"},
