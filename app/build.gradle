@@ -6,8 +6,8 @@ def keystorePath = providers.gradleProperty('feiplayKeystore').getOrElse(System.
 def storePass = System.getenv('FEIPLAY_STORE_PASSWORD') ?: (System.getenv('RELEASE_STORE_PASSWORD') ?: '')
 def keyPass = System.getenv('FEIPLAY_KEY_PASSWORD') ?: (System.getenv('RELEASE_KEY_PASSWORD') ?: storePass)
 def keyAliasName = System.getenv('FEIPLAY_KEY_ALIAS') ?: (System.getenv('RELEASE_KEY_ALIAS') ?: 'androiddebugkey')
-// 影视车 TV：32+64 合一包，在线更新只发一包不用选架构
-def feiplayAbi = 'arm64-v8a'
+// 影视车 TV：只出 32 位包（去 arm64，jar 按 APK lib 选 Rust 架构）
+def feiplayAbi = 'armeabi-v7a'
 def otherAbi = 'armeabi-v7a'
 
 android {
@@ -21,8 +21,8 @@ android {
         versionName '1.8.0'
         multiDexEnabled true
         missingDimensionStrategy 'playbackEngine', 'media3'
-        // 主包只打 64 位；32 位单独出包，不混在一个包里
-        ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }
+        // 只打 32 位：包内无 lib/arm64-v8a，jar 才会下 32 位 Rust 库
+        ndk { abiFilters 'armeabi-v7a' }
     }
     signingConfigs {
         if (keystorePath) {
