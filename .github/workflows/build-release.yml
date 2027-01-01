@@ -91,4 +91,6 @@ jobs:
           cp "$APK" "$OUT"
           VERSION=$(grep -m1 -E "versionName '[0-9]+\.[0-9]+\.[0-9]+'" app/build.gradle | sed -E "s/.*versionName '([0-9.]+)'.*/\1/")
           gh release create "release-${GITHUB_RUN_NUMBER}" "$OUT" --title "影视车TV正式版 $VERSION（构建 ${GITHUB_RUN_NUMBER}）" --notes "版本 $VERSION，构建 ${GITHUB_RUN_NUMBER}，适用：电视端。update-target: tv
+          更新：32 位电视包，官源解析直达播放。
+          修复：去掉诊断信息上屏与探针等待，播放前不再先报东西。
           应用内在线更新下载此包覆盖安装；同版本号的构建不会重复提醒。32 位包。"
