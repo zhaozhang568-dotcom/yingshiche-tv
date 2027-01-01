@@ -1,6 +1,8 @@
 package com.github.catvod.crawler;
 
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.pm.ApplicationInfo;
 import android.os.Environment;
 import android.text.TextUtils;
 import android.util.Log;
@@ -504,10 +506,11 @@ public class JarLoader {
         }
     }
 
-    /** 解 jar 内 lib/<本机主 ABI>/*.so 到 jarDir/<jar名>_lib 并返回该目录；
-     *  jar 里只有别的架构 .so 时记日志明说（32 位包装 arm64-only jar 无声失败）。 */
+    /** 照影视仓：jar 内 lib/<本机主 ABI>/*.so 直接解到 cacheDir/jar，
+     *  DexClassLoader 的 native 搜索路径也并入同一目录（不再用 _lib 子目录），
+     *  jar 按相对路径找下载的 executable/.so 时不差一层。 */
     private String extractJarNativeLibs(File file, File dir) {
-        File outDir = new File(dir, file.getName() + "_lib");
+        File outDir = dir;
         try {
             String[] abis = android.os.Build.SUPPORTED_ABIS;
             boolean anySo = false, matched = false;
@@ -563,6 +566,7 @@ public class JarLoader {
             }
             diag.append(" 本机匹配=").append(matchedNames.isEmpty()
                     ? "无" : String.join(",", matchedNames));
+            diag.append(" native=cache/jar spiderPkg=com.fongmi.android.tv");
             lastLibDiag = diag.toString();
         } catch (Throwable th) {
             Log.i(TAG, "extract jar native libs failed: " + th.getMessage());
@@ -658,6 +662,26 @@ public class JarLoader {
         }
     }
 
+    /** 照影视仓给 spider.init 的 Context：包名伪装成影视仓的
+     *  com.fongmi.android.tv，其余（cache/files/服务）全走本壳真实 Context，
+     *  jar 里按包名判断的下载/启动条件才对得上。 */
+    private static Context spiderContext() {
+        Context base = App.getInstance();
+        return new ContextWrapper(base) {
+            @Override public String getPackageName() {
+                return "com.fongmi.android.tv";
+            }
+            @Override public String getOpPackageName() {
+                return "com.fongmi.android.tv";
+            }
+            @Override public ApplicationInfo getApplicationInfo() {
+                ApplicationInfo info = new ApplicationInfo(super.getApplicationInfo());
+                info.packageName = "com.fongmi.android.tv";
+                return info;
+            }
+        };
+    }
+
     public Spider getSpider(String key, String api, String ext, String jar) {
         key = key == null ? "" : key;
         api = api == null ? "" : api;
@@ -691,7 +715,7 @@ public class JarLoader {
                 Spider spider = (Spider) loader.loadClass("com.github.catvod.spider." + className(api)).newInstance();
                 spider.siteKey = key;
                 spider.initApi(new SpiderApi());
-                spider.init(App.getInstance(), ext);
+                spider.init(spiderContext(), ext);
                 if (gen != generation) {
                     spider.destroy();
                     return new SpiderNull();
