@@ -70,6 +70,11 @@ final class YscLauncherIcon {
                         PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                         PackageManager.DONT_KILL_APP);
             }
+            // 自检：新入口必须真启用、其余真停用，否则如实报失败，
+            // 不让设置里显示已切换、桌面却还是旧入口。
+            int state = pm.getComponentEnabledSetting(
+                    new ComponentName(ctx.getPackageName(), COMPONENTS[pick]));
+            if (state != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return false;
             Hawk.put(KEY, pick);
             return true;
         } catch (Throwable e) {
