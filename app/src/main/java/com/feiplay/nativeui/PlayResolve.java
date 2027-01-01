@@ -791,7 +791,22 @@ final class PlayResolve {
 
     static String attachSiteKey(String url, String sourceKey) {
         if (TextUtils.isEmpty(url)) return url;
-        url = fallbackLoopbackProxy(url);
+        // 本机 /proxy（如 JAR 12360）原样交付：不改口本壳 9978
+        // （jar Proxy 不认 do=，改口只会 404），不加 siteKey。
+        // 只有 proxy:// 归一出的本壳 9978 地址才补 siteKey。
+        try {
+            URI u0 = new URI(url);
+            String h0 = u0.getHost();
+            String p0 = u0.getPath();
+            boolean lb0 = "127.0.0.1".equals(h0)
+                    || "localhost".equalsIgnoreCase(h0)
+                    || "::1".equals(h0);
+            if (lb0 && p0 != null
+                    && (p0.endsWith("/proxy") || p0.contains("/proxy/"))
+                    && u0.getPort() > 0
+                    && u0.getPort() != com.github.tvbox.osc.server.RemoteServer.serverPort)
+                lastFallbackDiag = "最终端口=" + u0.getPort() + "（原样）";
+        } catch (Throwable ignored) {}
         if (TextUtils.isEmpty(sourceKey)) return url;
         try {
             URI uri = new URI(url);
@@ -833,20 +848,15 @@ final class PlayResolve {
                     || "::1".equals(host);
         } catch (Throwable ignored) {}
         if (!loopback) { cb.onResult(true); return; }
-        // 别家本机 /proxy（如 JAR 12360）只做 TCP 就绪判定：
-        // 只连不发 HTTP、不烧地址；没监听就不是赢家，落兜底换路，
-        // 不再原样喂 EXO 吃连接拒绝。本壳 9978 仍 HTTP 探活。
+        // 别家本机 /proxy（如 JAR 12360）绕过探针门，原样喂播放器
+        // 当门槛：探针拒掉只会误落嗅探/9978 错门，诊断行仍显示
+        // 12360tcp 通/不通。本壳 9978 仍 HTTP 探活。
         try {
             URI uri = new URI(url);
             String path = uri.getPath();
             if (path != null && (path.endsWith("/proxy") || path.contains("/proxy/"))
                     && uri.getPort() != com.github.tvbox.osc.server.RemoteServer.serverPort) {
-                try {
-                    PARSE_POOL.execute(() -> {
-                        boolean ok = tcpReady(url);
-                        main.post(() -> { if (!token.cancelled()) cb.onResult(ok); });
-                    });
-                } catch (Throwable e) { cb.onResult(true); }
+                cb.onResult(true);
                 return;
             }
         } catch (Throwable ignored) {}
