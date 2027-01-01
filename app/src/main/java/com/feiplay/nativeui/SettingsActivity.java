@@ -138,6 +138,11 @@ public class SettingsActivity extends TvActivity {
     private long traktCodeExpiresAt;
     private volatile int traktPollGen; // 新登录/断开/销毁时递增，旧轮询自停
     private volatile boolean traktLoggingIn;
+    // 接口验证（照手机端）：进设置每进程只验一次，设置不锁定；
+    // 只有服务器有响应却拉不到站源才踢回登录，离线/超时不踢。
+    private static String sessionVerifiedUrl;
+    private static volatile boolean verifyChecking;
+    private boolean verifyFailedShowing;
     private volatile boolean traktSyncing;
     private LinearLayout shortSections;
     private TextView[] shortStatsTv;
@@ -302,6 +307,7 @@ public class SettingsActivity extends TvActivity {
         Ui.applyTheme();
         refreshSettingsPalette();
         buildUi();
+        maybeVerifyOnEnterSettings();
         int startIdx = 0;
         String pane = getIntent() == null ? null : getIntent().getStringExtra("pane");
         if (pane != null) {
@@ -339,6 +345,169 @@ public class SettingsActivity extends TvActivity {
                 setStatus(pendingStatus);
             maybeAutoBackup();
         });
+    }
+
+    private enum VerifyResult { Passed, Rejected, Unreachable }
+
+    /**
+     * 进设置验证一次（本进程内记住结果，不反复验、不在启动时验）：
+     * 只验登录生成的「影视车」接口，当前是本地/自定义接口时不触发。
+     * 设置不锁定，验证中、离线、超时都能正常用；只有服务器有响应却
+     * 拉不到站源（账号失效）才提示验证失败并踢回登录。
+     */
+    private void maybeVerifyOnEnterSettings() {
+        if (verifyChecking || verifyFailedShowing) return;
+        if (!YscLogin.isLoggedIn()) return;
+        String url = YscLogin.loginUrl();
+        if (url.isEmpty() || !isInternalCurrentApi(url)) return;
+        if (url.equals(sessionVerifiedUrl)) return;
+        verifyChecking = true;
+        new Thread(() -> {
+            VerifyResult result = verifyInternalApi(url);
+            verifyChecking = false;
+            if (result == VerifyResult.Rejected) {
+                main.post(() -> {
+                    if (!isFinishing() && !isDestroyed())
+                        showVerifyFailed();
+                });
+            } else {
+                // 通过或离线/超时不踢：本进程内不再重试，避免反复打扰
+                sessionVerifiedUrl = url;
+            }
+        }, "settings-verify").start();
+    }
+
+    /** 验证失败：只有「重新登录」一钮，返回键不绕过（照手机端不可取消弹窗）。 */
+    private void showVerifyFailed() {
+        verifyFailedShowing = true;
+        showForm(new String[0], null, new String[]{"重新登录"}, r -> {
+            verifyFailedShowing = false;
+            sessionVerifiedUrl = null;
+            try { Hawk.delete("settings_lock_verified_url"); }
+            catch (Throwable ignored) {}
+            YscLogin.logout();
+            // 回首页由登录检测弹登录框，登录完成照常等 4 秒强制刷新
+            finish();
+        });
+        TextView tv = Ui.text(this, "验证失败请重新登录", 16, Ui.TEXT);
+        LinearLayout.LayoutParams askLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        askLp.leftMargin = Ui.dp(this, ROW_TEXT_INSET_DP);
+        askLp.bottomMargin = Ui.dp(this, 16);
+        transientArea.addView(tv, 0, askLp);
+    }
+
+    /**
+     * 当前使用接口是不是登录生成的影视车接口（或其 urls 集合展开的接口）。
+     * 本地聚合（clan/file）与自定义站源都不算：那些状态下不触发验证。
+     */
+    private boolean isInternalCurrentApi(String loginUrl) {
+        try {
+            String current = Hawk.get(HawkConfig.API_URL, "");
+            if (current == null) current = "";
+            current = ApiLinkCrypto.decryptFromStorage(current.trim());
+            if (current.isEmpty()) return true;
+            if (current.equals(loginUrl)) return true;
+            String lower = current.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("clan://") || lower.startsWith("file://"))
+                return false;
+            ArrayList<String> lines = Hawk.get(HawkConfig.API_LINE_LIST,
+                    new ArrayList<String>());
+            String currentName = "";
+            boolean currentLineFound = false;
+            if (lines != null) {
+                for (String line : lines) {
+                    if (line == null) continue;
+                    if (current.equals(HistoryHelper.getApiLineUrl(line))) {
+                        currentName = HistoryHelper.getApiLineName(line);
+                        currentLineFound = true;
+                        break;
+                    }
+                }
+            }
+            if ("影视车".equals(currentName)) return true;
+            if ("自定义站源".equals(currentName)) return false;
+            return HistoryHelper.isApiLineSource(loginUrl) && currentLineFound;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    /**
+     * 直连拉取登录接口验证账号：绕过 ApiConfig 缓存兜底，响应经 FindResult
+     * 解密后能解析出站源（sites）或接口集合（urls）才算通过。服务器有响应
+     * 却拉不到站源记 Rejected；离线、超时、DNS 等无响应记 Unreachable。
+     * 两次尝试都须服务器有响应才判定 Rejected，避免误踢。
+     */
+    private VerifyResult verifyInternalApi(String url) {
+        int rejected = 0;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            VerifyResult result;
+            try {
+                // 干净直连：不吃当前接口的代理/hosts/DoH 污染
+                okhttp3.OkHttpClient client = new okhttp3.OkHttpClient.Builder()
+                        .proxy(java.net.Proxy.NO_PROXY)
+                        .dns(okhttp3.Dns.SYSTEM)
+                        .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                        .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                        .followRedirects(true)
+                        .followSslRedirects(true)
+                        .build();
+                okhttp3.Request request = new okhttp3.Request.Builder()
+                        .url(url)
+                        .header("Cache-Control", "no-cache")
+                        .header("User-Agent", "okhttp/3.15")
+                        .build();
+                try (okhttp3.Response response =
+                             client.newCall(request).execute()) {
+                    if (!response.isSuccessful()) {
+                        result = VerifyResult.Rejected;
+                    } else {
+                        String body = response.body() == null ? ""
+                                : response.body().string();
+                        if (body.trim().isEmpty()) {
+                            result = VerifyResult.Rejected;
+                        } else {
+                            String decoded = ApiConfig.FindResult(body, null);
+                            String trimmed = decoded == null ? ""
+                                    : decoded.trim();
+                            String jsonText = trimmed;
+                            if (!trimmed.startsWith("{")) {
+                                int start = trimmed.indexOf('{');
+                                int end = trimmed.lastIndexOf('}');
+                                if (start >= 0 && end > start)
+                                    jsonText = trimmed.substring(start, end + 1);
+                            }
+                            try {
+                                JSONObject json = new JSONObject(jsonText);
+                                JSONArray sites = json.optJSONArray("sites");
+                                JSONArray urls = json.optJSONArray("urls");
+                                result = (sites != null && sites.length() > 0)
+                                        || (urls != null && urls.length() > 0)
+                                        ? VerifyResult.Passed
+                                        : VerifyResult.Rejected;
+                            } catch (Throwable e) {
+                                result = VerifyResult.Rejected;
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable e) {
+                result = VerifyResult.Unreachable;
+            }
+            if (result == VerifyResult.Passed) return VerifyResult.Passed;
+            if (result == VerifyResult.Rejected) rejected++;
+            if (attempt < 1) {
+                try { Thread.sleep(600); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        return rejected == 2 ? VerifyResult.Rejected
+                : VerifyResult.Unreachable;
     }
 
     private int recreateFocusOverride = -1;
@@ -8866,9 +9035,11 @@ public class SettingsActivity extends TvActivity {
 
     private List<Row> changelogRows() {
         List<Row> rows = new ArrayList<>();
-        rows.add(new Row("v" + appVersionName() + " 电视版", "2026-12-31", null));
+        rows.add(new Row("v" + appVersionName() + " 电视版", "2027-01-01", null));
         // 更新日志清零：旧记录全部删除，从本版开始只写更新、修复、版本提升。
         String[] items = {
+                "修复：接口验证失败不再锁定设置。进设置时验证一次，账号失效会提示验证失败并回到登录页重新登录；离线或超时不会被踢，设置照常能用",
+                "版本提升：电视版 v1.8.1，32 位与 64 位分包",
                 "版本提升：电视版 v1.8.0",
                 "更新：设置主题与外观新增天气城市，手动填城市优先，留空自动定位",
                 "修复：官源线路播放恢复，本地代理地址原样交付不再误换端口",
@@ -11836,6 +12007,7 @@ public class SettingsActivity extends TvActivity {
                 || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN;
 
         if (code == KeyEvent.KEYCODE_BACK) {
+            if (verifyFailedShowing) return true; // 验证失败只能重新登录
             if (qrServer != null) {
                 Runnable r = qrReturn;
                 stopQrPush();
