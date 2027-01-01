@@ -268,8 +268,7 @@ public class JsonParallel {
         String verdict;
         if (u.isEmpty()) verdict = rawUrl.isEmpty() ? "空" : "被判空";
         else if (u.equals(pageUrl)) verdict = "等于页面";
-        else if (isLoopbackProxy(u))
-            verdict = "12360tcp=" + (tcpReady(u) ? "通" : "不通") + " 喂播放器";
+        else if (isLoopbackProxy(u)) verdict = "喂播放器";
         else verdict = u.length() > 40 ? "喂播放器" : "短<=40 喂播放器";
         StringBuilder sb = new StringBuilder();
         sb.append(name).append(" http").append(http).append(" ")
