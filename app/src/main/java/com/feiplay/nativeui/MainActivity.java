@@ -374,15 +374,51 @@ public class MainActivity extends TvActivity {
             } catch (Throwable ignored) {}
             if (latest.lastModified() <= seen) return;
             Hawk.put("native_last_crash_shown", latest.lastModified());
-            StringBuilder sb = new StringBuilder();
+            // 头部正好 8 行（时间/版本/包名/设备/系统/ABI/内存/线程），
+            // 分隔线第 9 行、异常类与堆栈第 10 行起。旧代码只读前 8 行，
+            // 弹窗永远只有头部没有堆栈。改为头部全留 + 异常行 +
+            // 本应用相关堆栈帧（无相关帧时取堆栈前段），一屏能拍全。
+            java.util.List<String> lines = new java.util.ArrayList<>();
             try (java.io.BufferedReader br = new java.io.BufferedReader(
                     new java.io.FileReader(latest))) {
                 String line;
-                int n = 0;
-                while ((line = br.readLine()) != null && n < 8) {
-                    sb.append(line).append('\n');
-                    n++;
+                while ((line = br.readLine()) != null && lines.size() < 300) {
+                    lines.add(line);
                 }
+            }
+            StringBuilder sb = new StringBuilder();
+            int sep = -1;
+            for (int i = 0; i < lines.size(); i++) {
+                if (lines.get(i).startsWith("----")) { sep = i; break; }
+            }
+            if (sep < 0) {
+                for (int i = 0; i < Math.min(lines.size(), 22); i++)
+                    sb.append(lines.get(i)).append('\n');
+            } else {
+                for (int i = 0; i <= sep; i++)
+                    sb.append(lines.get(i)).append('\n');
+                java.util.List<String> stack = lines.subList(sep + 1, lines.size());
+                java.util.List<String> picked = new java.util.ArrayList<>();
+                for (String line : stack) {
+                    String t = line.trim();
+                    if (picked.isEmpty()
+                            || t.startsWith("Caused by:")
+                            || t.startsWith("Suppressed:")
+                            || (t.startsWith("at ")
+                                && (t.contains("com.feiplay.")
+                                    || t.contains("com.github.tvbox.")
+                                    || t.contains("com.undcover."))))
+                        picked.add(line);
+                    if (picked.size() >= 14) break;
+                }
+                if (picked.size() <= 1) {
+                    picked.clear();
+                    for (int i = 0; i < Math.min(stack.size(), 14); i++)
+                        picked.add(stack.get(i));
+                }
+                for (String line : picked) sb.append(line).append('\n');
+                if (stack.size() > picked.size())
+                    sb.append("…完整堆栈见设置-日志与诊断");
             }
             if (sb.length() == 0) return;
             new android.app.AlertDialog.Builder(this)
