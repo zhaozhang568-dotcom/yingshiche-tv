@@ -88,6 +88,7 @@ import java.util.Map;
  * 焦点：选集图标格式焦点框常在，正在播粉色，焦点白框，两者不打架。
  */
 public class DetailActivity extends TvActivity {
+    @Override protected boolean keepScreenOnPage() { return true; } // 播放页常亮，播放中不进屏保
     private final Handler main = new Handler(Looper.getMainLooper());
     private String sourceKey, vodId, vodName, vodPic;
     private String appliedPoster = "", appliedBackdrop = "";

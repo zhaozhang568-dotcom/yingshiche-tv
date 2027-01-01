@@ -83,6 +83,7 @@ import java.util.Locale;
  * commentContent/comment，源没实现时明说，不摆设。
  */
 public class ShortDramaActivity extends TvActivity {
+    @Override protected boolean keepScreenOnPage() { return true; } // 播放页常亮，播放中不进屏保
     private static final int COLUMNS = 8;
     // 短剧页色跟全局主题：胶囊底/强调/字/页底/栏底/弱字全主题派生，
     // 品牌红渐变与金色保留。onCreate 建界面前刷新。
