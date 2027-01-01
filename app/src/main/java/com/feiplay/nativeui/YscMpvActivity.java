@@ -30,6 +30,7 @@ import xyz.doikki.videoplayer.player.PlaybackEventLog;
  * 切 EXO/IJK/MPV、返回），控件显示时返回收起、隐藏时返回退出。
  */
 public class YscMpvActivity extends TvActivity implements SurfaceHolder.Callback {
+    @Override protected boolean keepScreenOnPage() { return true; } // 播放页常亮，播放中不进屏保
     private MpvPlayer player;
     private TextView status;
     private String url = "";

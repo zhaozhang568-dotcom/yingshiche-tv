@@ -34,6 +34,17 @@ public abstract class TvActivity extends Activity {
      *  说明用户已自己按键移焦，旧落焦必须放弃，不许延迟抢焦（30）。 */
     protected long keySeq = 0;
 
+    /** 播放类页面常亮：子类覆写 true。播放中（暂停/缓冲/切集都算）
+     *  窗口挂 FLAG_KEEP_SCREEN_ON，系统闲置计时不触发屏保；
+     *  主页等非播放页不挂，闲置照常进系统屏保。 */
+    protected boolean keepScreenOnPage() { return false; }
+
+    private void applyKeepScreenOn() {
+        if (keepScreenOnPage() && getWindow() != null)
+            getWindow().addFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
     protected void noteUserKey(android.view.KeyEvent event) {
         if (event != null
                 && event.getAction() == android.view.KeyEvent.ACTION_DOWN)
@@ -104,6 +115,7 @@ public abstract class TvActivity extends Activity {
     @Override
     protected void onCreate(android.os.Bundle saved) {
         super.onCreate(saved);
+        applyKeepScreenOn();
         // 主题应用绝不许拖崩启动：任何异常都退默认色继续进页
         try { Ui.applyTheme(); } catch (Throwable ignored) {}
         try { builtTheme = Ui.themeIndex(); } catch (Throwable ignored) { builtTheme = 0; }
@@ -118,6 +130,7 @@ public abstract class TvActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        applyKeepScreenOn(); // 回前台/重建后补挂，防屏保回来丢常亮
         // 换主题整树换色/重绑可能把焦点行回收掉（22）：换色前记下
         // 当前焦点，换完焦点真丢了才落回原位；焦点还在绝不抢。
         final android.view.View focusBefore = getCurrentFocus();

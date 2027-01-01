@@ -84,6 +84,7 @@ import java.util.TimeZone;
  * 全屏焦点守在播放容器、返回落点显式恢复；进出全屏只改容器尺寸不重建列表。
  */
 public class LiveActivity extends TvActivity {
+    @Override protected boolean keepScreenOnPage() { return true; } // 播放页常亮，播放中不进屏保
     private static final int FAV_GROUP = -2;
     private static final int ENTRY_CHANNEL = 0;
     private static final int ENTRY_STRIP = 1;
