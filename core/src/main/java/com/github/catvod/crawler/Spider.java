@@ -17,8 +17,6 @@ public class Spider {
 
     public static JSONObject empty = new JSONObject();
     public String siteKey;
-    public String net;
-    public String local;
 
     protected static Context mContext;
 
