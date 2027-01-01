@@ -6191,22 +6191,6 @@ public class DetailActivity extends TvActivity {
                 if (episodeIndex >= 0 && player != null) {
                     lastPlayerReject = "播放器拒绝 code=" + e.errorCode
                             + " " + e.getErrorCodeName();
-                    // 5575 身份诊断：拒绝后后台复探最终地址真实响应，
-                    // 结果回来拼到状态行（不露 token）。
-                    final String probeUrl = currentPlayUrl;
-                    final Map<String, String> probeHeaders = currentPlayHeaders;
-                    final int probeEp = episodeIndex;
-                    PlayResolve.probeProxyHttpDiag(probeUrl, probeHeaders,
-                            diag -> main.post(() -> {
-                                if (destroyed || episodeIndex != probeEp
-                                        || statusTv == null) return;
-                                String cur = statusTv.getText() == null ? ""
-                                        : statusTv.getText().toString();
-                                if (cur.contains("5575探针")) return;
-                                statusTv.setMaxLines(26);
-                                statusTv.setEllipsize(null);
-                                statusTv.setText(cur + "\n" + diag);
-                            }));
                     PlayResolve.Alternate alt =
                             PlayResolve.nextAlternate(triedCandidateUrls);
                     if (alt != null) {
@@ -6222,17 +6206,7 @@ public class DetailActivity extends TvActivity {
                         if (ep == null) return;
                         startPlayback(alt.url, alt.headers, ep);
                         showParseFrom(alt.from);
-                        String diag = PlayResolve.diagSnapshot();
-                        statusTv.setMaxLines(26);
-                        statusTv.setEllipsize(null);
-                        statusTv.setText(lastPlayerReject + "，换候选:"
-                                + (TextUtils.isEmpty(alt.from) ? "?" : alt.from)
-                                + "\n" + (diag.isEmpty() ? lastParseDiag : diag));
-                        if (chromeStatus != null && fullscreen) {
-                            chromeStatus.setText(lastPlayerReject
-                                    + "，换候选:" + alt.from);
-                            chromeStatus.setVisibility(View.VISIBLE);
-                        }
+                        statusTv.setText("正在播放：" + episodeName());
                         return;
                     }
                 }
@@ -7066,22 +7040,13 @@ public class DetailActivity extends TvActivity {
                     stage -> {
                         if (generation != playGeneration) return;
                         if (stage != null && stage.startsWith("diag:")) {
-                            lastParseDiag = stage.substring(5);
-                            statusTv.setMaxLines(26);
-                            statusTv.setEllipsize(null);
-                            statusTv.setText(lastParseDiag);
+                            // 诊断不上屏：正常解析提示直达
                         } else if ("json".equals(stage))
                             statusTv.setText("正在网页解析「" + ep.name + "」…");
-                        else if ("sniff".equals(stage)) {
-                            statusTv.setMaxLines(26);
-                            statusTv.setEllipsize(null);
-                            statusTv.setText("正在网页嗅探「" + ep.name + "」…"
-                                    + (lastParseDiag.isEmpty() ? ""
-                                            : "\n" + lastParseDiag));
-                        } else if ("direct".equals(stage))
-                            statusTv.setText("解析没返回，试着直连播放…"
-                                    + (lastParseDiag.isEmpty() ? ""
-                                            : "\n" + lastParseDiag));
+                        else if ("sniff".equals(stage))
+                            statusTv.setText("正在网页嗅探「" + ep.name + "」…");
+                        else if ("direct".equals(stage))
+                            statusTv.setText("解析没返回，试着直连播放…");
                     },
                     (resolved, error, webPage) -> {
                         if (generation != playGeneration || destroyed
@@ -7095,10 +7060,7 @@ public class DetailActivity extends TvActivity {
                             rollback.run();
                             String msg = TextUtils.isEmpty(error)
                                     ? "没拿到播放地址，换线路试试" : error;
-                            statusTv.setMaxLines(26);
-                            statusTv.setEllipsize(null);
-                            statusTv.setText(msg + (lastParseDiag.isEmpty()
-                                    ? "" : "\n" + lastParseDiag));
+                            statusTv.setText(msg);
                             if (webPage)
                                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
                             return;
@@ -7119,15 +7081,6 @@ public class DetailActivity extends TvActivity {
                         triedCandidateUrls.add(resolved.url);
                         startPlayback(resolved.url, resolved.headers, ep);
                         showParseFrom(resolved.from);
-                        // 最终端口上屏：改口后的诊断是交付后才有的，
-                        // 盖掉起播前那份旧快照，拒绝时也看得见喂的哪口。
-                        String diag = PlayResolve.diagSnapshot();
-                        if (diag.contains("最终端口=")) {
-                            lastParseDiag = diag;
-                            statusTv.setMaxLines(26);
-                            statusTv.setEllipsize(null);
-                            statusTv.setText(diag);
-                        }
                     });
         };
         observerRef[0] = observer;
@@ -7836,12 +7789,6 @@ public class DetailActivity extends TvActivity {
     }
 
     /** 出错恢复阶梯：等一小会儿自恢复 -> 同源同线路重解析一次 -> 换源。 */
-    /** 拒绝后取最新诊断（含最终端口），不用起播前旧快照。 */
-    private String freshParseDiag() {
-        String diag = PlayResolve.diagSnapshot();
-        return diag.isEmpty() ? lastParseDiag : diag;
-    }
-
     private void handlePlayError() {
         final int epIdx = episodeIndex;
         long pos = player == null ? 0 : Math.max(0, player.getCurrentPosition());
@@ -7849,9 +7796,7 @@ public class DetailActivity extends TvActivity {
         final long resumeAt = pos;
         if (errorStage == 0) {
             errorStage = 1;
-            String msg = (lastPlayerReject.isEmpty() ? "播放出错"
-                    : lastPlayerReject) + "，无替补候选，正在恢复…"
-                    + "\n" + freshParseDiag();
+            String msg = "正在恢复播放…";
             playErrorText = msg;
             if (statusTv != null) statusTv.setText(msg);
             if (errorRecoverRunnable != null)
@@ -7884,9 +7829,7 @@ public class DetailActivity extends TvActivity {
         }
         if (errorStage == 1) {
             errorStage = 2;
-            String msg = (lastPlayerReject.isEmpty() ? "播放出错"
-                    : lastPlayerReject) + "，正在重新解析…"
-                    + "\n" + freshParseDiag();
+            String msg = "正在重新解析…";
             playErrorText = msg;
             if (statusTv != null) statusTv.setText(msg);
             resumePos = resumeAt;
