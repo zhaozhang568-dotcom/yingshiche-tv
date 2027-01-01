@@ -60,7 +60,7 @@ jobs:
         run: |
           rm -rf "$GITHUB_WORKSPACE/build/pywheels"
           python -m pip wheel --no-deps --no-build-isolation --no-cache-dir --wheel-dir "$GITHUB_WORKSPACE/build/pywheels" 'jsonpath==0.82.2'
-      - name: Build TV release APK (32-bit only)
+      - name: Build TV release APK (64-bit only)
         env:
           RELEASE_KEYSTORE_PATH: ${{ github.workspace }}/release.keystore
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
@@ -87,11 +87,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           APK=$(find app/build/outputs/apk -name '*.apk' | head -n 1)
-          OUT="yingshiche-tv-release-${GITHUB_RUN_NUMBER}.apk"
+          OUT="yingshiche-tv-release-${GITHUB_RUN_NUMBER}-64.apk"
           cp "$APK" "$OUT"
           VERSION=$(grep -m1 -E "versionName '[0-9]+\.[0-9]+\.[0-9]+'" app/build.gradle | sed -E "s/.*versionName '([0-9.]+)'.*/\1/")
-          gh release create "release-${GITHUB_RUN_NUMBER}" "$OUT" --title "影视车TV正式版 $VERSION（构建 ${GITHUB_RUN_NUMBER}）" --notes "版本 $VERSION，构建 ${GITHUB_RUN_NUMBER}，适用：电视端。update-target: tv
-          更新：32 位电视包，官源解析直达播放。
+          gh release create "release-${GITHUB_RUN_NUMBER}" "$OUT" --title "影视车TV正式版 $VERSION 64位包（构建 ${GITHUB_RUN_NUMBER}）" --prerelease --notes "版本 $VERSION，构建 ${GITHUB_RUN_NUMBER}，适用：电视端。update-target: tv
+          更新：64 位电视包，官源解析直达播放，手动天气城市定位。
           修复：去掉诊断信息上屏与探针等待，播放前不再先报东西。
           修复：Node 项目依赖安装不再因 DNS 解析崩溃，现场安装新依赖可用。
-          应用内在线更新下载此包覆盖安装；同版本号的构建不会重复提醒。32 位包。"
+          64 位电视手动下载覆盖安装；32 位电视不要装此包，请用 32 位包。同版本号的构建不会重复提醒。"
