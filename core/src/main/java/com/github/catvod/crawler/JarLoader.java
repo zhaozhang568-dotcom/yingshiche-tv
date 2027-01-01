@@ -408,20 +408,13 @@ public class JarLoader {
         if (!exists(file)) return false;
         String contentKey = file.getName();
         synchronized (lock(MAIN_KEY)) {
-            // 同一份 jar 切回来直接复用已加载的 DexClassLoader，不重跑 Init。
-            if (loaders.containsKey(contentKey)) {
-                loaders.put(MAIN_KEY, loaders.get(contentKey));
-                Method proxy = proxyMethods.get(contentKey);
-                if (proxy != null) proxyMethods.put(MAIN_KEY, proxy);
-                Method danmu = danmuClickMethods.get(contentKey);
-                if (danmu != null) danmuClickMethods.put(MAIN_KEY, danmu);
-                Method danmuLong = danmuLongClickMethods.get(contentKey);
-                if (danmuLong != null) danmuLongClickMethods.put(MAIN_KEY, danmuLong);
-                mainContentKey = contentKey;
-                recent = contentKey;
-                injectProxyPort(loaders.get(contentKey));
-                return true;
-            }
+            // 照影视仓实测路：loader 不复用，每次 load 新建 DexClassLoader
+            // 并重跑 Init，避免旧 loader 里 Init 下载/启动状态残留不触发。
+            loaders.remove(contentKey);
+            proxyMethods.remove(contentKey);
+            danmuClickMethods.remove(contentKey);
+            danmuLongClickMethods.remove(contentKey);
+            spiders.keySet().removeIf(k -> k.startsWith(contentKey + "|"));
             boolean success = load(contentKey, file);
             if (success) {
                 loaders.put(MAIN_KEY, loaders.get(contentKey));
@@ -482,12 +475,8 @@ public class JarLoader {
             // jar 内自带原生库：DexClassLoader 不会解 lib/<abi>/*.so，
             // 靠 System.loadLibrary 的爬虫必挂。加载前把本机 ABI 的
             // .so 解到 jar 目录，搜索路径再并上 app 自己的库目录。
+            // native 搜索路径只用 cache/jar 一处，照影视仓，不拼 app 库目录。
             String nativePath = extractJarNativeLibs(file, jarDir());
-            try {
-                String appLib = App.getInstance().getApplicationInfo().nativeLibraryDir;
-                if (appLib != null && !appLib.isEmpty())
-                    nativePath = nativePath + File.pathSeparator + appLib;
-            } catch (Throwable ignored) {}
             DexClassLoader loader = new DexClassLoader(file.getAbsolutePath(), cachePath, nativePath, App.getInstance().getClassLoader());
             if (!invokeInit(loader, file.getAbsolutePath())) {
                 Log.i(TAG, "load error key=" + key + ", protected jar loader not bound");
@@ -580,13 +569,34 @@ public class JarLoader {
         try {
             Class<?> clz = loader.loadClass("com.github.catvod.spider.Init");
             Method method = clz.getMethod("init", Context.class);
-            // Init 与 spider.init 用同一伪装 wrapper，包名一致；
+            // Init 回真 App：run127 同一伪装 wrapper 进 Init 回
+            // InvocationTargetException，jar Init 要真 Application。
+            // spider.init 仍用伪装 wrapper（包名 com.fongmi.android.tv），
             // 无 Application 垫片（run126 垫片疑似异步闪退，已回退）。
-            method.invoke(null, spiderContext());
-            lastInitDiag = "Init.init已调用 pkg=com.fongmi.android.tv";
+            method.invoke(null, App.getInstance());
+            lastInitDiag = "Init.init已调用 pkg=真App spiderPkg=com.fongmi.android.tv";
             refreshGoProxyDiagAsync();
         } catch (Throwable e) {
-            lastInitDiag = "Init异常:" + e.getClass().getSimpleName();
+            // cause 全链上屏：反射外层 + 每层 cause 类名/消息，
+            // 不只报 InvocationTargetException 这一层壳。
+            StringBuilder sb = new StringBuilder("Init异常:");
+            Throwable cur = e;
+            int depth = 0;
+            while (cur != null && depth < 6) {
+                if (depth > 0) sb.append(" <- ");
+                sb.append(cur.getClass().getSimpleName());
+                String msg = cur.getMessage();
+                if (msg != null && !msg.isEmpty()) {
+                    msg = msg.replaceAll("\\s+", " ");
+                    if (msg.length() > 80) msg = msg.substring(0, 80);
+                    sb.append(" ").append(msg);
+                }
+                Throwable next = cur.getCause();
+                if (next == cur) break;
+                cur = next;
+                depth++;
+            }
+            lastInitDiag = sb.toString();
             e.printStackTrace();
         }
         return true;
@@ -692,9 +702,8 @@ public class JarLoader {
         if (TextUtils.isEmpty(api)) return new SpiderNull();
 
         String jaKey = TextUtils.isEmpty(jar) ? mainContentKey : jarKey(jar);
-        // 爬虫按 jar+站源+api+ext 缓存：切接口回来同定义直接复用，
-        // ext 变了新建，不串源也不重初始化。
-        String spKey = jaKey + "|" + key + "|" + api + "|" + ext;
+        // 照影视仓：爬虫缓存键 jar+站源，ext 不入键，同站源只 init 一次。
+        String spKey = jaKey + "|" + key;
         recent = jaKey;
         siteJarKeys.put(key, jaKey);
         injectProxyPort(loaders.get(jaKey));
@@ -716,6 +725,10 @@ public class JarLoader {
                 if (loader == null) return new SpiderNull();
                 Spider spider = (Spider) loader.loadClass("com.github.catvod.spider." + className(api)).newInstance();
                 spider.siteKey = key;
+                try {
+                    spider.net = com.github.catvod.Proxy.getUrl(false);
+                    spider.local = com.github.catvod.Proxy.getUrl(true);
+                } catch (Throwable ignored) {}
                 spider.initApi(new SpiderApi());
                 spider.init(spiderContext(), ext);
                 if (gen != generation) {
@@ -907,13 +920,22 @@ public class JarLoader {
         return url;
     }
 
+    private volatile DexClassLoader lastProxyLoader;
+    private volatile int lastProxyPort = -1;
+
     private void injectProxyPort(DexClassLoader loader) {
-        com.github.catvod.Proxy.set(getServerPort());
+        // Proxy 不双写：只写 jar 自己的 Proxy 类，不再同时写本壳
+        // com.github.catvod.Proxy；同 loader 同端口只注入一次，
+        // load/getSpider/setRecent 反复调用不重复写。
         if (loader == null) return;
+        int port = getServerPort();
+        if (loader == lastProxyLoader && port == lastProxyPort) return;
         try {
             Class<?> proxy = loader.loadClass("com.github.catvod.Proxy");
             Method set = proxy.getMethod("set", int.class);
-            set.invoke(null, getServerPort());
+            set.invoke(null, port);
+            lastProxyLoader = loader;
+            lastProxyPort = port;
         } catch (Throwable ignored) {
         }
     }
