@@ -6,9 +6,9 @@ def keystorePath = providers.gradleProperty('feiplayKeystore').getOrElse(System.
 def storePass = System.getenv('FEIPLAY_STORE_PASSWORD') ?: (System.getenv('RELEASE_STORE_PASSWORD') ?: '')
 def keyPass = System.getenv('FEIPLAY_KEY_PASSWORD') ?: (System.getenv('RELEASE_KEY_PASSWORD') ?: storePass)
 def keyAliasName = System.getenv('FEIPLAY_KEY_ALIAS') ?: (System.getenv('RELEASE_KEY_ALIAS') ?: 'androiddebugkey')
-// 影视车 TV：只出 32 位包（去 arm64，jar 按 APK lib 选 Rust 架构）
-def feiplayAbi = 'armeabi-v7a'
-def otherAbi = 'armeabi-v7a'
+// 影视车 TV：单独 64 位包（去 32 位，jar 按 APK lib 选 Rust 架构）
+def feiplayAbi = 'arm64-v8a'
+def otherAbi = 'arm64-v8a'
 
 android {
     compileSdk 37
@@ -21,8 +21,8 @@ android {
         versionName '1.8.1'
         multiDexEnabled true
         missingDimensionStrategy 'playbackEngine', 'media3'
-        // 只打 32 位：包内无 lib/arm64-v8a，jar 才会下 32 位 Rust 库
-        ndk { abiFilters 'armeabi-v7a' }
+        // 只打 64 位：包内无 lib/armeabi-v7a，jar 才会下 64 位 Rust 库
+        ndk { abiFilters 'arm64-v8a' }
     }
     signingConfigs {
         if (keystorePath) {
@@ -168,8 +168,7 @@ dependencies {
     implementation 'com.google.zxing:core:3.3.0' // 扫码推送二维码生成（离线缓存已有）
 }
 
-// 32+64 合一包：Chaquopy 双架构资产都保留（旧单架构逻辑删 armeabi-v7a
-// 资产会让 32 位盒子 Python 源起不来）。assets/nodejs 是 Node 接口与
+// 单独 64 位包：Chaquopy 只留 arm64-v8a 资产。assets/nodejs 是 Node 接口与
 // Node 项目运行必需（run-bundle/npm/monitor），必须随包，不能删。
 
 // libmpv's FFmpeg must win over Media3's same-named libs (private avutil symbols).
@@ -178,9 +177,8 @@ def stageMpvNativeLibs = tasks.register('stageMpvNativeLibs', Copy) {
     def mpvAar = configurations.detachedConfiguration(
         dependencies.create('io.github.midasvo:libmpv:1.5.1@aar')).files.find { it.name.startsWith('libmpv') }
     from(zipTree(mpvAar)) {
-        // 32+64 同包：两个 ABI 的 MPV 库都 stage，32 位电视也能用 MPV 内核
-        include 'jni/arm64-v8a/libav*.so', 'jni/arm64-v8a/libsw*.so', 'jni/arm64-v8a/libc++_shared.so', 'jni/arm64-v8a/libmpv.so',
-            'jni/armeabi-v7a/libav*.so', 'jni/armeabi-v7a/libsw*.so', 'jni/armeabi-v7a/libc++_shared.so', 'jni/armeabi-v7a/libmpv.so'
+        // 单独 64 位包：只 stage arm64-v8a 的 MPV 库
+        include 'jni/arm64-v8a/libav*.so', 'jni/arm64-v8a/libsw*.so', 'jni/arm64-v8a/libc++_shared.so', 'jni/arm64-v8a/libmpv.so'
         eachFile { f -> f.path = f.path.replace('jni/', '') }
         includeEmptyDirs = false
     }
