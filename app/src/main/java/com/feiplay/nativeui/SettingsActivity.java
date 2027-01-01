@@ -8870,6 +8870,7 @@ public class SettingsActivity extends TvActivity {
         // 更新日志清零：旧记录全部删除，从本版开始只写更新、修复、版本提升。
         String[] items = {
                 "版本提升：电视版 v1.8.0",
+                "更新：设置主题与外观新增天气城市，手动填城市优先，留空自动定位",
                 "修复：官源线路播放恢复，本地代理地址原样交付不再误换端口",
                 "修复：设置里强制刷新接口回首页真生效，当前接口显示恢复影视车",
                 "更新：弹幕按壳子、接口、LogVar 顺序调取，设置不填默认用接口弹幕，播放开关默认开",
@@ -9890,6 +9891,22 @@ public class SettingsActivity extends TvActivity {
             setStatus(now ? "首页时钟已开：右上角时间胶囊显示"
                     : "首页时钟已关：右上角时间胶囊隐藏，返回首页生效");
         }));
+        String weatherCity = YscWeather.manualCity();
+        rows.add(new Row("天气城市", weatherCity.isEmpty() ? "自动定位 ›" : weatherCity + " ›", () ->
+                showForm(new String[]{"城市名（留空自动定位）"},
+                        new String[]{weatherCity},
+                        new String[]{"保存", "清除", "取消"}, r -> {
+                            if ("0".equals(r[0])) {
+                                YscWeather.setManualCity(r.length > 1 ? r[1] : "");
+                                setStatus(r.length > 1 && !r[1].isEmpty()
+                                        ? "天气城市：" + r[1] + "，回首页刷新"
+                                        : "天气城市已清除，恢复自动定位");
+                            } else if ("1".equals(r[0])) {
+                                YscWeather.setManualCity("");
+                                setStatus("天气城市已清除，恢复自动定位");
+                            }
+                            backToRightList();
+                        })));
         boolean focusPink = "PINK".equals(currentThemeConfig().optString("focusStyle", "WHITE"));
         rows.add(new Row("焦点样式", (focusPink ? "粉框" : "白框") + " ›", () ->
                 showChoice("焦点样式", new String[]{"白框", "粉框"},
