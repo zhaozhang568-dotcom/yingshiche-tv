@@ -72,6 +72,7 @@
         <!-- 桌面图标样式：IconDeepSea（默认停用，设置-主题与外观里切换） -->
         <activity-alias
             android:name=".IconDeepSea"
+            android:banner="@drawable/tv_banner_deepsea"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_deepsea"
@@ -87,6 +88,7 @@
         <!-- 桌面图标样式：IconGold（默认停用，设置-主题与外观里切换） -->
         <activity-alias
             android:name=".IconGold"
+            android:banner="@drawable/tv_banner_gold"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_gold"
@@ -102,6 +104,7 @@
         <!-- 桌面图标样式：IconSakura（默认停用，设置-主题与外观里切换） -->
         <activity-alias
             android:name=".IconSakura"
+            android:banner="@drawable/tv_banner_sakura"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_sakura"
@@ -117,6 +120,7 @@
         <!-- 桌面图标样式：IconCeladon（默认停用，设置-主题与外观里切换） -->
         <activity-alias
             android:name=".IconCeladon"
+            android:banner="@drawable/tv_banner_celadon"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_celadon"
@@ -132,6 +136,7 @@
         <!-- 桌面图标样式：IconSunset（默认停用，设置-主题与外观里切换） -->
         <activity-alias
             android:name=".IconSunset"
+            android:banner="@drawable/tv_banner_sunset"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_sunset"
@@ -147,6 +152,7 @@
         <!-- 桌面图标样式：IconPurple（默认停用，设置-主题与外观里切换） -->
         <activity-alias
             android:name=".IconPurple"
+            android:banner="@drawable/tv_banner_purple"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_purple"
@@ -162,6 +168,7 @@
         <!-- 桌面图标样式：IconCream（默认停用，设置-主题与外观里切换） -->
         <activity-alias
             android:name=".IconCream"
+            android:banner="@drawable/tv_banner_cream"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_cream"
@@ -177,6 +184,7 @@
         <!-- 桌面图标样式：IconRed（默认停用，设置-主题与外观里切换） -->
         <activity-alias
             android:name=".IconRed"
+            android:banner="@drawable/tv_banner_red"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_red"
