@@ -17,6 +17,22 @@ final class YscWeather {
     private static volatile boolean restored = false;
     private static final long PROCESS_START = System.currentTimeMillis();
 
+    static String manualCity() {
+        try { return com.orhanobut.hawk.Hawk.get("ysc_weather_city", ""); }
+        catch (Throwable ignored) { return ""; }
+    }
+
+    static void setManualCity(String city) {
+        try {
+            com.orhanobut.hawk.Hawk.put("ysc_weather_city", city == null ? "" : city.trim());
+            com.orhanobut.hawk.Hawk.put("ysc_weather_text", "");
+            com.orhanobut.hawk.Hawk.put("ysc_weather_at", 0L);
+        } catch (Throwable ignored) {}
+        cached = "";
+        fetchedAt = 0;
+        restored = true;
+    }
+
     private static void restore() {
         if (restored) return;
         restored = true;
@@ -67,6 +83,11 @@ final class YscWeather {
     }
 
     private static String fetch() {
+        String manual = manualCity();
+        if (!manual.isEmpty()) {
+            String got = fetchCity(manual);
+            if (got != null && !got.isEmpty()) return got;
+        }
         // 定位多源：ipapi.co 常限流（返回 error 无经纬度），不能只靠它。
         String[][] locApis = {
                 // url, latKey, lonKey, cityKey
@@ -137,6 +158,47 @@ final class YscWeather {
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    private static String fetchCity(String city) {
+        try {
+            String q = java.net.URLEncoder.encode(city, "UTF-8");
+            JSONObject g = null;
+            for (String scheme : new String[]{"http", "https"}) {
+                try {
+                    g = getJson(scheme + "://geocoding-api.open-meteo.com/v1/search?name="
+                            + q + "&count=1&language=zh&format=json");
+                    break;
+                } catch (Throwable ignored) {}
+            }
+            if (g == null) return null;
+            JSONArray results = g.optJSONArray("results");
+            if (results == null || results.length() == 0) return null;
+            JSONObject first = results.optJSONObject(0);
+            double lat = first.optDouble("latitude", Double.NaN);
+            double lon = first.optDouble("longitude", Double.NaN);
+            if (Double.isNaN(lat) || Double.isNaN(lon)) return null;
+            String name = first.optString("name", city);
+            JSONObject w = null;
+            for (String scheme : new String[]{"http", "https"}) {
+                try {
+                    w = getJson(scheme + "://api.open-meteo.com/v1/forecast?latitude="
+                            + lat + "&longitude=" + lon + "&current=temperature_2m,weather_code");
+                    break;
+                } catch (Throwable ignored) {}
+            }
+            if (w == null) return null;
+            JSONObject cur = w.optJSONObject("current");
+            if (cur == null) return null;
+            int code = cur.optInt("weather_code", -1);
+            double temp = cur.optDouble("temperature_2m", Double.NaN);
+            StringBuilder sb = new StringBuilder();
+            sb.append(name).append(' ').append(desc(code));
+            if (!Double.isNaN(temp)) sb.append(' ').append(Math.round(temp)).append("°C");
+            return sb.toString().trim();
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static JSONObject getJson(String url) throws Exception {
