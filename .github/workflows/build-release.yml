@@ -93,4 +93,5 @@ jobs:
           gh release create "release-${GITHUB_RUN_NUMBER}" "$OUT" --title "影视车TV正式版 $VERSION（构建 ${GITHUB_RUN_NUMBER}）" --notes "版本 $VERSION，构建 ${GITHUB_RUN_NUMBER}，适用：电视端。update-target: tv
           更新：32 位电视包，官源解析直达播放。
           修复：去掉诊断信息上屏与探针等待，播放前不再先报东西。
+          修复：Node 项目依赖安装不再因 DNS 解析崩溃，现场安装新依赖可用。
           应用内在线更新下载此包覆盖安装；同版本号的构建不会重复提醒。32 位包。"
