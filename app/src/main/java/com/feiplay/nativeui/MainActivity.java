@@ -433,7 +433,11 @@ public class MainActivity extends TvActivity {
             loginGateLaunched = false;
             apiVerifyNoticeDone = false; // 登录后进主页重新提示验证接口
             shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
-            reloadConfig(true);
+            // 登录过后等 4 秒再强制刷新，给接口/首页先稳住
+            rootFrame.postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed() && YscLogin.isLoggedIn())
+                    reloadConfig(true);
+            }, 4000);
             maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
         }
         // 登录检测：回前台统一检测（启动、欢迎信同意后、退出登录回首页），
