@@ -102,6 +102,16 @@ final class YscLogin {
                 HistoryHelper.getApiLineUrl(line));
     }
 
+    /** 登录生成的「影视车」接口地址（验证账号用，与手机端 loginUrl 同口径）。 */
+    static String loginUrl() {
+        String url = ApiLinkCrypto.decryptSecret(Hawk.get(KEY_URL, ""));
+        if (url != null && !url.isEmpty()) return url;
+        String user = savedUser(), pass = savedPass(), imei = savedImei();
+        if (!user.isEmpty() && !pass.isEmpty() && imei.length() == 5)
+            return buildLoginUrl(user, pass, imei);
+        return "";
+    }
+
     static boolean isLoggedIn() {
         return Hawk.get(KEY_OK, false)
                 && !savedUser().isEmpty()
