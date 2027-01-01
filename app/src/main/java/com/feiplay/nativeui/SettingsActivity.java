@@ -10087,7 +10087,7 @@ public class SettingsActivity extends TvActivity {
                     boolean ok = YscLauncherIcon.apply(this, pick);
                     backToRightList();
                     if (ok) setStatus("桌面图标：" + YscLauncherIcon.NAMES[pick]
-                            + "，回桌面稍等刷新；应用可能重启一次，登录不丢。");
+                            + "，回桌面稍等刷新；桌面旧图标没变就长按移除再重新添加，或重启电视，登录不丢。");
                     else themeSaveFailed();
                 })).choices(YscLauncherIcon.NAMES, iconStyle, pick -> {
                     if (!YscLauncherIcon.apply(this, pick)) {
@@ -10096,7 +10096,7 @@ public class SettingsActivity extends TvActivity {
                         return;
                     }
                     setStatus("桌面图标：" + YscLauncherIcon.NAMES[pick]
-                            + "，回桌面稍等刷新；应用可能重启一次，登录不丢。");
+                            + "，回桌面稍等刷新；桌面旧图标没变就长按移除再重新添加，或重启电视，登录不丢。");
                 }));
         rows.get(rows.size() - 1).choiceIdx = iconStyle;
         boolean focusPink = "PINK".equals(currentThemeConfig().optString("focusStyle", "WHITE"));
