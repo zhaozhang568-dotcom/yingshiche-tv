@@ -166,9 +166,13 @@ final class AppUpdater {
                         if (a == null) continue;
                         String name = a.optString("name", "");
                         if (!name.toLowerCase(Locale.ROOT).endsWith(".apk")) continue;
-                        // 双架构包两边都能装，不按 64 位算把 32 位设备拒掉
-                        if (!isUniversalAsset(name)
-                                && is32Asset(name) != want32) continue;
+                        // 双架构包两边都能装；其余按明确后缀选：-32 给 32 位，-64 给 64 位，
+                        // 无后缀按 64 位（旧命名兼容）。不能按附件顺序选。
+                        if (!isUniversalAsset(name)) {
+                            if (want32 && is64Asset(name)) continue;
+                            if (!want32 && is32Asset(name)) continue;
+                            if (want32 && !is32Asset(name)) continue;
+                        }
                         if (chosenAny == null) chosenAny = a;
                         if (name.startsWith("yingshiche-tv")) { chosen = a; break; }
                     }
@@ -204,16 +208,22 @@ final class AppUpdater {
                 && Build.SUPPORTED_64_BIT_ABIS.length > 0;
     }
 
-    /** 32 位附件命名：FeiPlay-TV<版本>-32.apk（GitHub 会去掉中文，本地名带「32位」也认）。 */
+    /** 双包附件命名：yingshiche-tv-<版本>-32.apk / -64.apk 同放一个发布，在线更新按后缀选。 */
     private static boolean isUniversalAsset(String name) {
         String n = name.toLowerCase(Locale.ROOT);
-        return n.contains("双架构") || n.contains("universal") || n.contains("yingshiche-tv-release");
+        return n.contains("双架构") || n.contains("universal");
     }
 
     private static boolean is32Asset(String name) {
         String n = name.toLowerCase(Locale.ROOT);
         return n.contains("-32.apk") || n.contains("-32-")
                 || n.contains("32位") || n.contains("armeabi");
+    }
+
+    private static boolean is64Asset(String name) {
+        String n = name.toLowerCase(Locale.ROOT);
+        return n.contains("-64.apk") || n.contains("-64-")
+                || n.contains("64位") || n.contains("arm64");
     }
 
     private static String httpGetText(String url, int connectMs, int readMs)
