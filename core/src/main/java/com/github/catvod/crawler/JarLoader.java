@@ -571,41 +571,19 @@ public class JarLoader {
     }
 
     private boolean invokeInit(DexClassLoader loader, String jar) {
-        boolean protectedJar = false;
+        // 照影视仓：无条件 Init.init，不走 protected 旁路，
+        // 也不手动反射 startGoProxy，代理由 jar 自己在 init 里起。
         try {
             Class<?> clz = loader.loadClass("com.github.catvod.spider.Init");
-            protectedJar = protectedInitJar.check(jar) && hasDexNative(loader);
-            if (protectedJar) {
-                Log.i(TAG, "echo-load initProtectedJar file=" + jar);
-                boolean ok = protectedInitJar.init(clz);
-                lastInitDiag = "protectedInit=" + ok;
-                refreshGoProxyDiagAsync();
-                return ok;
-            } else {
-                Method method = clz.getMethod("init", Context.class);
-                method.invoke(null, App.getInstance());
-                lastInitDiag = "非protected Init.init已调用";
-                // 非 protected jar 的 Init.init 不起 Go 代理（诊断实锤
-                // startGoProxy未调用、12360 不监听），手动反射叫起来，
-                // 异常与 12360 就绪结果上屏。
-                protectedInitJar.invokeStartGoProxy(clz);
-                refreshGoProxyDiagAsync();
-            }
+            Method method = clz.getMethod("init", Context.class);
+            method.invoke(null, App.getInstance());
+            lastInitDiag = "Init.init已调用";
+            refreshGoProxyDiagAsync();
         } catch (Throwable e) {
             lastInitDiag = "Init异常:" + e.getClass().getSimpleName();
             e.printStackTrace();
         }
-        return !protectedJar;
-    }
-
-    // 没有 DexNative 的包里 killProcess 只是包名校验，不是加固壳
-    private boolean hasDexNative(DexClassLoader loader) {
-        try {
-            loader.loadClass("com.github.catvod.spider.DexNative");
-            return true;
-        } catch (Throwable e) {
-            return false;
-        }
+        return true;
     }
 
     private void invokeProxy(String key, DexClassLoader loader) {
