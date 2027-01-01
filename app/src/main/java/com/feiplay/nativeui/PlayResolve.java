@@ -1191,8 +1191,6 @@ final class PlayResolve {
         }
         final String diagHeader = diagHeader(jx, extBeans, only, flag);
         if (jx.isEmpty() && extBeans.isEmpty()) {
-            if (stage != null) stage.onStage("diag:" + diagHeader
-                    + "\n赢家:无(无候选)");
             cb.onResult(null, null, null); return;
         }
         try {
@@ -1236,11 +1234,7 @@ final class PlayResolve {
                             .append("(t").append(bean.getType()).append(") ")
                             .append(JsonParallel.hostPath(u))
                             .append(" len=").append(u.trim().length())
-                            .append(isLoopbackProxy(u)
-                                    ? " 12360tcp=" + (tcpReady(u) ? "通" : "不通")
-                                            + " 喂播放器"
-                                    : (u.trim().isEmpty() ? " 空"
-                                            : " 喂播放器"));
+                            .append(u.trim().isEmpty() ? " 空" : " 喂播放器");
                     if (!TextUtils.isEmpty(u) && isWinnerUrl(u, pageUrl)) {
                         parsedUrl = normalizeUrl(payload.optString("playUrl",
                                 r.optString("playUrl", "")) + normalizeUrl(u));
@@ -1259,7 +1253,6 @@ final class PlayResolve {
                     + "\n赢家:" + (TextUtils.isEmpty(ff) ? "无" : ff);
             main.post(() -> {
                 if (token.cancelled()) return;
-                if (stage != null) stage.onStage("diag:" + diag);
                 cb.onResult(fu, fh, ff);
             });
         });
