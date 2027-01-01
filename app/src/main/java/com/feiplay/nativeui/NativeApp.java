@@ -93,9 +93,8 @@ public class NativeApp extends App {
         });
         // 本地服务（9978）供 Python 源代理/本地配置用，后台起不挡首帧。
         new Thread(() -> {
-            // 32 位轻量档本地服务延后起，不跟首页首帧抢 CPU/IO
-            try { Thread.sleep(Ui.lite32() ? 6_000 : 1_200); }
-            catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            // 9978 提前：照影视仓随 App 起，不再 32 位延后 6 秒，
+            // Init 跑时本壳服务已在监听。后台线程起，不挡首帧。
             try { ControlManager.get().startServer(); } catch (Throwable ignored) {}
         }, "local-server-start").start();
         // Node 项目开软件自启：延后扫描已导入且勾了自启的项目自动拉起，
