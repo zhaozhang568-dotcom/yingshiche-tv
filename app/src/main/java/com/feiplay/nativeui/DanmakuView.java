@@ -471,16 +471,20 @@ public class DanmakuView extends View {
         list.addAll(kept);
     }
 
-    /** 轨道分配：滚动找最早清尾的轨道（清尾=尾巴完全进画面，
-     *  按条宽/画面宽/滚动时长算），不再按序号轮转硬塞忙轨道；
-     *  全忙时落最早清尾的那条，重叠最少。顶/底固定找空行，
-     *  全占满 lane=-1 丢弃，不叠在最后一行互相盖住。
+    /** 轨道分配（照手机端 FrameLanes 口径）：滚动弹幕只进真正放得下的
+     *  轨道——前一条尾巴已完全进屏并留间距（尾部让开），且宽弹幕
+     *  速度更快也不会在前一条离屏前追上它的尾巴（不追尾）；
+     *  全忙 lane=-1 丢弃。旧版全忙时硬塞最早清尾的轨道又不延时，
+     *  高峰同行叠字看不清。顶/底固定找空行，全占满同样丢弃。
      *  list 已按时间排序、已测宽。 */
     private void assignLanes(List<Item> list, Snapshot snap) {
-        float[] scrollFreeAt = new float[snap.lanes];
+        float[] prevStart = new float[snap.lanes];
+        float[] prevWidth = new float[snap.lanes];
+        boolean[] laneUsed = new boolean[snap.lanes];
         float[] topFreeAt = new float[snap.lanes];
         float[] bottomFreeAt = new float[snap.lanes];
-        float gap = snap.textSize * 0.6f;
+        float gap = snap.textSize * 0.75f;
+        float viewW = Math.max(1f, snap.viewWidth);
         for (Item it : list) {
             if (it.mode == 5 || it.mode == 4) {
                 float[] freeAt = it.mode == 5 ? topFreeAt : bottomFreeAt;
@@ -491,15 +495,28 @@ public class DanmakuView extends View {
                 it.lane = lane;
                 if (lane >= 0) freeAt[lane] = it.timeSec + FIXED_DURATION;
             } else {
-                int lane = 0;
-                for (int i = 1; i < snap.lanes; i++) {
-                    if (scrollFreeAt[i] < scrollFreeAt[lane]) lane = i;
+                float speed = (viewW + it.width) / snap.duration;
+                int lane = -1;
+                for (int i = 0; i < snap.lanes; i++) {
+                    if (!laneUsed[i]) { lane = i; break; }
+                    float prevSpeed = (viewW + prevWidth[i]) / snap.duration;
+                    float elapsed = it.timeSec - prevStart[i];
+                    if (elapsed < 0) continue;
+                    // 尾部让开：前一条尾巴进屏并留出间距
+                    if (prevSpeed * elapsed < prevWidth[i] + gap) continue;
+                    // 不追尾：前一条完全离屏时，新弹幕头还没到它的尾巴
+                    float prevExit = prevStart[i]
+                            + (viewW + prevWidth[i]) / prevSpeed;
+                    if ((prevExit - it.timeSec) * speed > viewW) continue;
+                    lane = i;
+                    break;
                 }
                 it.lane = lane;
-                float clearSec = snap.duration
-                        * (it.width + gap) / Math.max(1f, snap.viewWidth + it.width);
-                scrollFreeAt[lane] = Math.max(scrollFreeAt[lane], it.timeSec)
-                        + clearSec;
+                if (lane >= 0) {
+                    laneUsed[lane] = true;
+                    prevStart[lane] = it.timeSec;
+                    prevWidth[lane] = it.width;
+                }
             }
         }
     }
