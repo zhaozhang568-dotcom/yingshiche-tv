@@ -319,7 +319,9 @@ final class PlayResolve {
         out.add(new Quality(name, url, headers));
     }
 
-    /** 按记忆的画质名选档（照上游带画质名走）：同名命中用它，找不到回第一档。 */
+    /** 按记忆的画质名选档：同名/规范化同名命中用它；档名写法变了
+     *  对不上时按档位等级回退（不低于记忆档的最低一档，没有则最高档），
+     *  不再直接回第一档落到低画质；无记忆时选最高档。 */
     static int qualityIndexForName(List<Quality> qualities, String wantName) {
         if (qualities == null || qualities.isEmpty()) return 0;
         if (wantName != null && !wantName.trim().isEmpty()) {
@@ -327,7 +329,66 @@ final class PlayResolve {
             for (int i = 0; i < qualities.size(); i++) {
                 if (want.equalsIgnoreCase(qualities.get(i).name.trim())) return i;
             }
+            String wantNorm = normalizeQualityName(want);
+            for (int i = 0; i < qualities.size(); i++) {
+                String nameNorm = normalizeQualityName(qualities.get(i).name);
+                if (!wantNorm.isEmpty() && (wantNorm.equals(nameNorm)
+                        || (qualityScoreName(want) == qualityScoreName(qualities.get(i).name)
+                        && (nameNorm.contains(wantNorm)
+                        || wantNorm.contains(nameNorm))))) return i;
+            }
+            int wantScore = qualityScoreName(want);
+            if (wantScore > 0) {
+                int bestAtOrAbove = -1;
+                int bestAtOrAboveScore = Integer.MAX_VALUE;
+                int highest = -1;
+                int highestScore = 0;
+                for (int i = 0; i < qualities.size(); i++) {
+                    int score = qualityScoreName(qualities.get(i).name);
+                    if (score > highestScore) {
+                        highestScore = score;
+                        highest = i;
+                    }
+                    if (score >= wantScore && score < bestAtOrAboveScore) {
+                        bestAtOrAboveScore = score;
+                        bestAtOrAbove = i;
+                    }
+                }
+                if (bestAtOrAbove >= 0) return bestAtOrAbove;
+                if (highest >= 0) return highest;
+            }
         }
+        int highest = 0;
+        int highestScore = 0;
+        for (int i = 0; i < qualities.size(); i++) {
+            int score = qualityScoreName(qualities.get(i).name);
+            if (score > highestScore) {
+                highestScore = score;
+                highest = i;
+            }
+        }
+        return highestScore > 0 ? highest : 0;
+    }
+
+    private static String normalizeQualityName(String name) {
+        if (name == null) return "";
+        return name.trim().toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[\\s\\-_·|/\\\\()\\[\\]]+", "");
+    }
+
+    /** 画质档名等级（以纵向分辨率档位计，未知为 0）。 */
+    static int qualityScoreName(String name) {
+        if (name == null) return 0;
+        String t = name.trim().toLowerCase(java.util.Locale.ROOT);
+        if (t.contains("2160") || t.contains("4k") || t.contains("uhd")
+                || t.contains("超高清") || t.contains("蓝光")
+                || t.contains("原画") || t.contains("臻彩")) return 2160;
+        if (t.contains("1440") || t.contains("2k") || t.contains("qhd")) return 1440;
+        if (t.contains("1080") || t.contains("fhd") || t.contains("超清")) return 1080;
+        if (t.contains("720") || t.contains("高清")) return 720;
+        if (t.contains("480") || t.contains("标清")) return 480;
+        if (t.contains("360") || t.contains("流畅")) return 360;
+        if (t.contains("240")) return 240;
         return 0;
     }
 

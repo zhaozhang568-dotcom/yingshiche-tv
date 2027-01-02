@@ -6,6 +6,7 @@ import com.github.catvod.crawler.SpiderDebug;
 import com.github.tvbox.osc.util.BoundedBody;
 import com.github.tvbox.osc.util.OkGoHelper;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -43,6 +44,11 @@ public class JsonParallel {
     public static final List<JSONObject> LAST_ALTERNATES =
             java.util.Collections.synchronizedList(new ArrayList<>());
 
+    /** 首个可用结果到达后短窗收集其余候选、按画质评分选最高，
+     *  不再先到先得（低码率解析先回来会把后集画质拉低）；
+     *  已拿到 4K 级结果或候选全部返回时不等满窗口。 */
+    private static final long QUALITY_WINDOW_MS = 2000;
+
     private static final Set<Call> ACTIVE_CALLS = ConcurrentHashMap.newKeySet();
     private static final Set<Future<?>> ACTIVE_FUTURES = ConcurrentHashMap.newKeySet();
 
@@ -77,7 +83,9 @@ public class JsonParallel {
         boolean[] handedOff = {false};
         Set<String> diagDone = ConcurrentHashMap.newKeySet();
         try {
+            int submitIndex = 0;
             for (final String jxName : jx.keySet()) {
+                final int jxIndex = submitIndex++;
                 final String parseUrl = jx.get(jxName);
                 Future<JSONObject> future = completion.submit(() -> {
                     Call call = null;
@@ -110,8 +118,11 @@ public class JsonParallel {
                             diagLines.add(diagLine(jxName.split("\u0001")[0],
                                     response.code(), json, result, url) + diagErr);
                             diagDone.add(jxName);
-                            if (result != null) result.put("jxFrom",
-                                    jxName.split("\u0001")[0]);
+                            if (result != null) {
+                                result.put("jxFrom",
+                                        jxName.split("\u0001")[0]);
+                                result.put("jxIndex", jxIndex);
+                            }
                             return result;
                         }
                     } catch (Throwable th) {
@@ -127,33 +138,56 @@ public class JsonParallel {
                 ACTIVE_FUTURES.add(future);
             }
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(50);
+            List<JSONObject> candidates = new ArrayList<>();
+            long windowEnd = 0;
+            int consumed = 0;
             for (int i = 0; i < futures.size(); i++) {
-                long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                long limit = candidates.isEmpty() ? deadline
+                        : Math.min(deadline, windowEnd);
+                long waitMs = TimeUnit.NANOSECONDS.toMillis(limit - System.nanoTime());
                 if (waitMs <= 0) break;
                 Future<JSONObject> completed = completion.poll(waitMs, TimeUnit.MILLISECONDS);
                 if (completed == null) break;
+                consumed = i + 1;
                 JSONObject result = null;
                 try {
                     result = completed.get();
                 } catch (Throwable th) {
                     SpiderDebug.log(th);
                 }
-                // 播放器当门槛：非空且不等于页面的地址都先喂播放器，
+                // 播放器当门槛：非空且不等于页面的地址都算可用候选，
                 // 短地址/12360没监听不因长度或TCP直接落嗅探；
-                // 播放器拒绝后上层换后台收集的下一候选。
+                // 首个可用后短窗收集、按画质评分选最高再喂播放器，
+                // 其余候选留作替补，播放器拒绝后上层换下一个。
                 if (result != null && result.length() > 0) {
                     if (isPlausible(result.optString("url", ""), url)) {
-                        LAST_DIAG = buildDiag(jx, diagLines, diagDone,
-                                result.optString("jxFrom", ""));
-                        handedOff[0] = true;
-                        collectAlternatesAsync(completion, futures, calls,
-                                executor, jx, diagLines, diagDone, url,
-                                result.optString("jxFrom", ""), deadline,
-                                futures.size() - i - 1);
-                        return result;
-                    }
-                    if (emptyResult == null) emptyResult = result;
+                        if (candidates.isEmpty()) {
+                            windowEnd = System.nanoTime()
+                                    + TimeUnit.MILLISECONDS.toNanos(QUALITY_WINDOW_MS);
+                        }
+                        candidates.add(result);
+                        if (qualityScore(result) >= 2160) break;
+                    } else if (emptyResult == null) emptyResult = result;
                 }
+            }
+            if (!candidates.isEmpty()) {
+                candidates.sort((a, b) -> {
+                    int byScore = Integer.compare(qualityScore(b), qualityScore(a));
+                    if (byScore != 0) return byScore;
+                    return Integer.compare(a.optInt("jxIndex", Integer.MAX_VALUE),
+                            b.optInt("jxIndex", Integer.MAX_VALUE));
+                });
+                JSONObject winner = candidates.get(0);
+                for (int i = 1; i < candidates.size(); i++)
+                    LAST_ALTERNATES.add(candidates.get(i));
+                LAST_DIAG = buildDiag(jx, diagLines, diagDone,
+                        winner.optString("jxFrom", ""));
+                handedOff[0] = true;
+                collectAlternatesAsync(completion, futures, calls,
+                        executor, jx, diagLines, diagDone, url,
+                        winner.optString("jxFrom", ""), deadline,
+                        futures.size() - consumed);
+                return winner;
             }
         } catch (Throwable th) {
             SpiderDebug.log(th);
@@ -178,6 +212,81 @@ public class JsonParallel {
     }
 
 
+
+    /** 解析结果画质评分（以纵向分辨率档位计，未知为 0）：
+     *  本机官源代理按 4K 级、结构化画质字段/档名优先，
+     *  地址里带明确档位标记（2160p/1080p 等）也认。 */
+    static int qualityScore(JSONObject result) {
+        if (result == null) return 0;
+        String url = result.optString("url", "");
+        if (isLoopbackProxy(url)) return 2160;
+        int score = 0;
+        score = Math.max(score, scoreValue(result.opt("height")));
+        score = Math.max(score, scoreValue(result.opt("resolution")));
+        score = Math.max(score, scoreValue(result.opt("quality")));
+        score = Math.max(score, scoreValue(result.opt("name")));
+        score = Math.max(score, scoreValue(result.opt("label")));
+        JSONArray qualities = result.optJSONArray("qualities");
+        if (qualities == null) qualities = result.optJSONArray("quality");
+        if (qualities != null) {
+            for (int i = 0; i < qualities.length(); i++) {
+                JSONObject q = qualities.optJSONObject(i);
+                if (q != null) {
+                    score = Math.max(score, scoreValue(q.opt("height")));
+                    score = Math.max(score, scoreValue(q.opt("name")));
+                    score = Math.max(score, scoreValue(q.opt("quality")));
+                } else {
+                    score = Math.max(score, scoreText(qualities.optString(i, "")));
+                }
+            }
+        }
+        JSONObject data = result.optJSONObject("data");
+        if (data != null && data != result)
+            score = Math.max(score, qualityScore(data));
+        score = Math.max(score, scoreUrl(url));
+        return score;
+    }
+
+    private static int scoreValue(Object value) {
+        if (value == null) return 0;
+        if (value instanceof Number) {
+            int n = ((Number) value).intValue();
+            return n >= 240 && n <= 4320 ? n : 0;
+        }
+        return scoreText(String.valueOf(value));
+    }
+
+    static int scoreText(String text) {
+        if (text == null) return 0;
+        String t = text.trim().toLowerCase(java.util.Locale.ROOT);
+        if (t.isEmpty()) return 0;
+        if (t.contains("2160") || t.contains("4k") || t.contains("uhd")
+                || t.contains("超高清") || t.contains("蓝光")
+                || t.contains("原画") || t.contains("臻彩")) return 2160;
+        if (t.contains("1440") || t.contains("2k") || t.contains("qhd")) return 1440;
+        if (t.contains("1080") || t.contains("fhd") || t.contains("超清")) return 1080;
+        if (t.contains("720") || t.contains("高清")) return 720;
+        if (t.contains("480") || t.contains("标清")) return 480;
+        if (t.contains("360") || t.contains("流畅")) return 360;
+        if (t.contains("240")) return 240;
+        return 0;
+    }
+
+    private static int scoreUrl(String url) {
+        if (url == null) return 0;
+        String u = url.toLowerCase(java.util.Locale.ROOT);
+        int[] tiers = {2160, 1440, 1080, 720, 480, 360};
+        for (int tier : tiers) {
+            String n = String.valueOf(tier);
+            if (u.contains(n + "p") || u.contains("/" + n + "/")
+                    || u.contains("_" + n + "_") || u.contains("-" + n + "-")
+                    || u.contains("=" + n + "&") || u.contains("=" + n + "#"))
+                return tier;
+        }
+        if (u.contains("/4k/") || u.contains("_4k_") || u.contains("-4k-")
+                || u.contains("4k.m3u8") || u.contains("4k.mp4")) return 2160;
+        return 0;
+    }
 
     static boolean isPlausible(String candidate, String pageUrl) {
         if (candidate == null) return false;
