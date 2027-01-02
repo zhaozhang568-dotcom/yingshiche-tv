@@ -105,6 +105,14 @@ public class MainActivity extends TvActivity {
     private boolean configLoading = false;
     private String loadingApiUrl = "";
     private int configGeneration = 0;
+    // 强制刷新回调（照手机端）：打开/登录后 3 秒首刷，内部成功信号
+    // （接口初始化 success）到才提示「接口已刷新」并停重试；无信号马上
+    // 二刷，还是没有等 2 秒三刷就停。首次+重试+手动每分钟最多 3 次
+    // （接口 5 秒内连刷 5 次才封号，此闸门远在其内），计数落盘，
+    // 重启软件也不能绕过；手动强制刷新取消待执行的自动重试。
+    private static volatile boolean coldStartForceRefreshDone = false;
+    private Runnable coldStartForceRefreshTask;
+    private Runnable forceRefreshRetryTask;
     private int listGeneration = 0;
     private String lastSortSourceKey = "";
     private int pendingListGen = 0;
@@ -340,7 +348,8 @@ public class MainActivity extends TvActivity {
         showHomeCache();
         if (!disclaimerAccepted()) showDisclaimerGate();
         else if (!YscLogin.isLoggedIn()) showLoginGate();
-        else { maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this); }
+        else { maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
+            scheduleAutoForceRefresh(false); }
         // 首帧先画骨架，接口加载延后到首帧后，不挡画面出现。
         rootFrame.post(this::reloadConfig);
         rootFrame.postDelayed(this::showLastCrashIfAny,
@@ -469,11 +478,9 @@ public class MainActivity extends TvActivity {
             loginGateLaunched = false;
             apiVerifyNoticeDone = false; // 登录后进主页重新提示验证接口
             shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
-            // 登录过后等 4 秒再强制刷新，给接口/首页先稳住
-            rootFrame.postDelayed(() -> {
-                if (!isFinishing() && !isDestroyed() && YscLogin.isLoggedIn())
-                    reloadConfig(true);
-            }, 4000);
+            // 登录过后等 3 秒再强制刷新（照手机端回调节奏），
+            // 无内部成功信号马上二刷、等 2 秒三刷后停
+            scheduleAutoForceRefresh(true);
             maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
         }
         // 登录检测：回前台统一检测（启动、欢迎信同意后、退出登录回首页），
@@ -563,6 +570,9 @@ public class MainActivity extends TvActivity {
             catch (Throwable ignored) {}
         }
         if (posterGrid != null) Ui.releaseGridPark(posterGrid); // 23
+        cancelForceRefreshTasks();
+        // 用户退出后进程常驻电视内存，再打开算新一次打开：3 秒强制刷新重新生效
+        if (isFinishing()) coldStartForceRefreshDone = false;
         super.onDestroy();
     }
 
@@ -2152,6 +2162,7 @@ public class MainActivity extends TvActivity {
             }
             homeBtn.requestFocus();
             if (categories.isEmpty()) reloadConfig();
+            scheduleAutoForceRefresh(false);
             maybeStartupRecommend();
             scheduleUpdateCheck();
             AnonStats.schedule(this);
@@ -2647,7 +2658,97 @@ public class MainActivity extends TvActivity {
      * 回退缓存，不会刷一次空屏。普通加载/切换保持缓存优先保速度。
      */
     private void reloadConfig(boolean forceRefresh) {
+        reloadConfig(forceRefresh, 0, false);
+    }
+
+    /** 打开/登录后 3 秒自动首刷；login=true 时即使本进程已刷过也排
+     *  （登录换了接口必须刷），已在排队就不重复排、不重置计时。 */
+    private void scheduleAutoForceRefresh(boolean login) {
+        if (!login && coldStartForceRefreshDone) return;
+        if (coldStartForceRefreshTask != null) return;
+        if (TextUtils.isEmpty(Hawk.get(HawkConfig.API_URL, ""))) return;
+        coldStartForceRefreshTask = () -> {
+            coldStartForceRefreshTask = null;
+            if (isFinishing() || isDestroyed() || !YscLogin.isLoggedIn()) return;
+            reloadConfig(true, 0, true);
+        };
+        main.postDelayed(coldStartForceRefreshTask, 3000);
+    }
+
+    private void cancelForceRefreshRetry() {
+        if (forceRefreshRetryTask != null) {
+            main.removeCallbacks(forceRefreshRetryTask);
+            forceRefreshRetryTask = null;
+        }
+    }
+
+    private void cancelForceRefreshTasks() {
+        cancelForceRefreshRetry();
+        if (coldStartForceRefreshTask != null) {
+            main.removeCallbacks(coldStartForceRefreshTask);
+            coldStartForceRefreshTask = null;
+        }
+    }
+
+    /** 占一个强制刷新名额：1 分钟内首次+重试+手动总共不超过 3 次，
+     *  时间戳落盘，重启也不能绕过。不设最小间隔，首次无成功信号
+     *  才能马上刷第二次。超限返回 false，调用方不得再打接口。 */
+    private static synchronized boolean claimForceRefreshSlot() {
+        long now = System.currentTimeMillis();
+        String raw = Hawk.get("force_refresh_attempts_ms", "");
+        java.util.List<Long> attempts = new ArrayList<>();
+        if (raw != null) {
+            for (String part : raw.split(",")) {
+                try {
+                    long at = Long.parseLong(part.trim());
+                    if (now - at < 60_000L) attempts.add(at);
+                } catch (Throwable ignored) {}
+            }
+        }
+        if (attempts.size() >= 3) return false;
+        attempts.add(now);
+        StringBuilder sb = new StringBuilder();
+        for (long at : attempts) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(at);
+        }
+        Hawk.put("force_refresh_attempts_ms", sb.toString());
+        return true;
+    }
+
+    /** 自动首刷无内部成功信号才重试：马上第二次，还是没有等 2 秒
+     *  第三次就停止（autoAttempt 0/1/2 共最多 3 次）。 */
+    private void scheduleForceRefreshRetry(int autoAttempt) {
+        if (autoAttempt >= 2) return;
+        cancelForceRefreshRetry();
+        forceRefreshRetryTask = () -> {
+            forceRefreshRetryTask = null;
+            if (isFinishing() || isDestroyed() || !YscLogin.isLoggedIn()) return;
+            reloadConfig(true, autoAttempt + 1, true);
+        };
+        main.postDelayed(forceRefreshRetryTask,
+                autoAttempt == 0 ? 0L : 2_000L);
+    }
+
+    private void reloadConfig(boolean forceRefresh, int autoAttempt,
+                              boolean isAutoForce) {
         String requestedApi = Hawk.get(HawkConfig.API_URL, "");
+        if (forceRefresh) {
+            coldStartForceRefreshDone = true;
+            if (coldStartForceRefreshTask != null) {
+                main.removeCallbacks(coldStartForceRefreshTask);
+                coldStartForceRefreshTask = null;
+            }
+            // 手动强制刷新取消待执行的自动重试，且同样计入防封总次数
+            if (!isAutoForce) cancelForceRefreshRetry();
+            if (!TextUtils.isEmpty(requestedApi)
+                    && !claimForceRefreshSlot()) {
+                cancelForceRefreshRetry();
+                Toast.makeText(this, "刷新太频繁，已为你拦下，请稍后再试",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+        }
         // onCreate 与 onResume 先后排队同接口加载只跑一轮，第二次不取消
         // 第一轮重拉；切到别的接口或真刷新不受此限。
         if (!forceRefresh && configLoading
@@ -2688,6 +2789,16 @@ public class MainActivity extends TvActivity {
                 new ApiConfig.LoadConfigCallback() {
                 @Override public void success() {
                     if (gen != configGeneration) return;
+                    if (forceRefresh) {
+                        // 内部成功信号：接口初始化返回成功才提示，
+                        // 并停掉待执行的自动重试（不靠捕捉提示文字判断）
+                        main.post(() -> {
+                            if (gen != configGeneration) return;
+                            cancelForceRefreshRetry();
+                            Toast.makeText(MainActivity.this, "接口已刷新",
+                                    Toast.LENGTH_SHORT).show();
+                        });
+                    }
                     String spider = ApiConfig.get().getSpider();
                     if (TextUtils.isEmpty(spider)) {
                         main.post(() -> onConfigReady(gen));
@@ -2722,6 +2833,10 @@ public class MainActivity extends TvActivity {
                         loadingApiUrl = "";
                         if ("接口已切换".equals(msg)) return;
                         if (rollbackApiSwitch(apiUrl)) return;
+                        // 无内部成功信号：自动首刷马上二刷、等 2 秒
+                        // 三刷后停；手动刷新失败不自动重试
+                        if (forceRefresh && isAutoForce)
+                            scheduleForceRefreshRetry(autoAttempt);
                         if (keepShownHomeContent()) return;
                         setStatus("接口加载失败：" + msg + "（去设置检查地址）");
                     });
@@ -4105,6 +4220,7 @@ public class MainActivity extends TvActivity {
      *  加载失败按 pendingApiSwitch 回滚到原接口。 */
     private void switchApiUi(String from, String to) {
         if (to == null || to.equals(from)) return;
+        cancelForceRefreshRetry(); // 旧接口的自动重试不许串到新接口上
         setStatus(""); // 切接口先清旧状态提示，秒显快照也不带旧「已到底」
         homeCacheGen++; // 旧接口在飞的快照解析作废
         if (!TextUtils.isEmpty(from)) stashHomeSnapshot(from);
