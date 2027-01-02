@@ -126,15 +126,16 @@ public final class YscFestivalSplash {
 
     /**
      * 全软件背景图：与节日启动页同节日、同窗口、同开关。
-     * 开关开且在节日窗口内用对应节日纯背景（无字无 Logo、已压暗），
-     * 非节日用平时默认背景；开关关返回 null，各页恢复原主题背景。
+     * 开关开且在节日窗口内用对应节日纯背景（无字无 Logo、已压暗）；
+     * 非节日或开关关返回 null，平时保持用户自己设置的原背景原样，
+     * 不用平时纯背景覆盖。
      * 平时启动视频不受影响（启动页不走这里）。
      */
     public static String backgroundAsset() {
         if (!enabled()) return null;
         Theme t = null;
         try { t = today(); } catch (Throwable ignored) {}
-        if (t == null) return "festival_bg/00-default.jpg";
+        if (t == null) return null;
         switch (t.kind) {
             case NEW_YEAR: return "festival_bg/01-yuandan.jpg";
             case XIAONIAN: return "festival_bg/02-xiaonian.jpg";
