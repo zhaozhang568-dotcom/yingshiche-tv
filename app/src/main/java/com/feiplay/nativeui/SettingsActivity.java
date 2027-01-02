@@ -386,7 +386,7 @@ public class SettingsActivity extends TvActivity {
             try { Hawk.delete("settings_lock_verified_url"); }
             catch (Throwable ignored) {}
             YscLogin.logout();
-            // 回首页由登录检测弹登录框，登录完成照常等 4 秒强制刷新
+            // 回首页由登录检测弹登录框，登录完成照常等 3 秒强制刷新
             finish();
         });
         TextView tv = Ui.text(this, "验证失败请重新登录", 16, Ui.TEXT);
@@ -9038,6 +9038,7 @@ public class SettingsActivity extends TvActivity {
         rows.add(new Row("v" + appVersionName() + " 电视版", "2027-01-01", null));
         // 更新日志清零：旧记录全部删除，从本版开始只写更新、修复、版本提升。
         String[] items = {
+                "修复：强制刷新加内部成功回调，打开或登录后 3 秒首刷，无信号马上二刷、等 2 秒三刷后停，每分钟最多 3 次，手动刷新取消自动重试",
                 "修复：弹幕优先走 LogVar 秒加载，壳子弹幕地址改走同逻辑自动匹配，不再提示未搜到",
                 "修复：播放中不再跳系统屏保，播放页常亮（暂停、缓冲、切集都不进屏保）",
                 "修复：上次崩溃弹窗补上异常与堆栈，不再只有时间设备等头部信息，拍照发回能直接定位",
