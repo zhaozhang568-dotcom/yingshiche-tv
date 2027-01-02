@@ -124,6 +124,54 @@ public final class YscFestivalSplash {
         return null;
     }
 
+    /**
+     * 全软件背景图：与节日启动页同节日、同窗口、同开关。
+     * 开关开且在节日窗口内用对应节日纯背景（无字无 Logo、已压暗），
+     * 非节日用平时默认背景；开关关返回 null，各页恢复原主题背景。
+     * 平时启动视频不受影响（启动页不走这里）。
+     */
+    public static String backgroundAsset() {
+        if (!enabled()) return null;
+        Theme t = null;
+        try { t = today(); } catch (Throwable ignored) {}
+        if (t == null) return "festival_bg/00-default.jpg";
+        switch (t.kind) {
+            case NEW_YEAR: return "festival_bg/01-yuandan.jpg";
+            case XIAONIAN: return "festival_bg/02-xiaonian.jpg";
+            case CHUXI: return "festival_bg/03-chuxi.jpg";
+            case SPRING: return "festival_bg/04-chunjie.jpg";
+            case LANTERN: return "festival_bg/05-yuanxiao.jpg";
+            case QINGMING: return "festival_bg/06-qingming.jpg";
+            case MAY_DAY: return "festival_bg/07-wuyi.jpg";
+            case DRAGON_BOAT: return "festival_bg/08-duanwu.jpg";
+            case QIXI: return "festival_bg/09-qixi.jpg";
+            case MID_AUTUMN: return "festival_bg/10-zhongqiu.jpg";
+            case NATIONAL: return "festival_bg/11-guoqing.jpg";
+            case CHONGYANG: return "festival_bg/12-chongyang.jpg";
+            case WINTER: return "festival_bg/13-dongzhi.jpg";
+            case CHRISTMAS: default: return "festival_bg/14-shengdan.jpg";
+        }
+    }
+
+    private static Bitmap bgCache;
+    private static String bgCacheName;
+
+    /** 背景图降采样解码并全进程缓存一张：32 位弱机不反复解 1920 图。 */
+    public static synchronized Bitmap backgroundBitmap(Context c, String asset) {
+        if (c == null || asset == null) return null;
+        if (asset.equals(bgCacheName) && bgCache != null && !bgCache.isRecycled())
+            return bgCache;
+        try (InputStream in = c.getAssets().open(asset)) {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inSampleSize = 2;
+            Bitmap bmp = BitmapFactory.decodeStream(in, null, o);
+            if (bmp != null) { bgCache = bmp; bgCacheName = asset; }
+            return bmp;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static int[] lunarMonthDay(Calendar now) {
         try {
             ChineseCalendar c = new ChineseCalendar();

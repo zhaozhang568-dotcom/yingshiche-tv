@@ -1175,7 +1175,8 @@ public class RecommendActivity extends TvActivity {
         boolean wide = openShelf.archetype == RecommendData.ARCH_WIDE;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(wide ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        root.setBackgroundColor(Ui.BG);
+        root.setBackgroundColor(YscFestivalSplash.backgroundAsset() != null
+                ? Color.TRANSPARENT : Ui.BG);
         int pad = Ui.dp(this, 26);
 
         if (wide) {

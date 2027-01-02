@@ -9038,6 +9038,7 @@ public class SettingsActivity extends TvActivity {
         rows.add(new Row("v" + appVersionName() + " 电视版", "2027-01-02", null));
         // 更新日志清零：旧记录全部删除，从本版开始只写更新、修复、版本提升。
         String[] items = {
+                "更新：节日主题背景与节日启动页同步，14 个节日窗口内整个软件背景自动换对应节日纯背景，平时显示默认背景，内容区压暗保证可读；与节日启动页共用同一开关，关掉恢复原背景，平时启动视频不变",
                 "更新：节日启动页，元旦、小年、除夕、春节、元宵、清明、五一、端午、七夕、中秋、国庆、重阳、冬至、圣诞 14 个节日到时自动显示精致整图启动页（含原 Logo、「影视车」大字、「打造一站式观影体验」、祥云与每节日专属元素、机器人吉祥物和节日徽章，并叠加粒子、烟花、雨雪星点等轻动画），平时保持原启动视频，遥控按任意键跳过；设置主题与外观可开关、逐个预览 14 个节日",
                 "修复：历史播放点进来按上次集数和进度续播，不再从头播；点播被判成直播流也照样落续播位置，看到接近片尾还剩几分钟同样续播，起播瞬间不把旧进度清掉",
                 "版本提升：电视版 v1.8.3，32 位与 64 位分包",
@@ -10071,12 +10072,13 @@ public class SettingsActivity extends TvActivity {
                 }));
         rows.get(rows.size() - 1).choiceIdx = iconStyle;
         boolean festivalSplash = YscFestivalSplash.enabled();
-        rows.add(new Row("节日启动页", onOff(festivalSplash), () -> {
+        rows.add(new Row("节日启动页与背景", onOff(festivalSplash), () -> {
             boolean now = !YscFestivalSplash.enabled();
             YscFestivalSplash.setEnabled(now);
+            refreshFestivalBackground();
             rebuildKeepFocus("主题与外观");
-            setStatus(now ? "节日启动页已开：14 个节日到时自动显示，平时保持启动视频"
-                    : "节日启动页已关：启动一直播启动视频");
+            setStatus(now ? "节日启动页与背景已开：14 个节日到时启动页与全软件背景同步换节日主题，平时默认背景、启动视频不变"
+                    : "节日启动页与背景已关：启动一直播启动视频，背景恢复原主题");
         }));
         rows.add(new Row("预览节日启动页", "14 个节日 ›", () ->
                 showChoice("预览节日启动页", YscFestivalSplash.previewNames(), -1, pick -> {
