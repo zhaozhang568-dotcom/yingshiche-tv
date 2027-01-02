@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -17,6 +18,7 @@ import android.view.View;
 
 import com.orhanobut.hawk.Hawk;
 
+import java.io.InputStream;
 import java.util.Calendar;
 
 /**
@@ -142,7 +144,7 @@ public final class YscFestivalSplash {
         private final boolean preview;
         private final long start = SystemClock.uptimeMillis();
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private Bitmap logo, robot;
+        private Bitmap logo, robot, assetImage;
 
         public SplashView(Context c, Theme theme, long durationMs, boolean preview) {
             super(c);
@@ -154,6 +156,12 @@ public final class YscFestivalSplash {
             try {
                 int id = c.getResources().getIdentifier("ysc_robot", "drawable", c.getPackageName());
                 if (id != 0) robot = BitmapFactory.decodeResource(c.getResources(), id);
+            } catch (Throwable ignored) {}
+            // 望舒素材包整图：本地 assets 打包，不联网。整图已含原 Logo、
+            // 「影视车」大字、「打造一站式观影体验」、祥云、节日专属元素、
+            // 机器人吉祥物与节日徽章；缺失时回退下方 Canvas 版。
+            try (InputStream in = c.getAssets().open(assetName(theme.kind))) {
+                assetImage = BitmapFactory.decodeStream(in);
             } catch (Throwable ignored) {}
         }
 
@@ -170,12 +178,127 @@ public final class YscFestivalSplash {
             return ((x >>> 8) & 0xFFFF) / 65535f;
         }
 
+        private static String assetName(Kind kind) {
+            switch (kind) {
+                case NEW_YEAR: return "festival_splash/01-yuandan.jpg";
+                case XIAONIAN: return "festival_splash/02-xiaonian.jpg";
+                case CHUXI: return "festival_splash/03-chuxi.jpg";
+                case SPRING: return "festival_splash/04-chunjie.jpg";
+                case LANTERN: return "festival_splash/05-yuanxiao.jpg";
+                case QINGMING: return "festival_splash/06-qingming.jpg";
+                case MAY_DAY: return "festival_splash/07-wuyi.jpg";
+                case DRAGON_BOAT: return "festival_splash/08-duanwu.jpg";
+                case QIXI: return "festival_splash/09-qixi.jpg";
+                case MID_AUTUMN: return "festival_splash/10-zhongqiu.jpg";
+                case NATIONAL: return "festival_splash/11-guoqing.jpg";
+                case CHONGYANG: return "festival_splash/12-chongyang.jpg";
+                case WINTER: return "festival_splash/13-dongzhi.jpg";
+                case CHRISTMAS: default: return "festival_splash/14-shengdan.jpg";
+            }
+        }
+
+        /** 素材包整图 + 轻粒子层（TV 降档）+ 真实进度/跳过提示。 */
+        private void drawAssetSplash(Canvas cv, float w, float h, float t, float enter, float s) {
+            int srcW = assetImage.getWidth();
+            int srcH = Math.max(1, (int) (assetImage.getHeight() * 0.935f));
+            float zoom = 1f + 0.03f * enter;
+            float scale = Math.max(w / srcW, h / srcH) * zoom;
+            float dstW = srcW * scale, dstH = srcH * scale;
+            float left = (w - dstW) / 2f, top = (h - dstH) / 2f;
+            p.setShader(null);
+            p.setStyle(Paint.Style.FILL);
+            p.setAlpha((int) (255 * enter));
+            cv.drawBitmap(assetImage, new Rect(0, 0, srcW, srcH),
+                    new RectF(left, top, left + dstW, top + dstH), p);
+            p.setAlpha(255);
+            float phase = (t / 6f) % 1f;
+            // 轻粒子：清明细雨、冬至/圣诞雪花、七夕星点、烟花节绽放、其余金粒缓升
+            if (theme.kind == Kind.QINGMING) {
+                p.setStrokeWidth(2f * s); p.setStrokeCap(Paint.Cap.ROUND);
+                for (int i = 0; i < 36; i++) {
+                    float x = hash(i * 3 + 1) * w;
+                    float y = ((hash(i * 3 + 2) + phase * 1.3f) % 1f) * h;
+                    p.setColor(alpha(0xFFDCEFE2, 0.38f * enter));
+                    cv.drawLine(x, y, x - 8 * s, y + 34 * s, p);
+                }
+            } else if (theme.kind == Kind.WINTER || theme.kind == Kind.CHRISTMAS) {
+                for (int i = 0; i < 36; i++) {
+                    float x = hash(i * 3 + 1) * w
+                            + (float) Math.sin(phase * Math.PI * 2 + i) * 18 * s;
+                    float y = ((hash(i * 3 + 2) + phase * 0.5f) % 1f) * h;
+                    p.setColor(alpha(Color.WHITE, 0.72f * enter));
+                    cv.drawCircle(x, y, (2.4f + i % 4) * s, p);
+                }
+            } else if (theme.kind == Kind.QIXI) {
+                for (int i = 0; i < 36; i++) {
+                    float tw = 0.35f + 0.65f * (0.5f + 0.5f
+                            * (float) Math.sin(phase * Math.PI * 6 + i));
+                    p.setColor(alpha(0xFFFFD7EC, 0.75f * tw * enter));
+                    cv.drawCircle(hash(i * 3 + 1) * w, hash(i * 3 + 2) * h * 0.72f,
+                            (2.2f + i % 3) * s, p);
+                }
+            } else if (theme.kind == Kind.NEW_YEAR || theme.kind == Kind.CHUXI
+                    || theme.kind == Kind.SPRING || theme.kind == Kind.NATIONAL) {
+                float[][] centers = {{0.16f, 0.16f}, {0.84f, 0.13f}, {0.68f, 0.30f}};
+                for (int ci = 0; ci < centers.length; ci++) {
+                    float local = (phase * 2f + ci * 0.37f) % 1f;
+                    float radius = Math.min(w, h) * (0.035f + local * 0.13f);
+                    for (int i = 0; i < 16; i++) {
+                        double a = i / 16.0 * Math.PI * 2;
+                        p.setColor(alpha(i % 3 == 0 ? 0xFFFFD54F : 0xFFFFF3C4,
+                                (1f - local) * 0.85f * enter));
+                        cv.drawCircle(w * centers[ci][0] + (float) Math.cos(a) * radius,
+                                h * centers[ci][1] + (float) Math.sin(a) * radius, 2.8f * s, p);
+                    }
+                }
+                for (int i = 0; i < 20; i++) {
+                    float y = h * (1f - ((hash(i * 3 + 2) + phase * 0.45f) % 1f));
+                    p.setColor(alpha(0xFFFFD54F, 0.55f * enter));
+                    cv.drawCircle(hash(i * 3 + 1) * w, y, (2f + i % 3) * s, p);
+                }
+            } else {
+                for (int i = 0; i < 32; i++) {
+                    float drift = (hash(i * 3 + 2) + phase * 0.45f) % 1f;
+                    float y = h * (1f - drift);
+                    float x = hash(i * 3 + 1) * w
+                            + (float) Math.sin(phase * Math.PI * 2 + i) * 12 * s;
+                    p.setColor(alpha(0xFFFFD54F,
+                            (0.25f + 0.55f * (1f - Math.abs(drift - 0.5f) * 2f)) * enter));
+                    cv.drawCircle(x, y, (2f + i % 3) * s, p);
+                }
+            }
+            // 真实进度条 + 遥控跳过提示（整图示意进度已裁掉，不双份）
+            float progress = preview ? 1f
+                    : Math.min(1f, (SystemClock.uptimeMillis() - start) / (float) durationMs);
+            float px = w * 0.06f, pw = w * 0.88f, py = h * 0.955f;
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(alpha(Color.WHITE, 0.22f));
+            cv.drawRoundRect(new RectF(px, py, px + pw, py + 6 * s), 3 * s, 3 * s, p);
+            p.setShader(new LinearGradient(px, 0, px + pw, 0,
+                    theme.primary, theme.secondary, Shader.TileMode.CLAMP));
+            cv.drawRoundRect(new RectF(px, py, px + pw * progress, py + 6 * s), 3 * s, 3 * s, p);
+            p.setShader(null);
+            p.setColor(alpha(theme.glow, enter));
+            cv.drawCircle(px + pw * progress, py + 3 * s, 7 * s, p);
+            p.setTextAlign(Paint.Align.LEFT);
+            p.setTypeface(Typeface.DEFAULT);
+            p.setTextSize(24 * s);
+            p.setColor(alpha(0xFFC9D6EA, 0.92f * enter));
+            cv.drawText(preview ? "预览中 · 按任意键返回" : "遥控按任意键跳过",
+                    px, py - 22 * s, p);
+        }
+
         @Override protected void onDraw(Canvas cv) {
             float w = getWidth(), h = getHeight();
             if (w <= 0 || h <= 0) return;
             float t = (SystemClock.uptimeMillis() - start) / 1000f;
             float enter = Math.min(1f, t / 0.55f);
             float s = h / 1080f;
+            if (assetImage != null) {
+                drawAssetSplash(cv, w, h, t, enter, s);
+                postInvalidateDelayed(33);
+                return;
+            }
             // 背景：主题深色渐变 + 暗角
             p.setShader(new LinearGradient(0, 0, 0, h,
                     darken(theme.primary, 0.42f), 0xFF060A18, Shader.TileMode.CLAMP));
