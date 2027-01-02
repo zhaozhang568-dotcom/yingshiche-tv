@@ -17,8 +17,8 @@ android {
         applicationId 'com.yingshiche.mobile.tv'
         minSdk 26
         targetSdk 28
-        versionCode 1008002
-        versionName '1.8.2'
+        versionCode 1008003
+        versionName '1.8.3'
         multiDexEnabled true
         missingDimensionStrategy 'playbackEngine', 'media3'
         // 只打 64 位：包内无 lib/armeabi-v7a，jar 才会下 64 位 Rust 库
