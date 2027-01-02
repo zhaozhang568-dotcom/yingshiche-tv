@@ -1,4 +1,4 @@
-rootProject.name = "FeiPlayNative"
+rootProject.name = "YingshicheNative"
 include ':app'
 include ':core'
 include ':player'
