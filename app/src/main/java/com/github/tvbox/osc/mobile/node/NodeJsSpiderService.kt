@@ -42,6 +42,7 @@ object NodeJsSpiderService {
     suspend fun stop() { engine?.stop() }
     suspend fun stopWorker() { engine?.stopWorker() }
     suspend fun deactivateActive() { engine?.deactivateActive() }
+    fun invalidate(url: String) { engine?.invalidate(url) }
     suspend fun fetchAndMergeSites(context: Context, forceRefresh: Boolean = false) = requireEngine().fetchAndMergeSites(context, forceRefresh)
     suspend fun refreshConfig(context: Context) = requireEngine().refreshConfig(context)
     suspend fun applyCachedSites(context: Context): Int = engine?.applyCachedSites(context) ?: 0

@@ -4371,6 +4371,18 @@ public class SettingsActivity extends TvActivity {
         }, "api-speed").start();
     }
 
+    /** 设置里切接口统一落盘待验证切换：加载中强退重启也能回滚；
+     *  从 Node 猫源切走立即作废旧任务，不让它迟到覆盖新接口。 */
+    private void switchApiUrl(String to) {
+        String from = Prefs.str(HawkConfig.API_URL, "");
+        String next = to == null ? "" : to;
+        ApiConfig.noteApiSwitch(from, next);
+        if (ApiConfig.isNodeConfigUrl(from) && !from.equals(next)) {
+            ApiConfig.invalidateNode(from);
+        }
+        Hawk.put(HawkConfig.API_URL, next);
+    }
+
     /** 删除接口卡：删当前接口（照行右侧删除原逻辑），确认后真删配置，
      *  自动切到剩余第一个，没有剩余切空状态；焦点回删除卡原位。 */
     private void deleteCurrentApi() {
@@ -4390,7 +4402,7 @@ public class SettingsActivity extends TvActivity {
                     Hawk.put(HawkConfig.API_LINE_LIST, new ArrayList<>(ls));
                     String next = ls.isEmpty() ? ""
                             : HistoryHelper.getApiLineUrl(ls.get(0));
-                    Hawk.put(HawkConfig.API_URL, next == null ? "" : next);
+                    switchApiUrl(next);
                     markChanged();
                     rebuildPaneFromForm("接口配置");
                     if (next == null || next.isEmpty()) {
@@ -4443,7 +4455,7 @@ public class SettingsActivity extends TvActivity {
                             ls.add(HistoryHelper.buildApiLine(name, r[2]));
                             Hawk.put(HawkConfig.API_LINE_LIST, new ArrayList<>(ls));
                             Hawk.put(HawkConfig.API_LINE_SOURCE, "");
-                            Hawk.put(HawkConfig.API_URL, r[2]);
+                            switchApiUrl(r[2]);
                             markChanged();
                             backToRightList();
                             setStatus("接口已添加，返回首页重新加载。");
@@ -4475,7 +4487,7 @@ public class SettingsActivity extends TvActivity {
             Row apiRow = new Row(TextUtils.isEmpty(shownName) ? "未命名接口"
                     : ApiLinkCrypto.maskForDisplay(shownName), "",
                     () -> {
-                        Hawk.put(HawkConfig.API_URL, url);
+                        switchApiUrl(url);
                         markChanged();
                         buildRight("接口配置");
                         setStatus("已切换接口，返回首页重新加载。");
@@ -4496,7 +4508,7 @@ public class SettingsActivity extends TvActivity {
                                             newName.isEmpty() ? newUrl : newName, newUrl));
                                     Hawk.put(HawkConfig.API_LINE_LIST, new ArrayList<>(ls));
                                     if (url != null && url.equals(Prefs.str(HawkConfig.API_URL, ""))) {
-                                        Hawk.put(HawkConfig.API_URL, newUrl);
+                                        switchApiUrl(newUrl);
                                         markChanged();
                                     }
                                     backToRightList();
@@ -4518,7 +4530,7 @@ public class SettingsActivity extends TvActivity {
                                     if (url != null && url.equals(Prefs.str(HawkConfig.API_URL, ""))) {
                                         String next = ls.isEmpty() ? ""
                                                 : HistoryHelper.getApiLineUrl(ls.get(0));
-                                        Hawk.put(HawkConfig.API_URL, next == null ? "" : next);
+                                        switchApiUrl(next);
                                         markChanged();
                                     }
                                     backToRightList();
@@ -4545,7 +4557,7 @@ public class SettingsActivity extends TvActivity {
                                 Prefs.str(HawkConfig.API_URL, ""))) {
                             String next = ls.isEmpty() ? ""
                                     : HistoryHelper.getApiLineUrl(ls.get(0));
-                            Hawk.put(HawkConfig.API_URL, next == null ? "" : next);
+                            switchApiUrl(next);
                             markChanged();
                         }
                         rebuildPaneFromForm("接口配置");
@@ -9056,9 +9068,9 @@ public class SettingsActivity extends TvActivity {
         // 更新日志清零：旧记录全部删除，从本版开始只写更新、修复、版本提升。
         String[] items = {
                 "版本提升：电视版 v1.8.4，32 位与 64 位分包",
-                "修复：官源后集画质不再忽高忽低，解析短时间收集多个结果按画质选最高，不再谁先返回用谁；画质档名对不上时按档位等级回退，不再落到低画质档",
+                "修复：官源后集画质不再忽高忽低，解析短时间收集多个结果按画质选最高，不再谁先返回用谁；画质档名对不上时按档位等级回退，不再落到低画质档；芒果超级解析优先抢跑 4K 官解，短时间等最高画质，官解失败自动回退次高候选",
                 "更新：软件内部命名统一为影视车，日志标签、崩溃堆栈与日志导出文件名同步统一，旧跳过片头片尾设置和旧备份文件自动迁移不丢失",
-                "修复：Node 猫源（index.js.md5）首次加载提示正在启动 Node.js 并显示下载进度与已等待时长，不再空白像拉取不到；首启下载源文件给足时间、中途不再被掐死重下，校验文件拉取失败自动重试",
+                "修复：Node 猫源（index.js.md5）首次加载提示正在启动 Node.js 并显示下载进度与已等待时长，不再空白像拉取不到；首启下载源文件给足时间、中途不再被掐死重下，校验文件拉取失败自动重试；猫源加载失败或中途强退不再堵死，重启自动切回上一好接口，同源启动不重复排队，切走旧猫源不再覆盖新接口，有上次站点先铺出来，状态行可点开切接口",
                 "修复：接口只验证一次，验证成功后记住，之后每次启动不再提示正在验证接口、进设置也不再重复验证；换账号或退出重新登录才再验证一次，账号失效仍会提示验证失败并回到登录页，离线或超时不会被踢、设置照常能用",
                 "更新：节日主题背景与节日启动页同步，14 个节日窗口内整个软件背景自动换对应节日纯背景，平时保持自己设置的原背景原样，内容区压暗保证可读；与节日启动页共用同一开关，关掉恢复原背景，平时启动视频不变；元旦只认 1 月 1 日当天",
                 "更新：节日启动页，元旦、小年、除夕、春节、元宵、清明、五一、端午、七夕、中秋、国庆、重阳、冬至、圣诞 14 个节日到时自动显示精致整图启动页（含原 Logo、「影视车」大字、「打造一站式观影体验」、祥云与每节日专属元素、机器人吉祥物和节日徽章，并叠加粒子、烟花、雨雪星点等轻动画），平时保持原启动视频，遥控按任意键跳过；设置主题与外观可开关、逐个预览 14 个节日",
@@ -9178,7 +9190,7 @@ public class SettingsActivity extends TvActivity {
             main.post(() -> {
                 if (isDestroyed()) return;
                 if (ok) {
-                    Hawk.put(HawkConfig.API_URL, Prefs.ensureCustomSourceLine());
+                    switchApiUrl(Prefs.ensureCustomSourceLine());
                     markChanged();
                 }
                 finishAsyncForm("接口配置",
@@ -9205,7 +9217,7 @@ public class SettingsActivity extends TvActivity {
                     ? "T" + r.optInt("siteType", 4)
                     : r.optString("type", "").toUpperCase(Locale.ROOT);
             addRow(new Row(r.optString("name"), type + " · " + r.optString("key"), () -> {
-                Hawk.put(HawkConfig.API_URL, Prefs.ensureCustomSourceLine());
+                switchApiUrl(Prefs.ensureCustomSourceLine());
                 markChanged();
                 backToRightList();
                 setStatus("已切换到自定义站源接口，返回首页生效。");
@@ -9263,7 +9275,7 @@ public class SettingsActivity extends TvActivity {
                             if (!r[6].isEmpty()) rec.put("header", r[6]);
                             records.put(rec);
                             Prefs.saveCustomSources(records);
-                            Hawk.put(HawkConfig.API_URL, Prefs.ensureCustomSourceLine());
+                            switchApiUrl(Prefs.ensureCustomSourceLine());
                             msg = "已添加自定义站源并设为当前接口，返回首页生效。";
                         } catch (Throwable e) {
                             msg = "添加失败：" + e.getMessage();

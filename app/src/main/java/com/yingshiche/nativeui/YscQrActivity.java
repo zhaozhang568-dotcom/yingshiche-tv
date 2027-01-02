@@ -243,6 +243,11 @@ public class YscQrActivity extends TvActivity {
                                 new ArrayList<String>());
                         if (!lines.contains(content)) lines.add(0, content);
                         Hawk.put(HawkConfig.API_LINE_LIST, lines);
+                        String previousApi = Hawk.get(HawkConfig.API_URL, "");
+                        ApiConfig.noteApiSwitch(previousApi, content);
+                        if (ApiConfig.isNodeConfigUrl(previousApi)) {
+                            ApiConfig.invalidateNode(previousApi);
+                        }
                         Hawk.put(HawkConfig.API_URL, content);
                         out.add("接口配置");
                         handler.post(() -> {

@@ -345,6 +345,7 @@ public class MainActivity extends TvActivity {
         firstFocusDone = true;
         YscLogin.migrateApiUrl();
         shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
+        restorePendingApiSwitch(shownApiUrl);
         showHomeCache();
         if (!disclaimerAccepted()) showDisclaimerGate();
         else if (!YscLogin.isLoggedIn()) showLoginGate();
@@ -458,7 +459,8 @@ public class MainActivity extends TvActivity {
         } else if (forcePending) {
             Hawk.put("ysc_force_refresh_pending", false);
             rootFrame.post(() -> reloadConfig(true));
-        } else if (!currentApi.equals(shownApiUrl) && !configLoading) {
+        } else if (!currentApi.equals(shownApiUrl)) {
+            // 旧 Node 还在加载也不能吞切换：switchApiUi 会作废旧任务。
             switchApiUi(shownApiUrl, currentApi);
         } else if (homeRefreshPending && !configLoading) {
             rootFrame.post(this::reloadConfig);
@@ -878,6 +880,7 @@ public class MainActivity extends TvActivity {
                 Ui.dp(this, 18), Ui.dp(this, 7));
         status.setBackground(Ui.capsuleBg(this));
         status.setFocusable(false);
+        status.setOnClickListener(v -> showApiPicker());
 
         // 大海报行做覆盖层压在海报墙顶部，海报墙 paddingTop 让出其高度；
         // 下翻时覆盖层随滚动量上移（translationY，不改布局不重测），
@@ -2658,8 +2661,30 @@ public class MainActivity extends TvActivity {
     }
 
     private void setStatus(String s) {
-        status.setText(s);
-        status.setVisibility(s == null || s.isEmpty() ? View.GONE : View.VISIBLE);
+        String text = s == null ? "" : s;
+        boolean opensPicker = text.contains("Node.js")
+                || text.contains("接口加载失败");
+        if (opensPicker && !text.contains("点状态可切接口")) {
+            text = text + "（点状态可切接口）";
+        }
+        status.setText(text);
+        status.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+        status.setFocusable(opensPicker);
+        status.setClickable(opensPicker);
+        status.setContentDescription(opensPicker ? "切换接口" : null);
+    }
+
+    /** 重启后恢复落盘的待验证切换；目标已不是当前接口就清掉陈旧记录。 */
+    private void restorePendingApiSwitch(String currentApi) {
+        String pendingTo = ApiConfig.pendingApiTo();
+        String pendingFrom = ApiConfig.pendingApiFrom();
+        if (!pendingTo.isEmpty() && pendingTo.equals(currentApi)
+                && !pendingFrom.isEmpty() && !pendingFrom.equals(currentApi)) {
+            pendingApiSwitchFrom = pendingFrom;
+            pendingApiSwitchTo = pendingTo;
+        } else if (!pendingTo.isEmpty() && !pendingTo.equals(currentApi)) {
+            ApiConfig.clearPendingApiSwitch();
+        }
     }
 
     private void reloadConfig() { reloadConfig(false); }
@@ -2791,6 +2816,7 @@ public class MainActivity extends TvActivity {
             homeSnapshots.remove(apiUrl);
             prefetchedPics.clear();
         }
+        restorePendingApiSwitch(apiUrl);
         // 不是切换目标的加载（刷新/设置回来）不参与回滚
         if (!pendingApiSwitchTo.isEmpty() && !pendingApiSwitchTo.equals(apiUrl)) {
             pendingApiSwitchFrom = "";
@@ -2863,7 +2889,10 @@ public class MainActivity extends TvActivity {
                         if (rollbackApiSwitch(apiUrl)) return;
                         // 无内部成功信号：自动首刷马上二刷、等 2 秒
                         // 三刷后停；手动刷新失败不自动重试
-                        if (forceRefresh && isAutoForce)
+                        // Node 首启本身已给足预算，失败不再自动二刷三刷
+                        // 把死猫源反复排队；手动强刷仍可重试。
+                        if (forceRefresh && isAutoForce
+                                && !ApiConfig.isNodeConfigUrl(apiUrl))
                             scheduleForceRefreshRetry(autoAttempt);
                         if (keepShownHomeContent()) return;
                         setStatus("接口加载失败：" + msg + "（去设置检查地址）");
@@ -2892,6 +2921,8 @@ public class MainActivity extends TvActivity {
         String back = pendingApiSwitchFrom;
         pendingApiSwitchFrom = "";
         pendingApiSwitchTo = "";
+        ApiConfig.clearPendingApiSwitch();
+        if (ApiConfig.isNodeConfigUrl(failedApi)) ApiConfig.invalidateNode(failedApi);
         Hawk.put(HawkConfig.API_URL, back);
         shownApiUrl = back;
         homeCacheGen++;
@@ -2933,6 +2964,9 @@ public class MainActivity extends TvActivity {
         }
         pendingApiSwitchFrom = "";
         pendingApiSwitchTo = "";
+        String goodApi = Hawk.get(HawkConfig.API_URL, "");
+        // Node 缓存铺站也会走到这里，真成功由 ApiConfig 再记好接口。
+        if (!ApiConfig.isNodeConfigUrl(goodApi)) ApiConfig.markApiGood(goodApi);
         sourceKey = home.getKey();
         clearFolder();
         sourceBtn.setText(home.getName());
@@ -4271,6 +4305,8 @@ public class MainActivity extends TvActivity {
         }
         listGeneration++;
         loadingList = false;
+        ApiConfig.noteApiSwitch(from, to);
+        if (ApiConfig.isNodeConfigUrl(from)) ApiConfig.invalidateNode(from);
         Hawk.put(HawkConfig.API_URL, to);
         shownApiUrl = to;
         Toast.makeText(this, "已切换接口，正在加载…", Toast.LENGTH_SHORT).show();
