@@ -509,6 +509,31 @@ public class DetailActivity extends TvActivity {
                 && Movie.Video.UrlBean.UrlInfo.isToolFlag(resumeFlag))
             resumeFlag = null; // 工具伪线路不作续播线路
         resumePos = Hawk.get("mobile_resume_progress", true) ? getIntent().getLongExtra("resumePos", 0) : 0;
+        // 历史入口兜底：Intent 没带到续播位置/集号时直接读历史库，
+        // 不让历史点进来从头播（带了的以 Intent 为准，不覆盖）。
+        if (Hawk.get("mobile_resume_progress", true)
+                && getIntent().getBooleanExtra("fromHistory", false)
+                && (resumePos <= 0 || resumeEpisode < 0)
+                && sourceKey != null && vodId != null) {
+            try {
+                VodInfo hist = RoomDataManger.getVodInfo(sourceKey, vodId);
+                if (hist != null) {
+                    if (resumeEpisode < 0) {
+                        resumeEpisode = hist.watchedEpisodeIndex >= 0
+                                ? hist.watchedEpisodeIndex : hist.playIndex;
+                    }
+                    if (resumePos <= 0 && hist.playPosition > 0) {
+                        long tail = hist.totalDuration > 0
+                                ? hist.totalDuration - 15_000L : Long.MAX_VALUE;
+                        if (hist.playPosition < tail) resumePos = hist.playPosition;
+                    }
+                    if ((resumeFlag == null || resumeFlag.isEmpty())
+                            && hist.playFlag != null && !hist.playFlag.isEmpty()
+                            && !Movie.Video.UrlBean.UrlInfo.isToolFlag(hist.playFlag))
+                        resumeFlag = hist.playFlag;
+                }
+            } catch (Throwable ignored) {}
+        }
         resumeForEpisode = resumeEpisode;
         dramaMode = getIntent().getBooleanExtra("drama", false);
         // 记忆播放倍速真消费：关时每次进详情从 1.0 起（照 A），开时读上次倍速
@@ -6248,9 +6273,12 @@ public class DetailActivity extends TvActivity {
                     // 续播落点主路径已随起播请求带起始位置（startPlayback），
                     // 这里只作兜底：位置贴尾/超尾时钳回留余量处，
                     // 已落在目标附近（±2 秒）不动，不闪、不二次跳。
-                    // 直播流不 seek：历史位置 seek 进去会重开连接/卡死。
+                    // 很多点播 HLS 没写结束标记会被判成直播，旧逻辑
+                    // 一律不 seek，历史进来就从头播。改成可 seek 且
+                    // 目标在已知时长内才跳；真直播窗口短、目标超窗
+                    // 不跳，也不清续播位置等窗口/时长回来再兜底。
                     if (episodeIndex == resumeForEpisode
-                            && !player.isCurrentMediaItemLive()
+                            && player.isCurrentMediaItemSeekable()
                             && Math.abs(player.getCurrentPosition() - resumePos) > 2000) {
                         // 续播钳制近片尾留余量：位置贴尾/超尾不直接
                         // seek 到结尾触发跳下一集，至少留 10 秒
@@ -6264,10 +6292,14 @@ public class DetailActivity extends TvActivity {
                             margin = Math.min(margin, dur / 2);
                             target = Math.min(target, Math.max(0, dur - margin));
                         }
-                        player.seekTo(target);
+                        if (dur <= 0 || target < dur) player.seekTo(target);
+                        resumePos = 0;
+                        resumeForEpisode = -1;
+                    } else if (episodeIndex == resumeForEpisode
+                            && Math.abs(player.getCurrentPosition() - resumePos) <= 2000) {
+                        resumePos = 0;
+                        resumeForEpisode = -1;
                     }
-                    resumePos = 0;
-                    resumeForEpisode = -1;
                 }
                 if (state == Player.STATE_ENDED && episodeIndex >= 0) {
                     if (Hawk.get("mobile_auto_next", true)) {
@@ -6401,9 +6433,15 @@ public class DetailActivity extends TvActivity {
                 // 起播位置 0 不覆盖上次进度：真播起来位置>0 才写新
                 // 位置；位置还是 0（刚起播/无缝接力/退页太快）保留旧
                 // 记录的集+位置整套，不把进度清零也不串到新集上。
-                if (info.playPosition <= 0) {
+                // 起播瞬间位置还是 0 或刚从头几秒（续播 seek 还没落点）
+                // 不覆盖旧进度；同集旧位置明显更大时整套保留，
+                // 免得历史进度被一次从头起播清掉、下次真从头播。
+                if (info.playPosition < 3000) {
                     VodInfo old = RoomDataManger.getVodInfo(sourceKey, vodId);
-                    if (old != null && old.playPosition > 0) {
+                    if (old != null && old.playPosition > info.playPosition + 3000
+                            && (old.watchedEpisodeIndex == info.watchedEpisodeIndex
+                            || old.playIndex == info.playIndex
+                            || info.playPosition <= 0)) {
                         info.playPosition = old.playPosition;
                         if (info.totalDuration <= 0)
                             info.totalDuration = old.totalDuration;
