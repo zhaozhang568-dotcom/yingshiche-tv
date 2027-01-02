@@ -17,8 +17,8 @@ android {
         applicationId 'com.yingshiche.mobile.tv'
         minSdk 26
         targetSdk 28
-        versionCode 1008002
-        versionName '1.8.2'
+        versionCode 1008003
+        versionName '1.8.3'
         multiDexEnabled true
         missingDimensionStrategy 'playbackEngine', 'media3'
         // 只打 32 位：包内无 lib/arm64-v8a，jar 才会下 32 位 Rust 库
