@@ -69,7 +69,7 @@ public class DanmakuApi {
         void onError(String message);
     }
 
-    /** 壳子地址、接口自带、LogVar 任一有即可开启；总开关由调用方
+    /** LogVar、壳子地址、接口自带任一有即可开启；总开关由调用方
      *  （手动开/自动路径）判定，这里不再叠加，免得误报未配置。 */
     public static boolean canSearch() {
         return !candidateApiUrls().isEmpty();
@@ -79,7 +79,7 @@ public class DanmakuApi {
         return canSearch();
     }
 
-    /** 壳子专用地址是否已填：填了壳子排第一，接口自带、LogVar 依次兜底；
+    /** 壳子专用地址是否已填：LogVar 排第一，壳子、接口自带依次兜底；
      *  设置里壳子/LogVar 都不填时，候选只剩接口自带，照样能开。 */
     public static boolean hasShellApi() {
         String shell = Hawk.get("danmaku_shell_base", "");
@@ -135,7 +135,11 @@ public class DanmakuApi {
             int seq = searchSeq.incrementAndGet();
 //            LOG.i("echo-danmaku search title: " + safeLog(name) + ", episode: " + safeLog(episode));
             if (!hasPlaceholder(apiUrl) && !isDanmakuSearchApi(apiUrl)) {
-                searchBuiltin(apiUrl, cleanTitle(name), cleanEpisode(episode, name), callback, 0, seq);
+                if (isShellApiUrl(apiUrl)) {
+                    searchShellLikeLogvar(apiUrl, cleanTitle(name), cleanEpisode(episode, name), callback, seq);
+                } else {
+                    searchBuiltin(apiUrl, cleanTitle(name), cleanEpisode(episode, name), callback, 0, seq);
+                }
                 return;
             }
             newCall(apiUrl, name, episode).enqueue(new Callback() {
@@ -178,7 +182,7 @@ public class DanmakuApi {
         if (callback == null) return;
         OkHttp.cancel(TAG);
         int seq = searchSeq.incrementAndGet();
-        // 手动列表与自动搜索同序：壳子专用 > 接口自带 > LogVar，逐个兜底，
+        // 手动列表与自动搜索同序：LogVar > 壳子专用 > 接口自带，逐个兜底，
         // 不许只试第一个就报空（设置不填时第一个就是接口自带）。
         searchListCandidate(candidateApiUrls(), 0, name, episode, callback, seq);
     }
@@ -302,6 +306,29 @@ public class DanmakuApi {
         }
     }
 
+    private static boolean isShellApiUrl(String apiUrl) {
+        String shell = Hawk.get("danmaku_shell_base", "");
+        return shell != null && !shell.trim().isEmpty()
+                && normalizeBaseUrl(shell.trim()).equals(normalizeBaseUrl(apiUrl));
+    }
+
+    /** 壳子弹幕框与 LogVar 同逻辑：先 search/anime -> bangumi 选集 -> comment，
+     *  没结果再回落 search/episodes。自建服务 search/episodes 聚合慢，
+     *  只走那条容易误判未搜到；放 LogVar 秒加载就是这条路。 */
+    private static void searchShellLikeLogvar(String apiUrl, String name, String episode,
+                                              SearchCallback callback, int seq) {
+        SearchCallback fallback = new SearchCallback() {
+            @Override public void onFound(String url) { callback.onFound(url); }
+            @Override public void onFound(String url, String a, String e) { callback.onFound(url, a, e); }
+            @Override public void onNotFound() {
+                if (isCurrentSearch(seq)) searchBuiltin(apiUrl, name, episode, callback, 0, seq);
+            }
+            @Override public void onNotFound(String reason) { onNotFound(); }
+        };
+        searchBuiltinAnime(normalizeBaseUrl(apiUrl), Trans.t2s(name == null ? "" : name),
+                Trans.t2s(episode == null ? "" : episode), fallback, seq, true);
+    }
+
     private static void searchBuiltinList(String apiUrl, String name, SearchListCallback callback, int seq) {
         String baseUrl = normalizeBaseUrl(apiUrl);
         String searchUrl = baseUrl + "/api/v2/search/episodes?anime=" + encode(Trans.t2s(name == null ? "" : name));
@@ -407,7 +434,7 @@ public class DanmakuApi {
                 if (!isCurrentSearch(seq)) return;
                 try {
                     String body = response.body() == null ? "" : BoundedBody.string(response.body());
-                    String animeId = findAnimeId(body);
+                    String animeId = findAnimeId(body, name);
                     if (TextUtils.isEmpty(animeId)) {
                         if (notifyOnEmpty) notifyNotFound(callback, seq, "弹幕服务没找到《" + name + "》");
                         return;
@@ -453,7 +480,7 @@ public class DanmakuApi {
 
     private static void loadBuiltinComment(String baseUrl, String title, String episode, java.util.List<EpisodeMatch> candidates, int index, SearchCallback callback, int seq) {
         EpisodeMatch episodeMatch = candidates.get(index);
-        final String commentUrl = baseUrl + "/api/v2/comment/" + episodeMatch.id + "?format=json";
+        final String commentUrl = baseUrl + "/api/v2/comment/" + episodeMatch.id + "?format=xml";
         LOG.i("echo-danmaku builtin load title: " + safeLog(title)
                 + ", request episode: " + safeLog(episode)
                 + ", matched episode: " + safeLog(episodeMatch.title)
@@ -475,7 +502,7 @@ public class DanmakuApi {
                 if (!isCurrentSearch(seq)) return;
                 try {
                     String body = response.body() == null ? "" : BoundedBody.string(response.body());
-                    final String xml = commentJsonToXml(body);
+                    final String xml = body != null && body.contains("<d") ? body : commentJsonToXml(body);
                     if (!isCurrentSearch(seq)) return;
                     if (TextUtils.isEmpty(xml)) {
                         // 这一源弹幕为空，换下一源再试，都空才报原因
@@ -531,15 +558,12 @@ public class DanmakuApi {
         return OkHttp.newCall(apiUrl, OkHttp.toBody(params), TAG);
     }
 
-    /** 弹幕降级链候选：壳子地址 > 接口自带 > LogVar 全部地址，去重保序。
-     *  任一来源有地址即可开启；只填域名没写协议的按本机 http / 外网 https 补齐。 */
+    /** 弹幕降级链候选：LogVar 全部地址 > 壳子地址 > 接口自带，去重保序。
+     *  LogVar 通道秒加载排第一；任一来源有地址即可开启；
+     *  只填域名没写协议的按本机 http / 外网 https 补齐。 */
     private static java.util.List<String> candidateApiUrls() {
         java.util.List<String> out = new ArrayList<>();
-        addCandidate(out, Hawk.get("danmaku_shell_base", ""));
-        try {
-            addCandidate(out, ApiConfig.get().getDanmaku());
-        } catch (Throwable ignored) {}
-        // DANMU_API 是 LogVar 列表第一个的同步键，排在接口自带之后
+        // DANMU_API 是 LogVar 列表第一个的同步键，排第一
         addCandidate(out, Hawk.get(HawkConfig.DANMU_API, ""));
         try {
             String raw = Hawk.get("mobile_logvar_sources", "");
@@ -550,6 +574,10 @@ public class DanmakuApi {
                     if (item != null) addCandidate(out, item.optString("url", ""));
                 }
             }
+        } catch (Throwable ignored) {}
+        addCandidate(out, Hawk.get("danmaku_shell_base", ""));
+        try {
+            addCandidate(out, ApiConfig.get().getDanmaku());
         } catch (Throwable ignored) {}
         return out;
     }
@@ -634,17 +662,45 @@ public class DanmakuApi {
         return -1;
     }
 
-    private static String findAnimeId(String body) throws Exception {
+    private static String findAnimeId(String body, String name) throws Exception {
         JSONObject object = new JSONObject(body);
         JSONArray array = object.optJSONArray("animes");
         if (array == null) array = object.optJSONArray("anime");
         if (array == null) array = object.optJSONArray("data");
         if (array == null || array.length() <= 0) return "";
-        JSONObject item = array.optJSONObject(0);
-        if (item == null) return "";
-        String id = item.optString("animeId", "");
-        if (TextUtils.isEmpty(id)) id = item.optString("id", "");
+        JSONObject best = null;
+        int bestScore = -1;
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject item = array.optJSONObject(i);
+            if (item == null) continue;
+            int score = titleScore(name, firstString(item, "animeTitle", "title", "name"));
+            if (score > bestScore) { bestScore = score; best = item; }
+        }
+        if (best == null) return "";
+        String id = best.optString("animeId", "");
+        if (TextUtils.isEmpty(id)) id = best.optString("id", "");
         return id;
+    }
+
+    /** 标题归一后打分：完全一致最高，互为包含次之，避免拿搜索第一个结果乱配。 */
+    private static int titleScore(String wanted, String candidate) {
+        String a = normalizeTitle(wanted);
+        String b = normalizeTitle(candidate);
+        if (a.isEmpty() || b.isEmpty()) return 0;
+        if (a.equals(b)) return 100;
+        if (b.startsWith(a) || a.startsWith(b)) return 80;
+        if (b.contains(a) || a.contains(b)) return 60;
+        int common = 0;
+        for (int i = 0; i < a.length(); i++) if (b.indexOf(a.charAt(i)) >= 0) common++;
+        return common * 40 / Math.max(a.length(), 1);
+    }
+
+    private static String normalizeTitle(String text) {
+        if (text == null) return "";
+        return text.replaceAll("【[^】]*】", "")
+                .replaceAll("\\[[^\\]]*\\]", "")
+                .replaceAll("[\\s·・:：\\-—_《》<>\"'“”‘’()（）]", "")
+                .toLowerCase();
     }
 
     private static EpisodeMatch findEpisode(String body, String episode) throws Exception {
