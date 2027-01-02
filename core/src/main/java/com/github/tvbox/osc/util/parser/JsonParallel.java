@@ -540,7 +540,7 @@ public class JsonParallel {
         return u.length() > 40;
     }
 
-    static boolean isLoopbackProxy(String u) {
+    public static boolean isLoopbackProxy(String u) {
         try {
             java.net.URI uri = new java.net.URI(u);
             String host = uri.getHost();
