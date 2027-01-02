@@ -351,7 +351,9 @@ public class MainActivity extends TvActivity {
         else { maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
             scheduleAutoForceRefresh(false); }
         // 首帧先画骨架，接口加载延后到首帧后，不挡画面出现。
-        rootFrame.post(this::reloadConfig);
+        // 免责声明（欢迎信）未确认前不加载/不刷新接口，确认后由
+        // 同意钮处理补加载并排 3 秒强制首刷。
+        if (disclaimerAccepted()) rootFrame.post(this::reloadConfig);
         rootFrame.postDelayed(this::showLastCrashIfAny,
                 Ui.lite32() ? 4000 : 1500);
     }
@@ -450,7 +452,9 @@ public class MainActivity extends TvActivity {
         // 回来分类不空也不重载，强制刷新等于没生效。经导航进设置时
         // onActivityResult 先于 onResume 已消费并清标记，这里不会重复。
         boolean forcePending = Prefs.bool("ysc_force_refresh_pending", false);
-        if (forcePending) {
+        if (!disclaimerAccepted()) {
+            // 免责声明未确认：不消费强制刷新标记、不补加载，等确认后再刷
+        } else if (forcePending) {
             Hawk.put("ysc_force_refresh_pending", false);
             rootFrame.post(() -> reloadConfig(true));
         } else if (!currentApi.equals(shownApiUrl) && !configLoading) {
@@ -2664,12 +2668,15 @@ public class MainActivity extends TvActivity {
     /** 打开/登录后 3 秒自动首刷；login=true 时即使本进程已刷过也排
      *  （登录换了接口必须刷），已在排队就不重复排、不重置计时。 */
     private void scheduleAutoForceRefresh(boolean login) {
+        // 免责声明确认/关闭后才排首刷，未确认绝不排队
+        if (!disclaimerAccepted()) return;
         if (!login && coldStartForceRefreshDone) return;
         if (coldStartForceRefreshTask != null) return;
         if (TextUtils.isEmpty(Hawk.get(HawkConfig.API_URL, ""))) return;
         coldStartForceRefreshTask = () -> {
             coldStartForceRefreshTask = null;
-            if (isFinishing() || isDestroyed() || !YscLogin.isLoggedIn()) return;
+            if (isFinishing() || isDestroyed() || !disclaimerAccepted()
+                    || !YscLogin.isLoggedIn()) return;
             reloadConfig(true, 0, true);
         };
         main.postDelayed(coldStartForceRefreshTask, 3000);
@@ -2723,7 +2730,8 @@ public class MainActivity extends TvActivity {
         cancelForceRefreshRetry();
         forceRefreshRetryTask = () -> {
             forceRefreshRetryTask = null;
-            if (isFinishing() || isDestroyed() || !YscLogin.isLoggedIn()) return;
+            if (isFinishing() || isDestroyed() || !disclaimerAccepted()
+                    || !YscLogin.isLoggedIn()) return;
             reloadConfig(true, autoAttempt + 1, true);
         };
         main.postDelayed(forceRefreshRetryTask,
@@ -2734,6 +2742,9 @@ public class MainActivity extends TvActivity {
                               boolean isAutoForce) {
         String requestedApi = Hawk.get(HawkConfig.API_URL, "");
         if (forceRefresh) {
+            // 兜底门：免责声明未确认时任何强制刷新都不执行、
+            // 不占防封名额，确认后再由同意/登录流程排首刷
+            if (!disclaimerAccepted()) return;
             coldStartForceRefreshDone = true;
             if (coldStartForceRefreshTask != null) {
                 main.removeCallbacks(coldStartForceRefreshTask);
