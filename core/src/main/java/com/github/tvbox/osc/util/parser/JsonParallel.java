@@ -48,7 +48,7 @@ public class JsonParallel {
      *  不再先到先得（低码率解析先回来会把后集画质拉低）；
      *  已拿到 4K 级结果或候选全部返回时不等满窗口。 */
     private static final long QUALITY_WINDOW_MS = 2000;
-    /** 芒果页首个可用结果后，若 4K 官解/超级解析还在飞，短窗放宽到
+    /** 芒果页首个可用结果后，若 4K 官解还在飞，短窗放宽到
      *  3.5 秒等它回来选最高；官解已返回或失败则立即收窗，不傻等。 */
     private static final long MANGO_OFFICIAL_WINDOW_MS = 3500;
 
@@ -83,8 +83,8 @@ public class JsonParallel {
         boolean mango = isMangoPage(url);
         List<String> orderedKeys = new ArrayList<>(jx.keySet());
         if (mango) {
-            // 芒果超级解析抢跑：官解/官方/超级/4K 解析先提交先真跑，
-            // 32 位线程少时不被普通解析排队挤到后面。
+            // 芒果排除超级解析抢先：官解/官方/4K 解析先提交先真跑，
+            // 超级解析排最后只作回退，不再抢先回低画质把后集拉低。
             orderedKeys.sort((a, b) -> Integer.compare(
                     parserPriority(b, jx.get(b)), parserPriority(a, jx.get(a))));
         }
@@ -188,12 +188,14 @@ public class JsonParallel {
                                     + TimeUnit.MILLISECONDS.toNanos(windowMs);
                         }
                         candidates.add(result);
-                        // 非官解先回 4K 也不抢跑收窗：官解还在飞就等短窗，
-                        // 官解 4K 回来立即赢；官解失败/超时则用已收集最高。
+                        // 超级解析先回也不收窗；非官解先回 4K 也不抢跑：
+                        // 官解还在飞就等短窗，官解 4K 回来立即赢，
+                        // 官解失败/超时才用已收集最高，超级只作回退。
                         if (qualityScore(result) >= 2160
-                                && (!mango || isOfficialResult(result)
+                                && (!mango || (!isSuperResult(result)
+                                && (isOfficialResult(result)
                                 || !hasPendingOfficial(orderedKeys, jx,
-                                        consumedKeys))) break;
+                                        consumedKeys))))) break;
                     } else if (emptyResult == null) emptyResult = result;
                 }
             }
@@ -242,14 +244,14 @@ public class JsonParallel {
                 || u.contains("芒果");
     }
 
-    /** 解析器优先级：官解/官方/本机官源代理最高，超级解析次之，
-     *  名字带 4K/2160/原画再次之；普通解析为 0。 */
+    /** 解析器优先级：官解/官方/本机官源代理最高，名字带
+     *  4K/2160/原画次之，普通解析为 0，超级解析为负数排最后回退。 */
     static int parserPriority(String name, String parseUrl) {
         String n = name == null ? "" : name.split("\u0001")[0]
                 .toLowerCase(java.util.Locale.ROOT);
         if (n.contains("官解") || n.contains("官方")
                 || isLoopbackProxy(parseUrl == null ? "" : parseUrl)) return 100;
-        if (n.contains("超级")) return 90;
+        if (n.contains("超级")) return -10;
         if (n.contains("4k") || n.contains("2160")
                 || n.contains("原画") || n.contains("uhd")) return 80;
         return 0;
@@ -271,8 +273,19 @@ public class JsonParallel {
                 || result.optInt("jxPriority", 0) >= 80);
     }
 
-    /** 候选排序：画质最高优先；同画质芒果官解优先；再按提交顺序。 */
+    private static boolean isSuperResult(JSONObject result) {
+        return result != null && (result.optInt("jxPriority", 0) < 0
+                || result.optString("jxFrom", "").contains("超级"));
+    }
+
+    /** 候选排序：芒果超级解析只作回退，有非超级可用候选时排最后；
+     *  非超级之间画质最高优先，同画质官解优先，再按提交顺序。 */
     static int compareCandidates(JSONObject a, JSONObject b, boolean mango) {
+        if (mango) {
+            int bySuper = Integer.compare(
+                    isSuperResult(a) ? 1 : 0, isSuperResult(b) ? 1 : 0);
+            if (bySuper != 0) return bySuper;
+        }
         int byScore = Integer.compare(qualityScore(b), qualityScore(a));
         if (byScore != 0) return byScore;
         if (mango) {

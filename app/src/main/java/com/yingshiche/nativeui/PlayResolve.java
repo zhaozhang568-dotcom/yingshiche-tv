@@ -1433,8 +1433,8 @@ final class PlayResolve {
                 || f.contains("mango") || f.contains("芒果");
     }
 
-    /** 芒果超级解析抢跑：官解/官方/超级/4K 解析排到最前先提交，
-     *  其余保持原顺序短窗收集选最高，失败按替补回退。 */
+    /** 芒果排除超级解析抢先：官解/官方/4K 解析排到最前先提交，
+     *  超级解析排最后只作失败回退，其余短窗收集选最高。 */
     private static void sortMangoParsersFirst(List<ParseBean> ordered) {
         ordered.sort((a, b) -> Integer.compare(
                 mangoParserPriority(b), mangoParserPriority(a)));
@@ -1447,7 +1447,7 @@ final class PlayResolve {
         String url = bean.getUrl() == null ? "" : bean.getUrl();
         if (name.contains("官解") || name.contains("官方")
                 || JsonParallel.isLoopbackProxy(url)) return 100;
-        if (name.contains("超级")) return 90;
+        if (name.contains("超级")) return -10;
         if (name.contains("4k") || name.contains("2160")
                 || name.contains("原画") || name.contains("uhd")) return 80;
         return 0;
