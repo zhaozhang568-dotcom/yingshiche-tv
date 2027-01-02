@@ -117,6 +117,195 @@ public class ApiConfig {
     private final java.util.List<LoadConfigCallback> preheatJarWaiters =
             new ArrayList<>();
 
+
+    // 接口切换防堵：新接口先落盘再加载时，待验证目标与上一好接口
+    // 一起落盘。加载中强退/重启后仍能认出这次切换，失败自动回滚，
+    // 不会重启后反复加载同一条死猫源。成功出站源后才记为好接口。
+    private static String cleanApi(String url) {
+        return url == null ? "" : url.trim();
+    }
+
+    public static synchronized void noteApiSwitch(String from, String to) {
+        from = cleanApi(from);
+        to = cleanApi(to);
+        if (to.isEmpty()) {
+            clearPendingApiSwitch();
+            return;
+        }
+        String lastGood = lastGoodApi();
+        String oldFrom = pendingApiFrom();
+        String oldTo = pendingApiTo();
+        if (to.equals(lastGood) || to.equals(oldFrom)) {
+            Hawk.put(HawkConfig.API_LAST_GOOD_URL, to);
+            clearPendingApiSwitch();
+            return;
+        }
+        // 连续切换保留最初那个好接口，不回滚到半路的坏接口。
+        if (!oldFrom.isEmpty() && from.equals(oldTo) && !oldFrom.equals(to)) {
+            from = oldFrom;
+        } else if (from.isEmpty() || from.equals(to)) {
+            from = lastGood;
+        }
+        Hawk.put(HawkConfig.API_PENDING_FROM, from);
+        Hawk.put(HawkConfig.API_PENDING_TO, to);
+    }
+
+    /** 接口集合解析到第一条线路时，待验证目标跟着换成实际线路。 */
+    public static synchronized void retargetPendingApiSwitch(String from, String to) {
+        from = cleanApi(from);
+        to = cleanApi(to);
+        if (from.isEmpty() || to.isEmpty() || from.equals(to)) return;
+        if (from.equals(pendingApiTo())) Hawk.put(HawkConfig.API_PENDING_TO, to);
+        if (from.equals(pendingApiFrom())) Hawk.put(HawkConfig.API_PENDING_FROM, to);
+        if (from.equals(lastGoodApi())) Hawk.put(HawkConfig.API_LAST_GOOD_URL, to);
+    }
+
+    public static synchronized void markApiGood(String url) {
+        url = cleanApi(url);
+        if (url.isEmpty()) return;
+        Hawk.put(HawkConfig.API_LAST_GOOD_URL, url);
+        if (url.equals(pendingApiTo())) clearPendingApiSwitch();
+    }
+
+    public static synchronized void clearPendingApiSwitch() {
+        Hawk.put(HawkConfig.API_PENDING_FROM, "");
+        Hawk.put(HawkConfig.API_PENDING_TO, "");
+    }
+
+    public static synchronized String pendingApiFrom() {
+        String value = Hawk.get(HawkConfig.API_PENDING_FROM, "");
+        return cleanApi(value);
+    }
+
+    public static synchronized String pendingApiTo() {
+        String value = Hawk.get(HawkConfig.API_PENDING_TO, "");
+        return cleanApi(value);
+    }
+
+    public static synchronized String lastGoodApi() {
+        String value = Hawk.get(HawkConfig.API_LAST_GOOD_URL, "");
+        return cleanApi(value);
+    }
+
+    // Node 猫源同 URL 加载合并：启动预热、首页加载、3 秒自动强刷
+    // 共用同一轮启动，不在 lifecycleMutex 后面排队重复下载/启动。
+    private static final long NODE_FAILURE_SHORT_CIRCUIT_MS = 30_000L;
+    private final Object nodeLoadLock = new Object();
+    private String nodeLoadingUrl = "";
+    private boolean nodeCachedSuccess = false;
+    private final java.util.List<NodeLoadWaiter> nodeLoadWaiters =
+            new ArrayList<>();
+    private String nodeFailedUrl = "";
+    private long nodeFailedAt = 0L;
+    private String nodeFailedMessage = "";
+
+    private static final class NodeLoadWaiter {
+        final LoadConfigCallback callback;
+        boolean successSent;
+        NodeLoadWaiter(LoadConfigCallback callback) { this.callback = callback; }
+    }
+
+    private java.util.List<NodeLoadWaiter> drainNodeWaiters(String url) {
+        synchronized (nodeLoadLock) {
+            if (!url.equals(nodeLoadingUrl)) return new ArrayList<>();
+            java.util.List<NodeLoadWaiter> waiters =
+                    new ArrayList<>(nodeLoadWaiters);
+            nodeLoadWaiters.clear();
+            nodeLoadingUrl = "";
+            nodeCachedSuccess = false;
+            return waiters;
+        }
+    }
+
+    private void notifyNodeSuccess(String url, boolean cached) {
+        java.util.List<NodeLoadWaiter> waiters;
+        synchronized (nodeLoadLock) {
+            if (!url.equals(nodeLoadingUrl)) return;
+            if (cached) nodeCachedSuccess = true;
+            waiters = new ArrayList<>(nodeLoadWaiters);
+            if (!cached) {
+                nodeLoadWaiters.clear();
+                nodeLoadingUrl = "";
+                nodeCachedSuccess = false;
+                if (url.equals(nodeFailedUrl)) {
+                    nodeFailedUrl = "";
+                    nodeFailedAt = 0L;
+                    nodeFailedMessage = "";
+                }
+            }
+        }
+        boolean current = url.equals(cleanApi(Hawk.get(HawkConfig.API_URL, "")));
+        // 只有真启动成功才记好接口；缓存铺站不算，待验证切换保留。
+        if (current && !cached) markApiGood(url);
+        for (NodeLoadWaiter waiter : waiters) {
+            if (waiter.successSent) continue;
+            waiter.successSent = true;
+            if (current) waiter.callback.success();
+            else waiter.callback.error("接口已切换");
+        }
+    }
+
+    private void notifyNodeError(String url, String message) {
+        java.util.List<NodeLoadWaiter> waiters = drainNodeWaiters(url);
+        boolean current = url.equals(cleanApi(Hawk.get(HawkConfig.API_URL, "")));
+        if (current && !"接口已切换".equals(message)) {
+            synchronized (nodeLoadLock) {
+                nodeFailedUrl = url;
+                nodeFailedAt = System.currentTimeMillis();
+                nodeFailedMessage = message == null ? "Node 接口加载失败" : message;
+            }
+        }
+        for (NodeLoadWaiter waiter : waiters) {
+            if (waiter.successSent) {
+                // 已先铺上次站点：后台启动失败只提示，不再把首页打回失败。
+                waiter.callback.notice("Node 启动失败，已保留上次站点，可点状态切接口");
+            } else {
+                waiter.callback.error(current ? message : "接口已切换");
+            }
+        }
+    }
+
+    private void notifyNodeNotice(String url, String message) {
+        java.util.List<NodeLoadWaiter> waiters;
+        synchronized (nodeLoadLock) {
+            if (!url.equals(nodeLoadingUrl)) return;
+            waiters = new ArrayList<>(nodeLoadWaiters);
+        }
+        if (!url.equals(cleanApi(Hawk.get(HawkConfig.API_URL, "")))) return;
+        for (NodeLoadWaiter waiter : waiters) waiter.callback.notice(message);
+    }
+
+    /** 切到别的接口时作废旧 Node 加载，旧结果不许覆盖新接口站源。 */
+    private void cancelNodeLoadForSwitch(String nextApi) {
+        String oldUrl;
+        java.util.List<NodeLoadWaiter> waiters;
+        synchronized (nodeLoadLock) {
+            oldUrl = nodeLoadingUrl;
+            if (oldUrl.isEmpty() || oldUrl.equals(nextApi)) return;
+            waiters = new ArrayList<>(nodeLoadWaiters);
+            nodeLoadWaiters.clear();
+            nodeLoadingUrl = "";
+            nodeCachedSuccess = false;
+        }
+        invalidateNodeBridge(oldUrl);
+        for (NodeLoadWaiter waiter : waiters) {
+            if (!waiter.successSent) waiter.callback.error("接口已切换");
+        }
+    }
+
+    public static void invalidateNode(String url) {
+        invalidateNodeBridge(url);
+    }
+
+    private static void invalidateNodeBridge(String url) {
+        if (url == null || url.isEmpty()) return;
+        try {
+            Class<?> bridge = Class.forName(
+                    "com.github.tvbox.osc.mobile.node.YscNodeBridge");
+            bridge.getMethod("invalidate", String.class).invoke(null, url);
+        } catch (Throwable ignored) {}
+    }
+
     /** 启动页低优先级线程调用：预热当前接口配置，成功后顺带预热主 JAR。 */
     public void preheatCurrentConfig() {
         String apiUrl = Hawk.get(HawkConfig.API_URL, "");
@@ -418,16 +607,53 @@ public class ApiConfig {
         // 新切换取消旧接口还在飞的配置拉取和 jar 下载，不排队等它超时。
         cancelCall(configCall);
         cancelCall(jarCall);
-        String apiUrl = Hawk.get(HawkConfig.API_URL, "");
+        String apiUrl = cleanApi(Hawk.get(HawkConfig.API_URL, ""));
         if (apiUrl.isEmpty()) {
+            cancelNodeLoadForSwitch("");
             callback.error("-1");
             return;
         }
+        // 切走就作废旧 Node；同 URL 强刷只加入同一轮，不重复排队。
+        cancelNodeLoadForSwitch(apiUrl);
         if (isNodeConfigUrl(apiUrl)) {
             final Activity act = activity;
+            boolean explicitRetry = !useCache;
+            boolean cachedAlready = false;
+            synchronized (nodeLoadLock) {
+                if (apiUrl.equals(nodeLoadingUrl)) {
+                    NodeLoadWaiter waiter = new NodeLoadWaiter(callback);
+                    nodeLoadWaiters.add(waiter);
+                    cachedAlready = nodeCachedSuccess;
+                    if (cachedAlready) waiter.successSent = true;
+                } else if (!explicitRetry && apiUrl.equals(nodeFailedUrl)
+                        && System.currentTimeMillis() - nodeFailedAt
+                                < NODE_FAILURE_SHORT_CIRCUIT_MS) {
+                    // 刚失败的死猫源短路：预热/首页/自动强刷不再各等一轮，
+                    // 直接失败走回滚；手动强刷 useCache=false 仍可重试。
+                    callback.error(nodeFailedMessage);
+                    return;
+                } else {
+                    nodeLoadingUrl = apiUrl;
+                    nodeCachedSuccess = false;
+                    nodeLoadWaiters.clear();
+                    nodeLoadWaiters.add(new NodeLoadWaiter(callback));
+                }
+            }
+            if (cachedAlready) {
+                callback.success();
+                return;
+            }
             // 首启要下载源文件并启动 Node 服务，先把提示接出来，
             // 不然首页空白/只显验证中，看着像拉取不到卡死了。
-            callback.notice("正在启动 Node.js...");
+            callback.notice("正在启动 Node.js...（点状态可切接口）");
+            synchronized (nodeLoadLock) {
+                if (!apiUrl.equals(nodeLoadingUrl)) return;
+                // 已有同 URL 加载在飞时上面的 waiter 已加入，不再开线程。
+                // 用线程名标记是否本调用负责启动：waiter 数大于 1 且
+                // 不是首个加入者时直接返回。首个加入者负责启动。
+                if (nodeLoadWaiters.size() > 1
+                        && nodeLoadWaiters.get(0).callback != callback) return;
+            }
             new Thread(() -> {
                 java.util.concurrent.atomic.AtomicBoolean done =
                         new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -436,8 +662,27 @@ public class ApiConfig {
                             : com.github.tvbox.osc.base.App.getInstance();
                     Class<?> bridge = Class.forName(
                             "com.github.tvbox.osc.mobile.node.YscNodeBridge");
+                    // 先铺上次成功 /config 站点，首页不空白；后台继续
+                    // 真启动，失败也保留缓存站点并给切接口入口。
+                    try {
+                        Object cached = bridge.getMethod("applyCachedBlocking",
+                                android.content.Context.class, String.class)
+                                .invoke(null, ctx, apiUrl);
+                        int count = cached instanceof Number
+                                ? ((Number) cached).intValue() : 0;
+                        if (count > 0) {
+                            notifyNodeNotice(apiUrl,
+                                    "已载入上次站点，正在启动 Node.js...（点状态可切接口）");
+                            notifyNodeSuccess(apiUrl, true);
+                        }
+                    } catch (Throwable ignored) {}
+                    if (!apiUrl.equals(cleanApi(Hawk.get(HawkConfig.API_URL, "")))) {
+                        done.set(true);
+                        notifyNodeError(apiUrl, "接口已切换");
+                        return;
+                    }
                     // 轮询引擎状态步骤（下载进度/已等待时长）转发 notice，
-                    // 首页状态行实时更新；切接口后旧代次不再发。
+                    // 首页状态行实时更新；切接口后旧任务不再发。
                     final java.lang.reflect.Method stepMethod =
                             bridge.getMethod("currentStep");
                     Thread poller = new Thread(() -> {
@@ -445,13 +690,15 @@ public class ApiConfig {
                         while (!done.get()) {
                             try { Thread.sleep(500); }
                             catch (InterruptedException e) { return; }
-                            if (done.get() || gen != configGeneration.get()) return;
+                            if (done.get()
+                                    || !apiUrl.equals(cleanApi(
+                                            Hawk.get(HawkConfig.API_URL, "")))) return;
                             try {
                                 Object value = stepMethod.invoke(null);
                                 String step = value == null ? "" : value.toString();
                                 if (!step.isEmpty() && !step.equals(last)) {
                                     last = step;
-                                    callback.notice(step);
+                                    notifyNodeNotice(apiUrl, step);
                                 }
                             } catch (Throwable ignored) {}
                         }
@@ -461,11 +708,18 @@ public class ApiConfig {
                     bridge.getMethod("loadBlocking", android.content.Context.class,
                             String.class).invoke(null, ctx, apiUrl);
                     done.set(true);
-                    callback.success();
+                    if (!apiUrl.equals(cleanApi(Hawk.get(HawkConfig.API_URL, "")))) {
+                        notifyNodeError(apiUrl, "接口已切换");
+                    } else {
+                        loadedConfigUrl = apiUrl;
+                        notifyNodeSuccess(apiUrl, false);
+                    }
                 } catch (Throwable th) {
                     done.set(true);
                     Throwable cause = th.getCause() != null ? th.getCause() : th;
-                    callback.error("Node 接口加载失败：" + cause.getMessage());
+                    String msg = cause.getMessage();
+                    notifyNodeError(apiUrl, "Node 接口加载失败："
+                            + (msg == null ? cause.getClass().getSimpleName() : msg));
                 }
             }, "ysc-node-load").start();
             return;
@@ -1171,6 +1425,7 @@ public class ApiConfig {
         ArrayList<String> savedLines = Hawk.get(HawkConfig.API_LINE_LIST, new ArrayList<String>());
         Hawk.put(HawkConfig.API_LINE_LIST, HistoryHelper.mergeApiLines(savedLines, apiLines));
         Hawk.put(HawkConfig.API_LINE_SOURCE, apiUrl);
+        retargetPendingApiSwitch(apiUrl, firstApi);
         Hawk.put(HawkConfig.API_URL, firstApi);
         HistoryHelper.setApiHistory(apiUrl);
         String liveApiUrl = Hawk.get(HawkConfig.LIVE_API_URL, "");

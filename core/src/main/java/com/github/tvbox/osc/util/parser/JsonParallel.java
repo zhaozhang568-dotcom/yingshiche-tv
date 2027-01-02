@@ -48,6 +48,9 @@ public class JsonParallel {
      *  不再先到先得（低码率解析先回来会把后集画质拉低）；
      *  已拿到 4K 级结果或候选全部返回时不等满窗口。 */
     private static final long QUALITY_WINDOW_MS = 2000;
+    /** 芒果页首个可用结果后，若 4K 官解/超级解析还在飞，短窗放宽到
+     *  3.5 秒等它回来选最高；官解已返回或失败则立即收窗，不傻等。 */
+    private static final long MANGO_OFFICIAL_WINDOW_MS = 3500;
 
     private static final Set<Call> ACTIVE_CALLS = ConcurrentHashMap.newKeySet();
     private static final Set<Future<?>> ACTIVE_FUTURES = ConcurrentHashMap.newKeySet();
@@ -77,6 +80,16 @@ public class JsonParallel {
                 .build();
         CompletionService<JSONObject> completion = new ExecutorCompletionService<>(executor);
         List<Future<JSONObject>> futures = new ArrayList<>();
+        boolean mango = isMangoPage(url);
+        List<String> orderedKeys = new ArrayList<>(jx.keySet());
+        if (mango) {
+            // 芒果超级解析抢跑：官解/官方/超级/4K 解析先提交先真跑，
+            // 32 位线程少时不被普通解析排队挤到后面。
+            orderedKeys.sort((a, b) -> Integer.compare(
+                    parserPriority(b, jx.get(b)), parserPriority(a, jx.get(a))));
+        }
+        Map<Future<JSONObject>, String> futureKeys = new HashMap<>();
+        Set<String> consumedKeys = ConcurrentHashMap.newKeySet();
         JSONObject emptyResult = null;
         List<Call> calls = new ArrayList<>();
         List<String> diagLines = java.util.Collections.synchronizedList(new ArrayList<>());
@@ -84,7 +97,7 @@ public class JsonParallel {
         Set<String> diagDone = ConcurrentHashMap.newKeySet();
         try {
             int submitIndex = 0;
-            for (final String jxName : jx.keySet()) {
+            for (final String jxName : orderedKeys) {
                 final int jxIndex = submitIndex++;
                 final String parseUrl = jx.get(jxName);
                 Future<JSONObject> future = completion.submit(() -> {
@@ -122,6 +135,8 @@ public class JsonParallel {
                                 result.put("jxFrom",
                                         jxName.split("\u0001")[0]);
                                 result.put("jxIndex", jxIndex);
+                                result.put("jxPriority",
+                                        parserPriority(jxName, parseUrl));
                             }
                             return result;
                         }
@@ -135,6 +150,7 @@ public class JsonParallel {
                     }
                 });
                 futures.add(future);
+                futureKeys.put(future, jxName);
                 ACTIVE_FUTURES.add(future);
             }
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(50);
@@ -149,6 +165,8 @@ public class JsonParallel {
                 Future<JSONObject> completed = completion.poll(waitMs, TimeUnit.MILLISECONDS);
                 if (completed == null) break;
                 consumed = i + 1;
+                String doneKey = futureKeys.get(completed);
+                if (doneKey != null) consumedKeys.add(doneKey);
                 JSONObject result = null;
                 try {
                     result = completed.get();
@@ -162,21 +180,25 @@ public class JsonParallel {
                 if (result != null && result.length() > 0) {
                     if (isPlausible(result.optString("url", ""), url)) {
                         if (candidates.isEmpty()) {
+                            long windowMs = mango && hasPendingOfficial(
+                                    orderedKeys, jx, consumedKeys)
+                                    ? MANGO_OFFICIAL_WINDOW_MS
+                                    : QUALITY_WINDOW_MS;
                             windowEnd = System.nanoTime()
-                                    + TimeUnit.MILLISECONDS.toNanos(QUALITY_WINDOW_MS);
+                                    + TimeUnit.MILLISECONDS.toNanos(windowMs);
                         }
                         candidates.add(result);
-                        if (qualityScore(result) >= 2160) break;
+                        // 非官解先回 4K 也不抢跑收窗：官解还在飞就等短窗，
+                        // 官解 4K 回来立即赢；官解失败/超时则用已收集最高。
+                        if (qualityScore(result) >= 2160
+                                && (!mango || isOfficialResult(result)
+                                || !hasPendingOfficial(orderedKeys, jx,
+                                        consumedKeys))) break;
                     } else if (emptyResult == null) emptyResult = result;
                 }
             }
             if (!candidates.isEmpty()) {
-                candidates.sort((a, b) -> {
-                    int byScore = Integer.compare(qualityScore(b), qualityScore(a));
-                    if (byScore != 0) return byScore;
-                    return Integer.compare(a.optInt("jxIndex", Integer.MAX_VALUE),
-                            b.optInt("jxIndex", Integer.MAX_VALUE));
-                });
+                candidates.sort((a, b) -> compareCandidates(a, b, mango));
                 JSONObject winner = candidates.get(0);
                 for (int i = 1; i < candidates.size(); i++)
                     LAST_ALTERNATES.add(candidates.get(i));
@@ -212,6 +234,59 @@ public class JsonParallel {
     }
 
 
+
+    static boolean isMangoPage(String pageUrl) {
+        if (pageUrl == null) return false;
+        String u = pageUrl.toLowerCase(java.util.Locale.ROOT);
+        return u.contains("mgtv.com") || u.contains("imgo.tv")
+                || u.contains("芒果");
+    }
+
+    /** 解析器优先级：官解/官方/本机官源代理最高，超级解析次之，
+     *  名字带 4K/2160/原画再次之；普通解析为 0。 */
+    static int parserPriority(String name, String parseUrl) {
+        String n = name == null ? "" : name.split("\u0001")[0]
+                .toLowerCase(java.util.Locale.ROOT);
+        if (n.contains("官解") || n.contains("官方")
+                || isLoopbackProxy(parseUrl == null ? "" : parseUrl)) return 100;
+        if (n.contains("超级")) return 90;
+        if (n.contains("4k") || n.contains("2160")
+                || n.contains("原画") || n.contains("uhd")) return 80;
+        return 0;
+    }
+
+    private static boolean hasPendingOfficial(List<String> orderedKeys,
+                                              Map<String, String> jx,
+                                              Set<String> consumedKeys) {
+        for (String key : orderedKeys) {
+            if (!consumedKeys.contains(key)
+                    && parserPriority(key, jx.get(key)) >= 80) return true;
+        }
+        return false;
+    }
+
+    private static boolean isOfficialResult(JSONObject result) {
+        return result != null
+                && (isLoopbackProxy(result.optString("url", ""))
+                || result.optInt("jxPriority", 0) >= 80);
+    }
+
+    /** 候选排序：画质最高优先；同画质芒果官解优先；再按提交顺序。 */
+    static int compareCandidates(JSONObject a, JSONObject b, boolean mango) {
+        int byScore = Integer.compare(qualityScore(b), qualityScore(a));
+        if (byScore != 0) return byScore;
+        if (mango) {
+            int byOfficial = Integer.compare(
+                    isOfficialResult(b) ? 1 : 0,
+                    isOfficialResult(a) ? 1 : 0);
+            if (byOfficial != 0) return byOfficial;
+            int byPriority = Integer.compare(b.optInt("jxPriority", 0),
+                    a.optInt("jxPriority", 0));
+            if (byPriority != 0) return byPriority;
+        }
+        return Integer.compare(a.optInt("jxIndex", Integer.MAX_VALUE),
+                b.optInt("jxIndex", Integer.MAX_VALUE));
+    }
 
     /** 解析结果画质评分（以纵向分辨率档位计，未知为 0）：
      *  本机官源代理按 4K 级、结构化画质字段/档名优先，
@@ -314,8 +389,25 @@ public class JsonParallel {
                     if (done == null) break;
                     JSONObject r = null;
                     try { r = done.get(); } catch (Throwable ignored) {}
-                    if (r != null && isPlausible(r.optString("url", ""), pageUrl))
-                        LAST_ALTERNATES.add(r);
+                    if (r != null && isPlausible(r.optString("url", ""), pageUrl)) {
+                        // 失败回退也按画质/官解排序，不按迟到顺序乱换；
+                        // 同地址不重复入替补。
+                        synchronized (LAST_ALTERNATES) {
+                            String ru = r.optString("url", "").trim();
+                            boolean dup = false;
+                            for (JSONObject old : LAST_ALTERNATES) {
+                                if (ru.equals(old.optString("url", "").trim())) {
+                                    dup = true; break;
+                                }
+                            }
+                            if (!dup) {
+                                LAST_ALTERNATES.add(r);
+                                LAST_ALTERNATES.sort((a, b) ->
+                                        compareCandidates(a, b,
+                                                isMangoPage(pageUrl)));
+                            }
+                        }
+                    }
                     LAST_DIAG = buildDiag(jx, diagLines, diagDone, winner);
                 }
             } catch (Throwable ignored) {

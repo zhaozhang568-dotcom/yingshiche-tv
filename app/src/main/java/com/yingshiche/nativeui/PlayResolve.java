@@ -1240,6 +1240,7 @@ final class PlayResolve {
                             extBeans.add(bean);
                     }
                 }
+                if (isMangoFlag(flag)) sortMangoParsersFirst(ordered);
                 for (ParseBean bean : ordered)
                     addJxCandidate(jx, jxHeaders, bean, mainHeaders);
             } catch (Throwable ignored) {}
@@ -1418,9 +1419,38 @@ final class PlayResolve {
             for (ParseBean b : pool)
                 if (b.getType() == 1 && !ordered.contains(b))
                     ordered.add(b);
+            if (isMangoFlag(flag)) sortMangoParsersFirst(ordered);
             for (ParseBean b : ordered)
                 addJxCandidate(jx, jxHeaders, b, mainHeaders);
         } catch (Throwable ignored) {}
+    }
+
+    /** 芒果 flag 判定（站源 flag 常见 mgtv/芒果/imgo）。 */
+    private static boolean isMangoFlag(String flag) {
+        if (TextUtils.isEmpty(flag)) return false;
+        String f = flag.toLowerCase(java.util.Locale.ROOT);
+        return f.contains("mgtv") || f.contains("imgo")
+                || f.contains("mango") || f.contains("芒果");
+    }
+
+    /** 芒果超级解析抢跑：官解/官方/超级/4K 解析排到最前先提交，
+     *  其余保持原顺序短窗收集选最高，失败按替补回退。 */
+    private static void sortMangoParsersFirst(List<ParseBean> ordered) {
+        ordered.sort((a, b) -> Integer.compare(
+                mangoParserPriority(b), mangoParserPriority(a)));
+    }
+
+    private static int mangoParserPriority(ParseBean bean) {
+        if (bean == null) return 0;
+        String name = bean.getName() == null ? ""
+                : bean.getName().toLowerCase(java.util.Locale.ROOT);
+        String url = bean.getUrl() == null ? "" : bean.getUrl();
+        if (name.contains("官解") || name.contains("官方")
+                || JsonParallel.isLoopbackProxy(url)) return 100;
+        if (name.contains("超级")) return 90;
+        if (name.contains("4k") || name.contains("2160")
+                || name.contains("原画") || name.contains("uhd")) return 80;
+        return 0;
     }
 
     private static boolean parserMatchesFlag(ParseBean bean, String flag) {

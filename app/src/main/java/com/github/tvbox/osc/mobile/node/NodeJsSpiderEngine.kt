@@ -15,6 +15,7 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
@@ -61,6 +62,10 @@ object NodeJsSpiderEngine : NodePlugin {
     private val gson = Gson()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycleMutex = Mutex()
+    // 同 URL 启动合并 + 切走作废代次：旧任务迟到不许覆盖新接口。
+    private val initJobs = ConcurrentHashMap<String, Deferred<Unit>>()
+    private val invalidatedGenerations = ConcurrentHashMap<String, Long>()
+    private fun lifecycleToken(url: String): Long = invalidatedGenerations[url] ?: 0L
 
     private val probeClient: OkHttpClient by lazy {
         NodeServiceManager.httpClient.newBuilder()
@@ -207,10 +212,47 @@ object NodeJsSpiderEngine : NodePlugin {
             throw NodeSpiderException("NodeJS 接口地址应指向 index.js.md5")
         }
         if (isReadyFor(target) && !forceRefresh && runningInstances[target]?.let { alive(it.port) } == true) return@withContext
-        lifecycleMutex.withLock {
-            if (NodeJsApiStore.activeUrl() != target) throw NodeSpiderException("接口已切换，请重试")
-            if (isReadyFor(target) && !forceRefresh && runningInstances[target]?.let { alive(it.port) } == true) return@withLock
-            startLocked(context.applicationContext, target, forceRefresh)
+        val job = synchronized(initJobs) {
+            initJobs[target] ?: scope.async {
+                lifecycleMutex.withLock {
+                    if (NodeJsApiStore.activeUrl() != target) throw NodeSpiderException("接口已切换，请重试")
+                    if (isReadyFor(target) && !forceRefresh && runningInstances[target]?.let { alive(it.port) } == true) return@withLock
+                    startLocked(context.applicationContext, target, forceRefresh)
+                }
+            }.also { initJobs[target] = it }
+        }
+        try {
+            job.await()
+        } finally {
+            synchronized(initJobs) {
+                if (initJobs[target] === job) initJobs.remove(target)
+            }
+        }
+    }
+
+    /** 切接口立即作废旧 Node：不等 lifecycleMutex，旧启动在检查点自停。 */
+    override fun invalidate(url: String) {
+        val target = url.trim()
+        if (target.isEmpty()) return
+        invalidatedGenerations[target] = lifecycleToken(target) + 1L
+        synchronized(initJobs) { initJobs.remove(target) }
+        if (configUrl == target) clearActiveBinding()
+        if (NodeSpiderRegistry.activeConfigUrl.value == target) {
+            NodeJsApiStore.clearActive()
+        }
+        if (_state.value.url == target) {
+            setState(NodePhase.Idle, step = "已停止", url = "", port = 0,
+                siteCount = 0, error = null)
+        }
+        scope.launch {
+            runCatching { NodeServiceManager.stopService(serviceId(target)) }
+            runCatching { NodeServiceManager.waitForWorkerStop(serviceId(target)) }
+            runningInstances.remove(target)?.let { instance ->
+                instance.queueJob?.cancelAndJoin()
+                runCatching { instance.messageServer?.stop() }
+                profileSnapshotJobs.remove(target)?.cancelAndJoin()
+                File(instance.dir, "server_port.txt").delete()
+            }
         }
     }
 
@@ -242,21 +284,31 @@ object NodeJsSpiderEngine : NodePlugin {
         stopWorkerLocked()
     } }
 
-    /** 切到普通接口时解除 Node 绑定，但让已启动的各 Node Worker 留在进程内。 */
-    override suspend fun deactivateActive() = withContext(Dispatchers.IO) { lifecycleMutex.withLock {
-        clearActiveBinding()
-        setState(NodePhase.Idle, step = "已停止", url = "", port = 0, siteCount = 0, error = null)
-    } }
+    /** 切到普通接口时立即解除并作废旧 Node，不排队等它启动完。 */
+    override suspend fun deactivateActive() {
+        val target = configUrl.ifEmpty { NodeJsApiStore.activeUrl() }
+        if (target.isNotEmpty()) invalidate(target)
+        else {
+            clearActiveBinding()
+            setState(NodePhase.Idle, step = "已停止", url = "", port = 0,
+                siteCount = 0, error = null)
+        }
+    }
 
     override suspend fun fetchAndMergeSites(context: Context, forceRefresh: Boolean): Int =
         withContext(Dispatchers.IO) {
             val target = NodeJsApiStore.activeUrl()
             if (target.isEmpty()) throw NodeSpiderException("未配置 NodeJS 接口")
             init(context.applicationContext, target, forceRefresh)
+            if (NodeJsApiStore.activeUrl() != target) throw NodeSpiderException("接口已切换")
             val count = _state.value.siteCount
             if (count <= 0) throw NodeSpiderException("Node 接口返回 0 个站点")
             val hasNodeSites = ApiConfig.get().getSourceBeanList().any { ApiConfig.isNodeJsSource(it) }
-            if (!hasNodeSites) currentConfig?.let { applyConfigJson(it.toString()) }
+            if (!hasNodeSites) {
+                if (NodeJsApiStore.activeUrl() != target) throw NodeSpiderException("接口已切换")
+                currentConfig?.let { applyConfigJson(it.toString()) }
+            }
+            if (NodeJsApiStore.activeUrl() != target) throw NodeSpiderException("接口已切换")
             NodeUiEvents.emitSitesMerged(_state.value.siteCount)
             _state.value.siteCount
         }
@@ -270,6 +322,7 @@ object NodeJsSpiderEngine : NodePlugin {
         if (!isReadyFor(target) || NodeJsApiStore.activeUrl() != target) return@withLock 0
         val instance = runningInstances[target] ?: return@withLock 0
         val json = getConfigAt(instance.port)
+        if (!isReadyFor(target) || NodeJsApiStore.activeUrl() != target) return@withLock 0
         instance.config = json
         currentConfig = json
         val count = applyConfigJson(json.toString())
@@ -284,11 +337,15 @@ object NodeJsSpiderEngine : NodePlugin {
     override suspend fun applyCachedSites(context: Context): Int = withContext(Dispatchers.IO) {
         val target = NodeJsApiStore.activeUrl()
         if (target.isEmpty()) return@withContext 0
-        val json = NodeRuntimeFiles.configCache(cacheDirFor(context, target)) ?: return@withContext 0
-        lifecycleMutex.withLock {
-            if (NodeJsApiStore.activeUrl() != target || isReadyFor(target)) return@withLock _state.value.siteCount
-            runCatching { applyConfigJson(json) }.getOrDefault(0)
+        val json = NodeRuntimeFiles.configCache(cacheDirFor(context, target))
+            ?: return@withContext 0
+        // 不等 lifecycleMutex：启动在飞时也要先铺缓存站源。
+        if (NodeJsApiStore.activeUrl() != target || isReadyFor(target)) {
+            return@withContext _state.value.siteCount
         }
+        val count = runCatching { applyConfigJson(json) }.getOrDefault(0)
+        if (NodeJsApiStore.activeUrl() != target) return@withContext 0
+        count
     }
 
     override suspend fun callSpider(
@@ -374,6 +431,12 @@ object NodeJsSpiderEngine : NodePlugin {
 
     // ── 启动流程 ─────────────────────────────────────────────────────────
     private suspend fun startLocked(context: Context, target: String, forceRefresh: Boolean) {
+        val token = lifecycleToken(target)
+        fun checkCurrent() {
+            if (token != lifecycleToken(target) || NodeJsApiStore.activeUrl() != target) {
+                throw NodeSpiderException("接口已切换")
+            }
+        }
         val startAt = SystemClock.elapsedRealtime()
         runningInstances[target]?.let { existing ->
             // The manager may briefly report "starting"/no entry while a
@@ -386,6 +449,7 @@ object NodeJsSpiderEngine : NodePlugin {
                 runCatching { getConfigAt(existing.port) }.getOrNull()
             } else null
             if (!forceRefresh && workerAlive) {
+                checkCurrent()
                 // A temporary /config failure is not a reason to kill a live
                 // package; its last successful config can still restore sites.
                 if (latestConfig != null) existing.config = latestConfig
@@ -440,6 +504,7 @@ object NodeJsSpiderEngine : NodePlugin {
                 files
             }
             mark("manager")
+            checkCurrent()
 
             val env = buildMap {
                 startedMessageServer?.let { put("T4_DART_MESSAGE_PORT", it.listeningPort.toString()) }
@@ -473,13 +538,14 @@ object NodeJsSpiderEngine : NodePlugin {
                 mark("worker")
 
                 setState(NodePhase.Starting, step = "正在获取 Node.js 配置信息...", url = target)
-                awaitConfig(context, dir, reported, targetServiceId)
+                awaitConfig(context, dir, reported, targetServiceId, target, token)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (!hasPortConflict(dir, error)) throw error
                 Log.w(TAG, "node start hit port conflict, stopping stale workers before retry: ${error.message}")
                 runCatching { NodeServiceManager.stopService(targetServiceId) }
                     .onFailure { Log.w(TAG, "stop failed node worker before port retry: ${it.message}") }
+                checkCurrent()
                 stopOtherWorkersLocked(target)
                 setState(NodePhase.Starting, step = "端口被占用，正在回收旧 Node 服务并重试...", url = target)
                 val retryReported = NodeServiceManager.startService(
@@ -490,13 +556,13 @@ object NodeJsSpiderEngine : NodePlugin {
                     id = targetServiceId,
                 )
                 mark("workerRetry")
-                awaitConfig(context, dir, retryReported, targetServiceId)
+                awaitConfig(context, dir, retryReported, targetServiceId, target, token)
             } finally {
                 startTicker.cancel()
             }
             mark("ready")
 
-            if (NodeJsApiStore.activeUrl() != target) throw NodeSpiderException("接口已切换")
+            checkCurrent()
 
             val count = applyConfigJson(ready.second.toString())
             mark("merge")
@@ -553,13 +619,14 @@ object NodeJsSpiderEngine : NodePlugin {
         }
     }
 
-    private suspend fun awaitConfig(context: Context, dir: File, reportedPort: Int, serviceId: String): Pair<Int, JsonObject> {
+    private suspend fun awaitConfig(context: Context, dir: File, reportedPort: Int, serviceId: String, target: String, token: Long): Pair<Int, JsonObject> {
         val deadline = SystemClock.elapsedRealtime() + READY_TIMEOUT_MS
         val portFile = File(dir, "server_port.txt")
         val portsFile = File(dir, "server_ports.json")
         var lastError = ""
         var round = 0
         while (SystemClock.elapsedRealtime() < deadline) {
+            if (token != lifecycleToken(target) || NodeJsApiStore.activeUrl() != target) throw NodeSpiderException("接口已切换")
             val candidates = LinkedHashSet<Int>()
             if (reportedPort > 0) candidates.add(reportedPort)
             readFreshPort(portFile)?.let { candidates.add(it) }

@@ -22,6 +22,7 @@ interface NodePlugin {
     suspend fun stop()
     suspend fun stopWorker()
     suspend fun deactivateActive()
+    fun invalidate(url: String)
     suspend fun fetchAndMergeSites(context: Context, forceRefresh: Boolean = false): Int
     suspend fun refreshConfig(context: Context): Int
     suspend fun applyCachedSites(context: Context): Int

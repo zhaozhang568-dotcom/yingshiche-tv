@@ -1,5 +1,6 @@
 package com.yingshiche.nativeui;
 
+import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.util.ApiLinkCrypto;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.HistoryHelper;
@@ -206,6 +207,8 @@ final class YscLogin {
         if (!loginUrl.isEmpty() && loginUrl.equals(current)) {
             String next = lines.isEmpty() ? ""
                     : HistoryHelper.getApiLineUrl(lines.get(0));
+            ApiConfig.noteApiSwitch(current, next);
+            if (ApiConfig.isNodeConfigUrl(current)) ApiConfig.invalidateNode(current);
             Hawk.put(HawkConfig.API_URL, next);
             Hawk.put(HawkConfig.HOME_API,
                     next.isEmpty() ? "" : Hawk.get("api_home_" + md5(next), ""));
@@ -275,6 +278,8 @@ final class YscLogin {
                 Hawk.put("api_home_" + md5(previous),
                         Hawk.get(HawkConfig.HOME_API, ""));
             Hawk.put(HawkConfig.HOME_API, Hawk.get("api_home_" + md5(url), ""));
+            ApiConfig.noteApiSwitch(previous, url);
+            if (ApiConfig.isNodeConfigUrl(previous)) ApiConfig.invalidateNode(previous);
             Hawk.put(HawkConfig.API_URL, url);
             HistoryHelper.setApiHistory(url);
         }
