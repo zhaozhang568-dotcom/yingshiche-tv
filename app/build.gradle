@@ -1,18 +1,18 @@
 apply plugin: 'com.android.application'
 // AGP 9 built-in Kotlin: org.jetbrains.kotlin.android plugin removed (build failure run2)
 
-// 签名钥匙与密码不入库：路径走 -PfeiplayKeystore，密码走环境变量。
-def keystorePath = providers.gradleProperty('feiplayKeystore').getOrElse(System.getenv('RELEASE_KEYSTORE_PATH') ?: '')
-def storePass = System.getenv('FEIPLAY_STORE_PASSWORD') ?: (System.getenv('RELEASE_STORE_PASSWORD') ?: '')
-def keyPass = System.getenv('FEIPLAY_KEY_PASSWORD') ?: (System.getenv('RELEASE_KEY_PASSWORD') ?: storePass)
-def keyAliasName = System.getenv('FEIPLAY_KEY_ALIAS') ?: (System.getenv('RELEASE_KEY_ALIAS') ?: 'androiddebugkey')
+// 签名钥匙与密码不入库：路径走 -PyingshicheKeystore，密码走环境变量。
+def keystorePath = providers.gradleProperty('yingshicheKeystore').getOrElse(System.getenv('RELEASE_KEYSTORE_PATH') ?: '')
+def storePass = System.getenv('YINGSHICHE_STORE_PASSWORD') ?: (System.getenv('RELEASE_STORE_PASSWORD') ?: '')
+def keyPass = System.getenv('YINGSHICHE_KEY_PASSWORD') ?: (System.getenv('RELEASE_KEY_PASSWORD') ?: storePass)
+def keyAliasName = System.getenv('YINGSHICHE_KEY_ALIAS') ?: (System.getenv('RELEASE_KEY_ALIAS') ?: 'androiddebugkey')
 // 影视车 TV：单独 64 位包（去 32 位，jar 按 APK lib 选 Rust 架构）
-def feiplayAbi = 'arm64-v8a'
+def yingshicheAbi = 'arm64-v8a'
 def otherAbi = 'arm64-v8a'
 
 android {
     compileSdk 37
-    namespace 'com.feiplay.nativeui'
+    namespace 'com.yingshiche.nativeui'
     defaultConfig {
         applicationId 'com.yingshiche.mobile.tv'
         minSdk 26
@@ -26,7 +26,7 @@ android {
     }
     signingConfigs {
         if (keystorePath) {
-            feiplay {
+            yingshiche {
                 storeFile file(keystorePath)
                 storePassword storePass
                 keyAlias keyAliasName
@@ -49,13 +49,13 @@ android {
             // 签名不变（固定签名覆盖装不受影响），R8 按定版不开。
             debuggable false
             minifyEnabled false
-            if (keystorePath) signingConfig signingConfigs.feiplay
+            if (keystorePath) signingConfig signingConfigs.yingshiche
         }
         release {
             externalNativeBuild.cmake.arguments "-DNODE_RUNNER_STAGE=${layout.buildDirectory.get().asFile.absolutePath.replace('\\', '/')}/generated/node-runner/release"
             debuggable false
             minifyEnabled false
-            if (keystorePath) signingConfig signingConfigs.feiplay
+            if (keystorePath) signingConfig signingConfigs.yingshiche
         }
     }
     packaging {
