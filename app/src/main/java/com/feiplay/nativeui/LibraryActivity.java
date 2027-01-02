@@ -1688,9 +1688,12 @@ public class LibraryActivity extends TvActivity {
             long resume = it.resumePos;
             if (it.info != null && it.info.totalDuration > 0) {
                 long tail = it.info.totalDuration - 15_000L;
-                resume = (it.finished || resume >= tail) ? 0
+                // 只在距片尾不足 15 秒才从头；看到 95% 还剩几分钟
+                // 也要续播，不能按已看完标记把进度清掉。
+                resume = resume >= tail ? 0
                         : Math.min(resume, Math.max(0, tail));
             }
+            intent.putExtra("fromHistory", true);
             if (resume > 0) intent.putExtra("resumePos", resume);
             if (!TextUtils.isEmpty(it.playFlag)) intent.putExtra("playFlag", it.playFlag);
         }
