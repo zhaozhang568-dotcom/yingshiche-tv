@@ -116,7 +116,7 @@ public final class YscFestivalSplash {
             if (!leap && lm == 9 && ld >= 8 && ld <= 10) return theme(Kind.CHONGYANG);
         }
         if (m == 10 && d >= 1 && d <= 7) return theme(Kind.NATIONAL);
-        if ((m == 12 && d == 31) || (m == 1 && d <= 2)) return theme(Kind.NEW_YEAR);
+        if (m == 1 && d == 1) return theme(Kind.NEW_YEAR);
         if (m == 12 && d >= 24 && d <= 26) return theme(Kind.CHRISTMAS);
         if (m == 4 && d >= 4 && d <= 6) return theme(Kind.QINGMING);
         if (m == 12 && d >= 21 && d <= 23) return theme(Kind.WINTER);
