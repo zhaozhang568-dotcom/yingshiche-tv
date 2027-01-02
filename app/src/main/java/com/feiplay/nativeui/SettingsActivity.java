@@ -9038,6 +9038,7 @@ public class SettingsActivity extends TvActivity {
         rows.add(new Row("v" + appVersionName() + " 电视版", "2027-01-02", null));
         // 更新日志清零：旧记录全部删除，从本版开始只写更新、修复、版本提升。
         String[] items = {
+                "更新：节日启动页，元旦、小年、除夕、春节、元宵、清明、五一、端午、七夕、中秋、国庆、重阳、冬至、圣诞 14 个节日到时自动显示专属动态图（满屏节日元素、原 Logo 光晕、机器人节日配饰），平时保持原启动视频，遥控按任意键跳过；设置主题与外观可开关、逐个预览 14 个节日",
                 "版本提升：电视版 v1.8.3，32 位与 64 位分包",
                 "修复：弹幕高峰不再同行重叠，轨道全忙时舍弃多余弹幕；弹幕优先走 LogVar 秒加载，壳子弹幕地址改走同逻辑自动匹配，不再提示未搜到，壳子、接口自带、LogVar 任一有地址即可开启，设置不填默认用接口弹幕、播放开关默认开，壳子弹幕地址可扫码输入",
                 "更新：设置主题与外观新增桌面图标样式，九款可选（经典彩环、深海影院、曜石金、樱粉、青瓷绿、落日橙、紫夜星空、奶白极简、中国红），默认保持原图标，切换不丢登录；切换补齐横幅图并自检，旧图标未变时提示重新添加或重启电视",
@@ -10068,6 +10069,21 @@ public class SettingsActivity extends TvActivity {
                             + "，回桌面稍等刷新；桌面旧图标没变就长按移除再重新添加，或重启电视，登录不丢。");
                 }));
         rows.get(rows.size() - 1).choiceIdx = iconStyle;
+        boolean festivalSplash = YscFestivalSplash.enabled();
+        rows.add(new Row("节日启动页", onOff(festivalSplash), () -> {
+            boolean now = !YscFestivalSplash.enabled();
+            YscFestivalSplash.setEnabled(now);
+            rebuildKeepFocus("主题与外观");
+            setStatus(now ? "节日启动页已开：14 个节日到时自动显示，平时保持启动视频"
+                    : "节日启动页已关：启动一直播启动视频");
+        }));
+        rows.add(new Row("预览节日启动页", "14 个节日 ›", () ->
+                showChoice("预览节日启动页", YscFestivalSplash.previewNames(), -1, pick -> {
+                    backToRightList();
+                    startActivity(new android.content.Intent(this, YscSplashActivity.class)
+                            .putExtra("festival_preview",
+                                    YscFestivalSplash.Kind.values()[pick].name()));
+                })));
         boolean focusPink = "PINK".equals(currentThemeConfig().optString("focusStyle", "WHITE"));
         rows.add(new Row("焦点样式", (focusPink ? "粉框" : "白框") + " ›", () ->
                 showChoice("焦点样式", new String[]{"白框", "粉框"},
@@ -12453,3 +12469,4 @@ public class SettingsActivity extends TvActivity {
         return super.dispatchKeyEvent(event);
     }
 }
+

@@ -19,9 +19,10 @@ import android.widget.VideoView;
 import com.orhanobut.hawk.Hawk;
 
 /**
- * 启动页：先播启动视频（任意键跳过），首次部署未完成时视频后切小白图
- * +「系统首次启动，正在部署请稍候……」，部署标记落盘后进主页。
- * 老用户已有部署标记直接视频后进主页，不误判首次、不闪退。
+ * 启动页：平时先播启动视频（任意键跳过）；节日窗口内改播节日动态图
+ * （14 个节日专属满屏元素 + 机器人配饰，遥控任意键跳过），过后自动回启动视频。
+ * 首次部署未完成时其后切小白图 +「系统首次启动，正在部署请稍候……」，
+ * 部署标记落盘后进主页。老用户已有部署标记直接进主页，不误判首次、不闪退。
  */
 public class YscSplashActivity extends TvActivity {
     private static final String KEY_DEPLOYED = "ysc_tv_first_deployed";
@@ -30,6 +31,8 @@ public class YscSplashActivity extends TvActivity {
     private boolean videoDone = false;
     private FrameLayout root;
     private VideoView video;
+    private boolean festivalShowing = false;
+    private boolean previewMode = false;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -50,6 +53,30 @@ public class YscSplashActivity extends TvActivity {
         preheat.setPriority(Thread.MIN_PRIORITY);
         preheat.start();
         boolean first = !Hawk.get(KEY_DEPLOYED, false);
+        // 节日启动页：设置预览指定节日，或开关开且今天在节日窗口内。
+        // 平时不进这里，原启动视频原样保留。
+        String previewKind = getIntent() != null
+                ? getIntent().getStringExtra("festival_preview") : null;
+        YscFestivalSplash.Theme festival = null;
+        if (previewKind != null) {
+            try {
+                festival = YscFestivalSplash.theme(
+                        YscFestivalSplash.Kind.valueOf(previewKind));
+                previewMode = true;
+            } catch (Throwable ignored) {}
+        } else if (YscFestivalSplash.enabled()) {
+            try { festival = YscFestivalSplash.today(); } catch (Throwable ignored) {}
+        }
+        if (festival != null) {
+            festivalShowing = true;
+            long duration = previewMode ? 60_000
+                    : (YscFestivalSplash.claimFullToday() ? 3_200 : 1_800);
+            root.addView(new YscFestivalSplash.SplashView(this, festival, duration, previewMode),
+                    new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT));
+            if (!previewMode) handler.postDelayed(() -> onVideoDone(first), duration);
+            return;
+        }
         try {
             video = new VideoView(this);
             int resId = getResources().getIdentifier("splash_video", "raw", getPackageName());
@@ -77,8 +104,10 @@ public class YscSplashActivity extends TvActivity {
     }
 
     private void onVideoDone(boolean first) {
+        if (previewMode) { finish(); return; }
         if (videoDone || entered || isFinishing()) return;
         videoDone = true;
+        festivalShowing = false;
         handler.removeCallbacksAndMessages(null);
         try {
             if (video != null) video.stopPlayback();
@@ -130,6 +159,12 @@ public class YscSplashActivity extends TvActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN && festivalShowing) {
+            // 节日动态图：遥控任意键跳过（预览则返回设置）
+            boolean first = !Hawk.get(KEY_DEPLOYED, false);
+            onVideoDone(first);
+            return true;
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN && !videoDone) {
             boolean first = !Hawk.get(KEY_DEPLOYED, false);
             onVideoDone(first);
@@ -144,3 +179,4 @@ public class YscSplashActivity extends TvActivity {
         super.onDestroy();
     }
 }
+
