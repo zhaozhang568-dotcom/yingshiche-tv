@@ -39,6 +39,155 @@ public abstract class TvActivity extends Activity {
      *  主页等非播放页不挂，闲置照常进系统屏保。 */
     protected boolean keepScreenOnPage() { return false; }
 
+    // ---- 节日主题背景（与节日启动页同节日/同窗口/同开关）----
+    // 基类统一在页面内容下垫背景图 + 主题色压暗层，内容可读优先；
+    // 全屏主题底色容器透掉让背景露出来，卡片/面板/播放黑底不动。
+    // 启动页不垫：平时启动视频、节日启动图原样保留。
+    private android.widget.FrameLayout festivalWrap;
+    private android.widget.ImageView festivalIv;
+    private android.view.View festivalContent;
+    private String festivalApplied;
+
+    @Override
+    public void setContentView(android.view.View view) {
+        festivalContent = view;
+        if (view == null || this instanceof YscSplashActivity
+                || !applyFestivalBackground(view)) {
+            festivalWrap = null; festivalIv = null; festivalApplied = null;
+            super.setContentView(view);
+        }
+    }
+
+    @Override
+    public void setContentView(android.view.View view,
+            android.view.ViewGroup.LayoutParams params) {
+        festivalContent = view;
+        if (view == null || this instanceof YscSplashActivity
+                || !applyFestivalBackground(view)) {
+            festivalWrap = null; festivalIv = null; festivalApplied = null;
+            super.setContentView(view, params);
+        }
+    }
+
+    @Override
+    public void setContentView(int layoutResID) {
+        setContentView(getLayoutInflater().inflate(layoutResID, null));
+    }
+
+    /** 开关/日期变了就地刷新背景：设置里关掉当场恢复原背景，
+     *  返回其它页时 onResume 也会调这里对齐。 */
+    protected void refreshFestivalBackground() {
+        if (festivalContent == null || this instanceof YscSplashActivity) return;
+        String asset = null;
+        try { asset = YscFestivalSplash.backgroundAsset(); }
+        catch (Throwable ignored) {}
+        if (asset == null) {
+            if (festivalWrap != null) {
+                festivalWrap.removeView(festivalContent);
+                festivalWrap = null; festivalIv = null; festivalApplied = null;
+                super.setContentView(festivalContent);
+                try {
+                    if (getWindow() != null) {
+                        getWindow().setBackgroundDrawable(
+                                new android.graphics.drawable.ColorDrawable(Ui.BG));
+                        getWindow().getDecorView().setBackgroundColor(Ui.BG);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            return;
+        }
+        if (festivalWrap == null) {
+            setContentView(festivalContent);
+        } else if (!asset.equals(festivalApplied)) {
+            android.graphics.Bitmap bmp =
+                    YscFestivalSplash.backgroundBitmap(this, asset);
+            if (bmp != null && festivalIv != null) {
+                festivalIv.setImageBitmap(bmp);
+                festivalApplied = asset;
+            }
+            stripThemeBackgrounds(festivalContent, 0);
+        } else {
+            stripThemeBackgrounds(festivalContent, 0);
+        }
+    }
+
+    private boolean applyFestivalBackground(android.view.View view) {
+        try {
+            String asset = YscFestivalSplash.backgroundAsset();
+            if (asset == null) return false;
+            android.graphics.Bitmap bmp =
+                    YscFestivalSplash.backgroundBitmap(this, asset);
+            if (bmp == null) return false;
+            stripThemeBackgrounds(view, 0);
+            android.widget.FrameLayout wrap = new android.widget.FrameLayout(this);
+            wrap.setBackgroundColor(Ui.BG);
+            android.widget.ImageView iv = new android.widget.ImageView(this);
+            iv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            iv.setImageBitmap(bmp);
+            iv.setFocusable(false);
+            iv.setClickable(false);
+            wrap.addView(iv, new android.widget.FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+            // 压暗层：图本身已压暗，再叠一层主题色半透，文字/卡片可读优先
+            android.view.View scrim = new android.view.View(this);
+            scrim.setBackgroundColor(android.graphics.Color.argb(128,
+                    android.graphics.Color.red(Ui.BG),
+                    android.graphics.Color.green(Ui.BG),
+                    android.graphics.Color.blue(Ui.BG)));
+            scrim.setFocusable(false);
+            scrim.setClickable(false);
+            wrap.addView(scrim, new android.widget.FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+            if (view.getParent() instanceof android.view.ViewGroup)
+                ((android.view.ViewGroup) view.getParent()).removeView(view);
+            android.view.ViewGroup.LayoutParams lp = view.getLayoutParams();
+            if (lp == null || lp.width == android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+                lp = new android.widget.FrameLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+            wrap.addView(view, lp);
+            festivalWrap = wrap; festivalIv = iv; festivalApplied = asset;
+            if (getWindow() != null)
+                getWindow().setBackgroundDrawable(
+                        new android.graphics.drawable.ColorDrawable(Ui.BG));
+            super.setContentView(wrap);
+            return true;
+        } catch (Throwable ignored) {
+            festivalWrap = null; festivalIv = null; festivalApplied = null;
+            return false;
+        }
+    }
+
+    /** 透掉全屏主题底色容器（根布局/嵌套根/全屏覆盖层），
+     *  只认四套主题底色与短剧页底色；卡片面板色、播放黑底不碰。
+     *  限深 4 层且不进 RecyclerView，免得遍历整棵卡片树。 */
+    private void stripThemeBackgrounds(android.view.View v, int depth) {
+        if (v == null || depth > 4) return;
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            android.view.ViewGroup.LayoutParams lp = v.getLayoutParams();
+            boolean full = depth == 0 || (lp != null
+                    && lp.width == android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                    && lp.height == android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+            if (full && v.getBackground()
+                    instanceof android.graphics.drawable.ColorDrawable) {
+                int c = ((android.graphics.drawable.ColorDrawable)
+                        v.getBackground()).getColor();
+                int rgb = c & 0x00FFFFFF;
+                if (android.graphics.Color.alpha(c) == 255
+                        && (rgb == (Ui.BG & 0x00FFFFFF)
+                        || rgb == 0x060B14 || rgb == 0x071426 || rgb == 0x0B0B0D
+                        || rgb == 0x071A12 || rgb == 0x1D0A16 || rgb == 0x0E0E11))
+                    v.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+            }
+            if (v instanceof androidx.recyclerview.widget.RecyclerView) return;
+            for (int i = 0; i < g.getChildCount(); i++)
+                stripThemeBackgrounds(g.getChildAt(i), depth + 1);
+        }
+    }
+
     private void applyKeepScreenOn() {
         if (keepScreenOnPage() && getWindow() != null)
             getWindow().addFlags(
@@ -163,6 +312,9 @@ public abstract class TvActivity extends Activity {
             } catch (Throwable ignored) {}
         }
         } catch (Throwable ignored) {}
+        // 节日背景对齐开关/日期（设置里关掉返回即恢复原背景）；
+        // 放在焦点快照之后，拆装背景丢焦时下方 post 能落回原位
+        try { refreshFestivalBackground(); } catch (Throwable ignored) {}
         if (focusBefore != null) {
             android.view.View decor = getWindow() == null ? null
                     : getWindow().getDecorView();

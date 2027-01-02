@@ -485,8 +485,9 @@ public class TmdbDetailActivity extends TvActivity {
         appliedBackdrop = url;
         if (url == null || url.isEmpty()) {
             backdropIv.setTag(null);
-            backdropIv.setImageDrawable(
-                    new android.graphics.drawable.ColorDrawable(pageColor));
+            backdropIv.setImageDrawable(new android.graphics.drawable.ColorDrawable(
+                    YscFestivalSplash.backgroundAsset() != null
+                            ? Color.TRANSPARENT : pageColor));
             return;
         }
         // 直连加载（与 TMDB API 同路）；全失败清标记，下次重建行重试，
@@ -524,9 +525,11 @@ public class TmdbDetailActivity extends TvActivity {
         if (style2) return; // 样式二固定主题底，取色不换底
         if (color == pageColor) return;
         pageColor = color;
-        getWindow().setBackgroundDrawable(
-                new android.graphics.drawable.ColorDrawable(pageColor));
-        if (rootView != null) rootView.setBackgroundColor(pageColor);
+        if (YscFestivalSplash.backgroundAsset() == null) {
+            getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(pageColor));
+            if (rootView != null) rootView.setBackgroundColor(pageColor);
+        }
         if (darkenView != null) darkenView.setBackgroundColor(pageColor);
         if (scrimView != null) scrimView.setBackground(scrimGradient());
         if (vgradView != null) vgradView.setBackground(vgradGradient());
