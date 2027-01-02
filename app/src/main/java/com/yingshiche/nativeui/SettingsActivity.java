@@ -138,8 +138,9 @@ public class SettingsActivity extends TvActivity {
     private long traktCodeExpiresAt;
     private volatile int traktPollGen; // 新登录/断开/销毁时递增，旧轮询自停
     private volatile boolean traktLoggingIn;
-    // 接口验证（照手机端）：进设置每进程只验一次，设置不锁定；
-    // 只有服务器有响应却拉不到站源才踢回登录，离线/超时不踢。
+    // 接口验证：只验证一次，成功后落盘记住，重启进设置不再验；
+    // 设置不锁定，只有服务器有响应却拉不到站源才踢回登录，
+    // 离线/超时不踢、也不落盘，下次启动进设置再验一次。
     private static String sessionVerifiedUrl;
     private static volatile boolean verifyChecking;
     private boolean verifyFailedShowing;
@@ -350,7 +351,8 @@ public class SettingsActivity extends TvActivity {
     private enum VerifyResult { Passed, Rejected, Unreachable }
 
     /**
-     * 进设置验证一次（本进程内记住结果，不反复验、不在启动时验）：
+     * 进设置验证一次（成功后落盘记住，之后每次启动、再进设置
+     * 都不再重复验证；换账号或退出重新登录才再验一次）：
      * 只验登录生成的「影视车」接口，当前是本地/自定义接口时不触发。
      * 设置不锁定，验证中、离线、超时都能正常用；只有服务器有响应却
      * 拉不到站源（账号失效）才提示验证失败并踢回登录。
@@ -361,18 +363,27 @@ public class SettingsActivity extends TvActivity {
         String url = YscLogin.loginUrl();
         if (url.isEmpty() || !isInternalCurrentApi(url)) return;
         if (url.equals(sessionVerifiedUrl)) return;
+        if (YscLogin.isVerifiedOnce(url)) {
+            // 以前验证成功过并落盘记住：重启后进设置不再重复验证
+            sessionVerifiedUrl = url;
+            return;
+        }
         verifyChecking = true;
         new Thread(() -> {
             VerifyResult result = verifyInternalApi(url);
             verifyChecking = false;
             if (result == VerifyResult.Rejected) {
+                YscLogin.clearVerifiedOnce(url);
                 main.post(() -> {
                     if (!isFinishing() && !isDestroyed())
                         showVerifyFailed();
                 });
             } else {
-                // 通过或离线/超时不踢：本进程内不再重试，避免反复打扰
                 sessionVerifiedUrl = url;
+                if (result == VerifyResult.Passed)
+                    YscLogin.markVerifiedOnce(url);
+                // 离线/超时没验成不落盘：本进程不再重试，下次启动
+                // 进设置再验一次，避免失效账号借离线绕过
             }
         }, "settings-verify").start();
     }
@@ -9047,6 +9058,7 @@ public class SettingsActivity extends TvActivity {
                 "版本提升：电视版 v1.8.4，32 位与 64 位分包",
                 "更新：软件内部命名统一为影视车，日志标签、崩溃堆栈与日志导出文件名同步统一，旧跳过片头片尾设置和旧备份文件自动迁移不丢失",
                 "修复：Node 猫源（index.js.md5）首次加载提示正在启动 Node.js 并显示下载进度与已等待时长，不再空白像拉取不到；首启下载源文件给足时间、中途不再被掐死重下，校验文件拉取失败自动重试",
+                "修复：接口只验证一次，验证成功后记住，之后每次启动不再提示正在验证接口、进设置也不再重复验证；换账号或退出重新登录才再验证一次，账号失效仍会提示验证失败并回到登录页，离线或超时不会被踢、设置照常能用",
                 "更新：节日主题背景与节日启动页同步，14 个节日窗口内整个软件背景自动换对应节日纯背景，平时保持自己设置的原背景原样，内容区压暗保证可读；与节日启动页共用同一开关，关掉恢复原背景，平时启动视频不变；元旦只认 1 月 1 日当天",
                 "更新：节日启动页，元旦、小年、除夕、春节、元宵、清明、五一、端午、七夕、中秋、国庆、重阳、冬至、圣诞 14 个节日到时自动显示精致整图启动页（含原 Logo、「影视车」大字、「打造一站式观影体验」、祥云与每节日专属元素、机器人吉祥物和节日徽章，并叠加粒子、烟花、雨雪星点等轻动画），平时保持原启动视频，遥控按任意键跳过；设置主题与外观可开关、逐个预览 14 个节日",
                 "修复：历史播放点进来按上次集数和进度续播，不再从头播；点播被判成直播流也照样落续播位置，看到接近片尾还剩几分钟同样续播，起播瞬间不把旧进度清掉",
@@ -9057,7 +9069,6 @@ public class SettingsActivity extends TvActivity {
                 "修复：强制刷新加内部成功回调，进入首页后 3 秒首刷（免责声明只首次安装弹，首次确认后进首页与后续直接进首页同路），无信号马上二刷、等 2 秒三刷后停，每分钟最多 3 次，手动刷新取消自动重试；设置里强制刷新回首页真生效，长按左上角图标也可刷新接口",
                 "修复：播放中不再跳系统屏保，播放页常亮（暂停、缓冲、切集都不进屏保）",
                 "修复：上次崩溃弹窗补上异常与堆栈，不再只有时间设备等头部信息，拍照发回能直接定位",
-                "修复：接口验证失败不再锁定设置。进设置时验证一次，账号失效会提示验证失败并回到登录页重新登录；离线或超时不会被踢，设置照常能用。进入主页验证接口时提示正在验证，验证成功有提示",
                 "版本提升：电视版 v1.8.2，32 位与 64 位分包",
                 "版本提升：电视版 v1.8.0",
                 "更新：设置主题与外观新增天气城市，手动填城市优先、留空自动定位；顶栏天气定位多源兜底、失败自动重试，天气接口改走备用线路、取到后立即显示在右上角时钟旁",

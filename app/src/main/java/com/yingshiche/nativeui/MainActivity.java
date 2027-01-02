@@ -483,7 +483,7 @@ public class MainActivity extends TvActivity {
             loginJustReturned = true;
             // 登录框/扫码登录完成回来：切到影视车接口强制刷新首页
             loginGateLaunched = false;
-            apiVerifyNoticeDone = false; // 登录后进主页重新提示验证接口
+            apiVerifyNoticeDone = false; // 登录后进主页提示一轮验证（同账号已验证过不重复）
             shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
             // 登录完成回首页后等 3 秒再强制刷新（照手机端回调节奏），
             // 无内部成功信号马上二刷、等 2 秒三刷后停；排队判定在
@@ -602,8 +602,10 @@ public class MainActivity extends TvActivity {
     }
 
     private boolean loginGateLaunched = false;
-    // 进入主页验证接口提示：每进程只提示一轮（正在验证/验证成功），
-    // 失败走原有状态提示；后续切接口/刷新已有各自提示不重复刷。
+    // 进入主页验证接口提示：每个接口只验证一次、只提示一轮
+    // （正在验证/验证成功），成功落盘记住，之后每次启动不再
+    // 重复验证提示；换接口/换账号才再提示一轮，失败走原有
+    // 状态提示。接口本身照常加载和强制刷新，不受影响。
     private boolean apiVerifyNoticeDone = false;
 
     /** 登录门：未登录先弹登录框（账号/密码/imei，可扫码登录）。 */
@@ -2807,6 +2809,9 @@ public class MainActivity extends TvActivity {
         }
         configLoading = true;
         loadingApiUrl = apiUrl;
+        // 只验证一次：这个接口以前验证成功过，启动加载不再显
+        // 「正在验证接口」；Node 等启动提示仍可接管状态行
+        if (YscLogin.isVerifiedOnce(apiUrl)) apiVerifyNoticeDone = true;
         setStatus(apiVerifyNoticeDone ? "" : "正在验证接口…");
         ApiConfig.LoadConfigCallback configCallback =
                 new ApiConfig.LoadConfigCallback() {
@@ -2932,10 +2937,14 @@ public class MainActivity extends TvActivity {
         clearFolder();
         sourceBtn.setText(home.getName());
         updateApiLogo();
-        if (!apiVerifyNoticeDone) {
-            apiVerifyNoticeDone = true;
+        String verifiedApi = Hawk.get(HawkConfig.API_URL, "");
+        boolean alreadyVerified = YscLogin.isVerifiedOnce(verifiedApi);
+        // 首页接口真加载出站源算验证成功，落盘记住：之后每次启动
+        // 和进设置都不再重复验证这个接口
+        YscLogin.markVerifiedOnce(verifiedApi);
+        if (!apiVerifyNoticeDone && !alreadyVerified)
             Toast.makeText(this, "接口验证成功", Toast.LENGTH_SHORT).show();
-        }
+        apiVerifyNoticeDone = true;
         loadSort();
         // 首页首批内容优先：其他接口预取延后分批、低并发错开，
         // 不与分类/海报/横幅抢带宽；切接口/真刷新后旧批次作废。

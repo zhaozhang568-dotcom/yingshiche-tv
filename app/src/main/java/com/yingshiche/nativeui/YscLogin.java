@@ -22,6 +22,7 @@ final class YscLogin {
     private static final String KEY_IMEI = "internalLoginImei";
     private static final String KEY_OK = "internalLoginOk";
     private static final String KEY_URL = "internalLoginUrl";
+    private static final String KEY_VERIFIED_HASHES = "ysc_verified_url_hashes";
     private static final String API_NAME = "影视车";
 
     private YscLogin() {}
@@ -112,6 +113,38 @@ final class YscLogin {
         return "";
     }
 
+    /**
+     * 接口只验证一次：验证成功的接口地址只存 md5 摘要落盘（不含
+     * 账号密码），重启、每次启动、再进设置都不重复验证；换账号
+     * 地址变了、或退出登录清掉摘要后，才再验证一次。多个接口
+     * 各记各的，切换接口不会把登录接口的已验证状态冲掉。
+     */
+    static boolean isVerifiedOnce(String url) {
+        if (url == null || url.trim().isEmpty()) return false;
+        ArrayList<String> hashes = Hawk.get(KEY_VERIFIED_HASHES,
+                new ArrayList<String>());
+        return hashes != null && hashes.contains(md5(url.trim()));
+    }
+
+    static void markVerifiedOnce(String url) {
+        if (url == null || url.trim().isEmpty()
+                || isVerifiedOnce(url)) return;
+        ArrayList<String> hashes = Hawk.get(KEY_VERIFIED_HASHES,
+                new ArrayList<String>());
+        if (hashes == null) hashes = new ArrayList<>();
+        hashes.add(md5(url.trim()));
+        while (hashes.size() > 20) hashes.remove(0);
+        Hawk.put(KEY_VERIFIED_HASHES, hashes);
+    }
+
+    static void clearVerifiedOnce(String url) {
+        if (url == null || url.trim().isEmpty()) return;
+        ArrayList<String> hashes = Hawk.get(KEY_VERIFIED_HASHES,
+                new ArrayList<String>());
+        if (hashes != null && hashes.remove(md5(url.trim())))
+            Hawk.put(KEY_VERIFIED_HASHES, hashes);
+    }
+
     static boolean isLoggedIn() {
         return Hawk.get(KEY_OK, false)
                 && !savedUser().isEmpty()
@@ -151,6 +184,9 @@ final class YscLogin {
         Hawk.delete(KEY_IMEI);
         Hawk.delete(KEY_OK);
         Hawk.delete(KEY_URL);
+        // 退出登录清掉这个账号的已验证摘要，重新登录再验证一次
+        if (loginUrl.isEmpty()) Hawk.delete(KEY_VERIFIED_HASHES);
+        else clearVerifiedOnce(loginUrl);
         Hawk.delete("ysc_login_user");
         Hawk.delete("ysc_login_pass");
         ArrayList<String> saved = Hawk.get(HawkConfig.API_LINE_LIST,
