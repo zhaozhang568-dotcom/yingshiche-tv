@@ -348,11 +348,12 @@ public class MainActivity extends TvActivity {
         showHomeCache();
         if (!disclaimerAccepted()) showDisclaimerGate();
         else if (!YscLogin.isLoggedIn()) showLoginGate();
-        else { maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
-            scheduleAutoForceRefresh(false); }
+        else { maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this); }
+        // 强制刷新不在 onCreate 判定：免责声明只首次安装弹、后续不弹，
+        // 统一等真正进入首页（onResume 过免责/登录门后）才排 3 秒首刷。
         // 首帧先画骨架，接口加载延后到首帧后，不挡画面出现。
-        // 免责声明（欢迎信）未确认前不加载/不刷新接口，确认后由
-        // 同意钮处理补加载并排 3 秒强制首刷。
+        // 免责声明（欢迎信）未确认前不加载/不刷新接口；首次确认后
+        // 进入首页、后续不弹直接进入首页，都在进首页时判定首刷。
         if (disclaimerAccepted()) rootFrame.post(this::reloadConfig);
         rootFrame.postDelayed(this::showLastCrashIfAny,
                 Ui.lite32() ? 4000 : 1500);
@@ -477,14 +478,16 @@ public class MainActivity extends TvActivity {
         startLogoAnimation(apiLogoImg == null ? null : apiLogoImg.getDrawable());
         // 从详情/接口页回来：按站源+编号找原海报（列表在后台被分类加载
         // 换掉时下标会指到别的片），找不到才回导航。
+        boolean loginJustReturned = false;
         if (loginGateLaunched && YscLogin.isLoggedIn()) {
+            loginJustReturned = true;
             // 登录框/扫码登录完成回来：切到影视车接口强制刷新首页
             loginGateLaunched = false;
             apiVerifyNoticeDone = false; // 登录后进主页重新提示验证接口
             shownApiUrl = Hawk.get(HawkConfig.API_URL, "");
-            // 登录过后等 3 秒再强制刷新（照手机端回调节奏），
-            // 无内部成功信号马上二刷、等 2 秒三刷后停
-            scheduleAutoForceRefresh(true);
+            // 登录完成回首页后等 3 秒再强制刷新（照手机端回调节奏），
+            // 无内部成功信号马上二刷、等 2 秒三刷后停；排队判定在
+            // 下方真正进入首页处统一做，不在登录返回瞬间先排。
             maybeStartupRecommend(); scheduleUpdateCheck(); AnonStats.schedule(this);
         }
         // 登录检测：回前台统一检测（启动、欢迎信同意后、退出登录回首页），
@@ -500,6 +503,11 @@ public class MainActivity extends TvActivity {
             disclaimerAcceptBtn.post(disclaimerAcceptBtn::requestFocus);
             return;
         }
+        // 真正进入首页才判定自动强制刷新：首次安装免责声明确认后
+        // 进首页、后续不弹直接进首页、登录完成回首页，都从这里起算
+        // 3 秒；冷启动只排一次（loginJustReturned 时登录换接口重排），
+        // 从详情/设置返回首页时已刷过或已在排队都不会重复排。
+        scheduleAutoForceRefresh(loginJustReturned);
         // 31：站源/接口/管理面板开着回前台，绝不把焦点拉回旧海报
         // 串到面板底下；焦点丢了就落回最上层面板
         if (anyPanelVisible()) {
@@ -2665,11 +2673,15 @@ public class MainActivity extends TvActivity {
         reloadConfig(forceRefresh, 0, false);
     }
 
-    /** 打开/登录后 3 秒自动首刷；login=true 时即使本进程已刷过也排
-     *  （登录换了接口必须刷），已在排队就不重复排、不重置计时。 */
+    /** 进入首页后 3 秒自动首刷；login=true 时即使本进程已刷过也排
+     *  （登录换了接口必须刷），已在排队就不重复排、不重置计时。
+     *  判定点是进入首页，不是免责声明弹窗本身：免责声明只首次
+     *  安装弹、后续不弹，首次确认后进首页与后续直接进首页同路。 */
     private void scheduleAutoForceRefresh(boolean login) {
-        // 免责声明确认/关闭后才排首刷，未确认绝不排队
-        if (!disclaimerAccepted()) return;
+        // 未真正进入首页（未 resumed、免责门还盖着、未登录）绝不排队
+        if (!resumed || !disclaimerAccepted() || !YscLogin.isLoggedIn()) return;
+        if (disclaimerPanel != null
+                && disclaimerPanel.getVisibility() == View.VISIBLE) return;
         if (!login && coldStartForceRefreshDone) return;
         if (coldStartForceRefreshTask != null) return;
         if (TextUtils.isEmpty(Hawk.get(HawkConfig.API_URL, ""))) return;
