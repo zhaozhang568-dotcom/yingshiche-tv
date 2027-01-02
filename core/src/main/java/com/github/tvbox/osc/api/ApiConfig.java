@@ -425,16 +425,45 @@ public class ApiConfig {
         }
         if (isNodeConfigUrl(apiUrl)) {
             final Activity act = activity;
+            // 首启要下载源文件并启动 Node 服务，先把提示接出来，
+            // 不然首页空白/只显验证中，看着像拉取不到卡死了。
+            callback.notice("正在启动 Node.js...");
             new Thread(() -> {
+                java.util.concurrent.atomic.AtomicBoolean done =
+                        new java.util.concurrent.atomic.AtomicBoolean(false);
                 try {
                     android.content.Context ctx = act != null ? act
                             : com.github.tvbox.osc.base.App.getInstance();
                     Class<?> bridge = Class.forName(
                             "com.github.tvbox.osc.mobile.node.YscNodeBridge");
+                    // 轮询引擎状态步骤（下载进度/已等待时长）转发 notice，
+                    // 首页状态行实时更新；切接口后旧代次不再发。
+                    final java.lang.reflect.Method stepMethod =
+                            bridge.getMethod("currentStep");
+                    Thread poller = new Thread(() -> {
+                        String last = "";
+                        while (!done.get()) {
+                            try { Thread.sleep(500); }
+                            catch (InterruptedException e) { return; }
+                            if (done.get() || gen != configGeneration.get()) return;
+                            try {
+                                Object value = stepMethod.invoke(null);
+                                String step = value == null ? "" : value.toString();
+                                if (!step.isEmpty() && !step.equals(last)) {
+                                    last = step;
+                                    callback.notice(step);
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                    }, "ysc-node-step");
+                    poller.setDaemon(true);
+                    poller.start();
                     bridge.getMethod("loadBlocking", android.content.Context.class,
                             String.class).invoke(null, ctx, apiUrl);
+                    done.set(true);
                     callback.success();
                 } catch (Throwable th) {
+                    done.set(true);
                     Throwable cause = th.getCause() != null ? th.getCause() : th;
                     callback.error("Node 接口加载失败：" + cause.getMessage());
                 }
