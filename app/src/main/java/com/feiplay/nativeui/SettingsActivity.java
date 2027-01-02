@@ -6102,7 +6102,7 @@ public class SettingsActivity extends TvActivity {
         rows.add(new Row("LogVar 弹幕地址", "添加地址 ›", () -> showLogvarEdit(-1)));
         if (logvar.length() == 0) {
             rows.add(new Row("尚未添加 LogVar 地址",
-                    "不填也能用：壳子 > 接口自带 > LogVar。", null));
+                    "不填也能用：LogVar > 壳子 > 接口自带。", null));
         }
         for (int i = 0; i < logvar.length(); i++) {
             final int idx = i;
@@ -9038,6 +9038,7 @@ public class SettingsActivity extends TvActivity {
         rows.add(new Row("v" + appVersionName() + " 电视版", "2027-01-01", null));
         // 更新日志清零：旧记录全部删除，从本版开始只写更新、修复、版本提升。
         String[] items = {
+                "修复：弹幕优先走 LogVar 秒加载，壳子弹幕地址改走同逻辑自动匹配，不再提示未搜到",
                 "修复：播放中不再跳系统屏保，播放页常亮（暂停、缓冲、切集都不进屏保）",
                 "修复：上次崩溃弹窗补上异常与堆栈，不再只有时间设备等头部信息，拍照发回能直接定位",
                 "更新：设置主题与外观新增桌面图标样式，九款可选（经典彩环、深海影院、曜石金、樱粉、青瓷绿、落日橙、紫夜星空、奶白极简、中国红），默认保持原图标，切换不丢登录",
